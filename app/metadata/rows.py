@@ -729,12 +729,16 @@ def _update_enriched_sql(source: str) -> str:
     """The enrichment UPDATE of `source`'s group — `ceiling_clock` with the
     moment as `:now`.
 
-    `ids_json = json_patch(<learned>, ids_json)` MERGES AND LETS THE EXISTING
-    WIN, which is the direction that matters. A lookup knows id spaces the
+    THE IDS ARE THE LEARNED ONES MERGED UNDER THE EXISTING (`_patched_ids`),
+    which is the direction that matters. A lookup knows id spaces the
     calendar file never carries -- tvdb, mal -- and adding them is most of
     why the payload is worth keeping; but the calendar file's OWN tmdb is the one
     the listing matched on, and a lookup overwriting it would re-identify a title
-    under cover of enriching it.
+    under cover of enriching it. THEY ARE WRITTEN IN THE STORE'S ONE SPELLING
+    (ids.stored), decided before the lock with the settle (`_plan_enrichment`)
+    and carried in each answer's row (`_SPELLED`): json_patch's own text keeps
+    no key order and no spaces, so the next listing, which files the same ids in
+    that spelling, rewrote every enriched group once to say the same thing.
 
     EVERY ANSWER OF A PASS IN ONE STATEMENT, each group it is for named by its
     title's key (`:rows`, one array per answer: the key, `_ENRICHED_COLUMNS`'
@@ -752,20 +756,22 @@ def _update_enriched_sql(source: str) -> str:
         f"UPDATE {table} SET "
         + ", ".join(f"{source}_{name} = json_extract(j.value, '$[{at[name]}]')"
                     for name in columns)
-        + f", {source}_ids_json = {_patched_ids(source, table)}, {source}_enriched = 1, "
+        + f", {source}_ids_json = json_extract(j.value, '$[{_SPELLED}]'), {source}_enriched = 1, "
         f"{source}_fetched_at = {clock}, {source}_failed_at = NULL, {source}_fail_count = 0 "
         f"FROM json_each(:rows) j WHERE {_answered_by(source, table)}")
 
 
-# Where in an answer's row (`_enrichment_row`, then the entry) the learned ids
-# and the entry it is for sit.
-_LEARNED, _STATED = len(_ENRICHED_COLUMNS) + 1, len(_ENRICHED_COLUMNS) + 2
+# Where in an answer's row (`_enrichment_row`, then the entry, then the group's
+# ids as the write spells them) the learned ids, the entry it is for and the ids
+# written sit.
+_LEARNED, _STATED, _SPELLED = (len(_ENRICHED_COLUMNS) + 1, len(_ENRICHED_COLUMNS) + 2,
+                               len(_ENRICHED_COLUMNS) + 3)
 
 
 def _patched_ids(source: str, table: str) -> str:
-    """SQL: the group's ids once an answer (`j`) is written — what the UPDATE
-    sets, and what the settle after it is planned from (`_settlings_sql`), in
-    one spelling so the two cannot disagree."""
+    """SQL: the group's ids once an answer (`j`) is written — read before the
+    lock (`_settlings_sql`), the settle planned from them and the UPDATE
+    writing them spelled (`_plan_enrichment`), so the two cannot disagree."""
     return f"json_patch(json_extract(j.value, '$[{_LEARNED}]'), {table}.{source}_ids_json)"
 
 
@@ -783,7 +789,8 @@ def _settlings_sql(source: str) -> str:
     table = tables.TITLES
     return (f"SELECT json_group_array(json_array({table}.title_key, {table}.media, "
             f"CASE WHEN j.value IS NULL THEN {table}.{source}_ids_json "
-            f"ELSE {_patched_ids(source, table)} END, {table}.{source}_id)) "
+            f"ELSE {_patched_ids(source, table)} END, {table}.{source}_id, "
+            f"j.value IS NOT NULL)) "
             f"FROM {table} LEFT JOIN json_each(:rows) j ON {_answered_by(source, table)} "
             f"WHERE {table}.title_key IN (SELECT json_extract(value, '$[0]') "
             f"FROM json_each(:rows))")
@@ -933,37 +940,53 @@ async def apply_enrichment_many(source: str, items, now: int) -> int:
         turn = json.dumps([[key, *answers[(own, media)], own]
                            for key, media, own in targets[at:at + ENRICHMENT_TURN]])
 
-        def prepare(conn, turn=turn) -> identity.SettlePlan:
+        def prepare(conn, turn=turn) -> _EnrichmentPlan:
             return _plan_enrichment(conn, source, turn, now)
         # Decided before its turn, and used in it while what it read reads the
         # same (db.transaction's `decided`).
         await db.transaction(
-            lambda conn, settles, turn=turn: _write_enrichment(conn, source, turn, settles, now),
+            lambda conn, plan, turn=turn: _write_enrichment(conn, source, turn, plan, now),
             prepare=prepare, decided=await db.decide(prepare))
     return len(items)
 
 
+class _EnrichmentPlan(NamedTuple):
+    """What a turn of answers writes besides the answers themselves: the settle
+    of the ids they teach, and each answered group's ids as the store spells
+    them (ids.stored), by title key."""
+    settles: identity.SettlePlan
+    spelled: dict[str, str]
+
+
 def _plan_enrichment(conn: db.Connection, source: str, written: str,
-                     now: int) -> identity.SettlePlan:
+                     now: int) -> _EnrichmentPlan:
     """The settle a turn of answers (`written`, `_update_enriched_sql`'s rows)
     makes once its update is written — reads only — each title in its answer's
-    order, which is the order a settle decides them in."""
+    order, which is the order a settle decides them in; and the ids the update
+    writes, spelled."""
     (rows,) = conn.execute(_settlings_sql(source), {"rows": written}).fetchone()
     # A PATCHED GROUP'S IDS ARRIVE AS AN OBJECT, an unpatched one's as text:
     # json_patch's answer is JSON to SQLite, and json_array nests it as such.
-    by_key = {str(key): (media, ids if isinstance(ids, dict) else json.loads(ids or "{}"), own)
-              for key, media, ids, own in json.loads(rows or "[]")}
-    return identity.plan_settles(conn, [
+    by_key = {str(key): (media, ids if isinstance(ids, dict) else json.loads(ids or "{}"), own,
+                         bool(answered))
+              for key, media, ids, own, answered in json.loads(rows or "[]")}
+    settles = identity.plan_settles(conn, [
         identity.Settling(str(media), ids, key, identity.per_source_key(source, own))
         for key in dict.fromkeys(str(row[0]) for row in json.loads(written)) if key in by_key
-        for media, ids, own in (by_key[key],) if own is not None], now=now)
+        for media, ids, own, _answered in (by_key[key],) if own is not None], now=now)
+    return _EnrichmentPlan(settles, {key: id_rules.stored(ids) for key, (_media, ids, _own, answered)
+                                     in by_key.items() if answered})
 
 
 def _write_enrichment(conn: db.Connection, source: str, written: str,
-                      settles: identity.SettlePlan, now: int) -> None:
-    """A turn of answers written, and the settle `_plan_enrichment` decided."""
-    conn.execute(_update_enriched_sql(source), {"rows": written, "now": now})
-    settles.apply(conn)
+                      plan: _EnrichmentPlan, now: int) -> None:
+    """A turn of answers written, each with its group's ids as `_plan_enrichment`
+    spelled them, and the settle it decided. An answer whose group the plan did
+    not find is left as the UPDATE leaves every answer not for its group: its
+    title is gone or the group is another entry's, and the row matches nothing."""
+    rows = [[*row, plan.spelled.get(str(row[0]))] for row in json.loads(written)]
+    conn.execute(_update_enriched_sql(source), {"rows": json.dumps(rows), "now": now})
+    plan.settles.apply(conn)
 
 
 async def _service_titles(source: str, id_namespace: str, media: tuple[str, ...] | None, *,

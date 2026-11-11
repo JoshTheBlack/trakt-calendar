@@ -192,6 +192,29 @@ class EveryWriterSpellsAGroupsIdsOneWayTests(DatabaseTestCase):
         self.assertEqual(await self.stored_ids("simkl"),
                          {"simkl": 5001, "simkl_slug": "five", "tvdb": 9001, "mal": 77})
 
+    async def test_after_the_enrichment_the_same_listing_writes_nothing(self):
+        """The enrichment merged its ids in SQL, whose text keeps neither the key
+        order nor the spaces the store's spelling has, so the next fill wrote
+        every enriched group once to say the same ids."""
+        import json
+
+        from app.calendar import enrich as calendar_enrich
+        from app.metadata import ids as id_rules
+        await store(self.listed())
+        await calendar_enrich._upsert_success(5001, "show", {
+            "genres": [], "ids": {**self.SIMKL_IDS, "mal": "77", "imdb": "tt1"}}, now=db.now())
+        text = await db.fetch_value("SELECT simkl_ids_json FROM titles WHERE simkl_id IS NOT NULL")
+        self.assertEqual(text, id_rules.stored(json.loads(text)))
+        # What a fill hands the store: the stored answer's ids and words given to
+        # its Simkl listing first (app/calendar/cache.py's fill).
+        listed = self.listed()
+        await db.run(lambda conn: calendar_enrich.give_stored_enrichment(
+            conn, calendar_enrich.match_ids(conn, listed)))
+        with statements_run() as run, statements_executed() as executed:
+            await store(listed)
+        self.assertEqual(run, [])
+        self.assertEqual([sql.split()[2] for sql in executed], ["calendar_coverage"])
+
 
 class AChangingWindowDecidesBeforeItsTurnTests(DatabaseTestCase):
     """A window whose answer changes its rows decides them on a plain read, and
