@@ -158,6 +158,33 @@ class TraktIsAskedAboutWhatOnlyTmdbListsTests(MatchingTestCase):
         self.assertEqual(await self.run_pass(), 0)
 
 
+class TheWorklistIsBuiltOffTheLoopTests(MatchingTestCase):
+    """The worklist is two months of every calendar's rows. Decoded and grouped
+    on the loop after its read came back, it held the loop 150-630 ms on prod,
+    once a minute from the heartbeat."""
+
+    async def test_every_row_is_read_on_a_worker_thread(self):
+        import threading
+
+        from app.metadata import episodes as episode_rows
+        await self.store([_premiere(Source.TMDB, 900, {"tmdb": 900}, date(2026, 10, 14))])
+        loop_thread = threading.current_thread()
+        threads = []
+        real = episode_rows.Row.read
+
+        def recorded(row):
+            threads.append(threading.current_thread())
+            return real(row)
+
+        first, last = completion.span(TODAY)
+        with patch.object(episode_rows.Row, "read", staticmethod(recorded)):
+            cards = await calendar_entries.listed_cards(
+                calendar_search.COMPLETABLE_ENDPOINTS, first, last)
+        self.assertEqual([card.title_key for card in cards], ["show:tmdb:900"])
+        self.assertTrue(threads)
+        self.assertNotIn(loop_thread, threads)
+
+
 class APassIsPacedTests(MatchingTestCase):
     async def asyncSetUp(self):
         await super().asyncSetUp()
