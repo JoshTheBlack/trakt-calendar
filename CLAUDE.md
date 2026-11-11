@@ -414,7 +414,8 @@ confirmed by READING THE LIST BACK, and it never blocks the tracker.**
 of THREE providers implements it (`app/providers/simkl/watchlist.py`,
 `app/providers/trakt/watchlist.py`, which reads its list EVERY PAGE — Trakt's
 watchlist pages at 100, and a read that stopped at one page once missed 46
-shows — and takes a full list's 420 as REFUSED, never retried, and
+shows — and takes a full list's 420 as REFUSED, which the tracker leaves a
+day before asking again (`watchlist_writes.REFUSED_RETRY_SECONDS`), and
 `app/providers/tmdb/watchlist.py`, a plain list of shows read every page at 20
 through v4 and written one title at a time through v3, each answer's
 `status_code` the outcome — 12 is TMDB saying the viewer listed it meanwhile, so

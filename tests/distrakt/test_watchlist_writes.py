@@ -168,7 +168,7 @@ class ArrivalTests(WatchlistTestCase):
         self.assertEqual(self.fake.sent("put"), ["show:tmdb:1"])
         self.assertEqual(self.fake.held["show:tmdb:1"], "watching")
 
-    async def test_not_found_and_refused_are_settled(self):
+    async def test_not_found_is_settled(self):
         await self.listed(1)
         self.fake.unknown = {"show:tmdb:1"}
         await self.switch_on()
@@ -176,6 +176,37 @@ class ArrivalTests(WatchlistTestCase):
         await ww.run(self.user_id)
         self.assertEqual(self.fake.sent("put"), ["show:tmdb:1"])
         self.assertEqual(await self.states(), {"show:tmdb:1": ("not_found", "none")})
+
+    async def test_a_refusal_is_left_a_day_and_then_tried_again(self):
+        """A list at its size limit refuses; once the viewer has made room, the
+        show it refused is written by the first pass a day on, where a refusal
+        settled for good kept it off the list."""
+        await self.listed(1)
+        self.fake.full = True
+        await self.switch_on()
+        await ww.run(self.user_id)
+        self.assertEqual(await self.states(), {"show:tmdb:1": ("refused", "none")})
+        # The same day: not asked again, however many passes run.
+        await ww.run(self.user_id)
+        self.assertEqual(self.fake.sent("put"), ["show:tmdb:1"])
+        self.fake.full = False
+        later = db.now() + ww.REFUSED_RETRY_SECONDS
+        with patch("app.db.now", return_value=later):
+            await ww.run(self.user_id)
+        self.assertEqual(self.fake.sent("put"), ["show:tmdb:1", "show:tmdb:1"])
+        self.assertEqual(await self.states(), {"show:tmdb:1": ("written", "none")})
+
+    async def test_a_list_still_full_is_left_another_day(self):
+        await self.listed(1)
+        self.fake.full = True
+        await self.switch_on()
+        await ww.run(self.user_id)
+        later = db.now() + ww.REFUSED_RETRY_SECONDS
+        with patch("app.db.now", return_value=later):
+            await ww.run(self.user_id)
+            await ww.run(self.user_id)
+        self.assertEqual(self.fake.sent("put"), ["show:tmdb:1", "show:tmdb:1"])
+        self.assertEqual(await self.states(), {"show:tmdb:1": ("refused", "none")})
 
     async def test_only_what_is_owed_is_sent(self):
         await self.listed(1)

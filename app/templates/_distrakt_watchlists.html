@@ -74,7 +74,7 @@
             {%- endif -%}
             {%- if switch.on and switch.linked and switch.refused %}
                 <strong class="distrakt-warn">{{ switch.refused }} refused: the list on
-                {{ switch.label }} is full.</strong>
+                {{ switch.label }} is full. Tried again each day.</strong>
             {%- endif -%}
             {%- if switch.list_url %}
             <a class="watchlist-link" href="{{ switch.list_url }}" target="_blank"

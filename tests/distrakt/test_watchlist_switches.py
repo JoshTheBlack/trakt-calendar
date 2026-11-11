@@ -139,8 +139,9 @@ class TheSwitchTests(SwitchTestCase):
         self.assertIn("⚠", pill)
 
     def test_a_refused_show_is_said_beside_its_switch(self):
-        """A list at its limit refuses and is never retried, so without a line of
-        its own the panel would read as if every show had been added."""
+        """A list at its limit refuses and is left a day before it is tried
+        again, so without a line of its own the panel would read as if every
+        show had been added."""
         self.add_listed(1)
         self.add_listed(2)
         self.press(True)
@@ -150,6 +151,18 @@ class TheSwitchTests(SwitchTestCase):
         panel = text(self.client.get("/distrakt/fragments/watchlists").text)
         self.assertIn("On · 1 show added.", panel)
         self.assertIn("1 refused: the list on Simkl is full.", panel)
+
+    def test_a_refusal_due_its_retry_is_waiting_not_refused(self):
+        self.add_listed(1)
+        self.press(True)
+        asyncio.run(ww._record(self.user_id, SIMKL, {
+            "show:tmdb:1": ww.WriteRow(None, "none", ww.WriteState.REFUSED)}))
+        from app.auth import viewer
+        settings = asyncio.run(viewer.settings_for_user(self.user_id))
+        later = db.now() + ww.REFUSED_RETRY_SECONDS
+        with patch("app.db.now", return_value=later):
+            (switch,) = asyncio.run(ww.switches(self.user_id, settings))
+        self.assertEqual((switch.waiting, switch.refused), (1, 0))
 
     def test_a_switch_whose_link_went_can_be_turned_off_but_not_on(self):
         self.press(True)

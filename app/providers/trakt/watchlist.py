@@ -268,7 +268,9 @@ class _Batch:
 
         A LIST AT ITS LIMIT IS AN ANSWER, NOT A FAILURE: Trakt's 420 says the
         account cannot hold more, every title in that write is REFUSED, and
-        nothing retries it — waiting makes no room.
+        nothing here retries it — waiting makes no room. The viewer making room
+        does, which is why the tracker asks again a day later
+        (app/distrakt/watchlist_writes.py's REFUSED_RETRY_SECONDS).
         """
         for start in range(0, len(keys), WRITE_CHUNK):
             chunk = list(keys[start:start + WRITE_CHUNK])

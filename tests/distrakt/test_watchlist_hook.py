@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 from fastapi.routing import APIRoute
 
-from app import clock
+from app import clock, db
 from app.distrakt import routes as distrakt_routes, watchlist_writes as ww
 from app.providers.base import Source
 from tests.distrakt.test_rewatch import KEY, _RosterAddCase
@@ -48,8 +48,9 @@ class ARequestAsksForAPassTests(_RosterAddCase):
     def owed(self) -> set[str]:
         async def _owed():
             held = await ww.rows(self.user_id, SIMKL)
+            now = db.now()
             return {key for key in await ww.on_tracker(self.user_id)
-                    if key not in held or held[key].state in ww.OWED_STATES}
+                    if ww.owes(held.get(key), now)}
         return asyncio.run(_owed())
 
     def test_a_search_add_asks_for_a_pass_and_leaves_the_show_owed(self):
