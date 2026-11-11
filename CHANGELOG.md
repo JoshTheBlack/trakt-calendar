@@ -5,6 +5,7 @@ All notable changes to this project are documented here. Format loosely follows 
 ## 🏷️ [1.3.1] - UNRELEASED
 
 ### Fixed
+- 🐢 **The app no longer stalls for a third of a second every minute** — 1.3.0 missed one cause.
 - 🔧 **Smaller fixes:**
   - A slow request's log line no longer counts the time its later steps took as unaccounted for.
   - A Simkl title described in the background is no longer rewritten, unchanged, by the next calendar refresh.
