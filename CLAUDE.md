@@ -268,7 +268,11 @@ app (`tests/kernel/test_read_pool.py`'s `AWorkerWritesNoLogFileTests`).
 **A slow request's log line accounts for its whole time.** `app/perftrace.py`
 owns it: every SLOW request line ends with `unspanned=` — the part of the
 request no span covers, nested and concurrent spans counted once — so a gap in
-the instrumentation names itself instead of reading as a fast request. A route
+the instrumentation names itself instead of reading as a fast request. A span
+past the 48 a request keeps, or a read past the tallied cap, loses its label and
+never the time it covered (`_Request._cover`, a bounded union of stretches): a
+line counting only what it kept called 2.75 s of a 5.4 s prod request unspanned
+with 657 spans dropped. A route
 that spends time between two spans is the next thing to span; every step
 between a calendar read and its render has one (`calendar.view_state`,
 `calendar.viewed`, `calendar.backlog`,

@@ -82,6 +82,51 @@ class TheUnspannedTimeTests(unittest.TestCase):
         self.assertEqual(len(req.spans), perftrace.MAX_SPANS_PER_REQUEST)
         self.assertIn("+3 spans", req.breakdown())
 
+    def test_a_span_past_the_cap_still_covers_its_time(self):
+        """The prod line this answers: a 5.4 s request called 2.75 s unspanned
+        while 657 spans past the cap had covered it."""
+        req = _request()
+        t0 = req.t0
+        for at in range(perftrace.MAX_SPANS_PER_REQUEST):
+            req.record("early", 1.0, t0 + 0.001 * (at + 1))
+        # Past the cap: 1-2 s, 1.5-2.5 s overlapping it, 3-3.5 s apart.
+        req.record("late", 1000.0, t0 + 2.0)
+        req.record("later", 1000.0, t0 + 2.5)
+        req.record("last", 500.0, t0 + 3.5)
+        # Covered: 0-0.048 s by the kept spans, 1-2.5 s and 3-3.5 s past them.
+        self.assertAlmostEqual(req.unspanned_ms(t0 + 4.0), 4000.0 - 48.0 - 1500.0 - 500.0,
+                               places=3)
+        self.assertEqual(len(req.covered), 2)
+        self.assertIn("longest 952ms, after early, before late", req.breakdown(t0 + 4.0))
+
+    def test_a_gap_between_spans_past_the_cap_names_them(self):
+        req = _request()
+        t0 = req.t0
+        for at in range(perftrace.MAX_SPANS_PER_REQUEST):
+            req.record("early", 1.0, t0 + 0.001 * (at + 1))
+        req.record("past.a", 48.0, t0 + 0.096)
+        req.record("past.b", 100.0, t0 + 0.2)   # 0.1-0.2 s, merging with nothing
+        req.record("past.c", 100.0, t0 + 2.2)   # 2.1-2.2 s
+        self.assertIn("after past.b, before past.c", req.breakdown(t0 + 2.2))
+
+    def test_stretches_past_the_cap_are_bounded(self):
+        req = _request()
+        t0 = req.t0
+        for at in range(perftrace.MAX_SPANS_PER_REQUEST):
+            req.record("early", 1.0, t0 + 0.001 * (at + 1))
+        # Disjoint 1 ms spans 1 ms apart, but the first pair only 0.5 ms apart:
+        # that pair is the one joined when the bound is passed.
+        req.record("past", 1.0, t0 + 1.001)
+        req.record("past", 1.0, t0 + 1.0025)
+        for n in range(perftrace.MAX_COVERED_STRETCHES - 1):
+            start = 1.004 + 0.002 * n
+            req.record("past", 1.0, t0 + start + 0.001)
+        self.assertEqual(len(req.covered), perftrace.MAX_COVERED_STRETCHES)
+        self.assertAlmostEqual(req.bridged, 0.0005, places=6)
+        self.assertAlmostEqual(req.covered[0][0] - t0, 1.0, places=6)
+        self.assertAlmostEqual(req.covered[0][1] - t0, 1.0025, places=6)
+        self.assertIn("between spans past the caps counted as covered", req.breakdown(t0 + 4.0))
+
 
 class ATalliedStepTests(unittest.TestCase):
     """A step a request takes many times is one entry in its breakdown, summed,
@@ -112,6 +157,14 @@ class ATalliedStepTests(unittest.TestCase):
         self.assertEqual(len(req.tallied), perftrace.MAX_TALLIED_PER_REQUEST)
         self.assertEqual(req.tallies["db.run"], [perftrace.MAX_TALLIED_PER_REQUEST + 4.0,
                                                  perftrace.MAX_TALLIED_PER_REQUEST + 4])
+
+    def test_past_the_cap_it_still_covers_its_time(self):
+        req = _request()
+        t0 = req.t0
+        for n in range(perftrace.MAX_TALLIED_PER_REQUEST):
+            req.tally("db.run", 0.001, t0 + 0.000001 * (n + 1))
+        req.tally("db.run", 500.0, t0 + 1.5)
+        self.assertAlmostEqual(req.unspanned_ms(t0 + 2.0), 2000.0 - 1.024 - 500.0, places=3)
 
     def test_a_tally_alone_is_a_breakdown(self):
         req = _request()
