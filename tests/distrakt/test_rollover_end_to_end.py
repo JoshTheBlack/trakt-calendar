@@ -33,7 +33,7 @@ from app import clock, distrakt as distrakt_store
 from app.distrakt import routes as distrakt_routes
 from app.calendar import state as calendar_state
 from app.config import Settings
-from app.distrakt import watch_history
+from app.distrakt import lifecycle, watch_history
 from app.providers.base import Item, ItemKey, Media, Source, TitleFacts
 
 from ..support import ORIGIN, AppTestCase, import_everything_offered, tracker_month
@@ -106,6 +106,9 @@ _SEASONS = {
     # these tests want: the seasons differ only in whether they were acted on.
     950: {"total": 8, "started": True, "finished": False, "watched": 2},
     951: {"total": 6, "started": True, "finished": False, "watched": 1},
+    # Part-way through, then taken off or given up on, for what a re-read of the
+    # history asks about it afterwards.
+    881: {"total": 8, "started": True, "finished": False, "watched": 4},
 }
 
 
@@ -1484,6 +1487,93 @@ class ARefusalIsAWatermarkNotAVetoTests(RolloverOverHttpTestCase):
         self.watched(4, self.EARLIER)
         self.decline()
         self.assertEqual(self.watched(6, "")["unknown_episodes"], [])
+
+
+class ASeasonTakenOffIsNotAskedAboutAgainTests(RolloverOverHttpTestCase):
+    """The ✕ on the month under way takes a season off the tracker, and the
+    viewing the tracker knew of goes with it as answered.
+
+    A forced refresh re-reads the month from its first day, so the plays that
+    had put the season in hand come back — and with the season gone they match
+    nothing, so they used to come back as "you watched this, add it?" about a
+    show the viewer had just taken off. Watching more of it afterwards is new
+    evidence and asks, exactly as after declining that question.
+    """
+
+    KEY = "show:tmdb:881"
+    EARLIER = ARefusalIsAWatermarkNotAVetoTests.EARLIER
+    LATER = ARefusalIsAWatermarkNotAVetoTests.LATER
+
+    def setUp(self):
+        super().setUp()
+        asyncio.run(distrakt_store.add_user_record(self.user_id, {
+            "ids": {"trakt": 881, "tmdb": 881}, "season": 1, "title": "Kept Watching",
+            "network": "Net", "kind": distrakt_store.RecordKind.KEEPUP,
+            "watched": 4, "total": 8}))
+
+    def watched(self, number: int, when: str) -> dict:
+        with fake_today(ON_THE_FIRST):
+            return self.get_month(OPENING, plays=[
+                _play(881, 1, number, "Kept Watching")._replace(watched_at=when)])
+
+    def remove(self) -> None:
+        with fake_today(ON_THE_FIRST):
+            self.post("/api/distrakt/remove", {"key": self.KEY, "season": 1,
+                                               **_viewing(OPENING)})
+
+    def test_the_viewing_it_was_in_hand_for_stays_quiet(self):
+        self.assertEqual(self.watched(4, self.EARLIER)["unknown_episodes"], [])
+        self.remove()
+        self.assertNotIn(881, self.listed_ids())
+        self.assertEqual(self.watched(4, self.EARLIER)["unknown_episodes"], [])
+
+    def test_watching_more_of_it_afterwards_asks(self):
+        self.watched(4, self.EARLIER)
+        self.remove()
+        payload = self.watched(5, self.LATER)
+        self.assertEqual([u["key"] for u in payload["unknown_episodes"]], [self.KEY])
+
+    def give_up(self) -> None:
+        with fake_today(ON_THE_FIRST):
+            self.post("/api/distrakt/abandon", {"key": self.KEY, "season": 1,
+                                                "abandoned": True, **_viewing(OPENING)})
+
+    def test_giving_up_on_it_answers_the_viewing_it_was_given_up_on(self):
+        """The same re-read after Abandon: the plays before it are the viewing
+        the viewer gave up on, not going back to it."""
+        self.watched(4, self.EARLIER)
+        self.give_up()
+        payload = self.watched(4, self.EARLIER)
+        self.assertEqual(payload["given_up_episodes"], [])
+        self.assertEqual(payload["unknown_episodes"], [])
+
+    def test_going_back_to_it_after_giving_up_asks(self):
+        self.watched(4, self.EARLIER)
+        self.give_up()
+        payload = self.watched(5, self.LATER)
+        self.assertEqual([u["key"] for u in payload["given_up_episodes"]], [self.KEY])
+
+    def test_a_refusal_that_says_more_is_kept(self):
+        """A verdict refusal covers every play for ever and one for this month
+        every play until it turns; a removal's watermark over either would ask
+        about plays they had settled."""
+        key = ItemKey(Media.SHOW, "tmdb", "881")
+        for kind in (distrakt_store.DISMISSAL_VERDICT, distrakt_store.DISMISSAL_MONTH):
+            with self.subTest(kind=kind):
+                asyncio.run(distrakt_store.dismiss_prompt(self.user_id, key, 1, kind))
+                asyncio.run(lifecycle.departed(self.user_id, key, 1))
+                held = asyncio.run(distrakt_store.dismissed_prompts(self.user_id))
+                self.assertEqual(held[(str(key), 1)].kind, kind)
+
+    def test_adding_it_back_forgets_the_removal(self):
+        """Putting a season on the list withdraws every refusal about it
+        (store.clear_prompt_dismissal), the removal's included."""
+        self.watched(4, self.EARLIER)
+        self.remove()
+        asyncio.run(distrakt_store.clear_prompt_dismissal(
+            self.user_id, ItemKey(Media.SHOW, "tmdb", "881"), 1))
+        payload = self.watched(4, self.EARLIER)
+        self.assertEqual([u["key"] for u in payload["unknown_episodes"]], [self.KEY])
 
 
 class AddingFromAPromptBringsTheNetworkTests(RolloverOverHttpTestCase):
