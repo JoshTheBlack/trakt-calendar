@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented here. Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
+## 🏷️ [1.3.1] - UNRELEASED
+
+### Fixed
+- 🔧 **Smaller fixes:**
+  - A slow request's log line no longer counts the time its later steps took as unaccounted for.
+  - A Simkl title described in the background is no longer rewritten, unchanged, by the next calendar refresh.
+
+### 🥚
+- Letting something go no longer has it ask, on a fresh look, about what you'd watched before you did.
+- When a list elsewhere is full, what didn't fit is tried again each day, so making room is enough.
+
 ## 🏷️ [1.3.0] - 2026-11-11
 
 ### ⚠️ Upgrading
