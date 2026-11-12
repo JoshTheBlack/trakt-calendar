@@ -49,6 +49,9 @@ class Panel:
     orders: dict[str, list[dict]]
     # Every tracker service, linked or not, with whether its stored numbers count.
     retirable: list[dict]
+    # The linked services whose whole history can be read again — each history
+    # source with a remote pass this account has linked, as {"source", "label"}.
+    rereadable: list[dict] = dataclasses.field(default_factory=list)
 
 
 def _entries(names) -> list[dict]:
@@ -104,7 +107,24 @@ def build(prefs: source_prefs.SourcePrefs, linked: set[str], settings) -> Panel:
             for source, provider in providers.registered().items()
             if str(source) in providers.tracker_sources()
         ],
+        rereadable=_entries(name for name, source in providers.history_sources().items()
+                            if source.declared.has_remote_pass and name in linked),
     )
+
+
+def reread_sentence(started: list[str], busy: list[str]) -> str:
+    """What the history section says after "Re-read my whole history": which
+    services began reading, and which are busy reading already."""
+    def names(sources: list[str]) -> str:
+        return " and ".join(providers.registered()[source].label for source in sources)
+    parts = []
+    if started:
+        parts.append(f"Reading your whole {names(started)} history again — it takes a minute "
+                     "or two.")
+    if busy:
+        parts.append(f"{names(busy)} {'is' if len(busy) == 1 else 'are'} still reading your "
+                     "history; try again once it is done.")
+    return " ".join(parts) or "There is no linked history to read again."
 
 
 async def load(user_id: int, settings) -> Panel:

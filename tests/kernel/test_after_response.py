@@ -12,6 +12,11 @@ import unittest
 from unittest.mock import patch
 
 from app import after_response
+from app.distrakt import history_passes
+
+# The real starter, taken before tests/conftest.py's `no_history_pass_started`
+# stands it down for every test.
+_START_DUE = history_passes.start_due
 
 
 def _run(app) -> list[str]:
@@ -170,6 +175,12 @@ class WhatARequestStartsBehindItStartsOnceItHasAnsweredTests(unittest.TestCase):
                 patch.object(premieres, "_worker", None), patch.object(premieres, "_loop", None):
             self.assertEqual(self._order(lambda events: premieres.work(
                 Settings(), premieres.Span.of(date(2026, 10, 5), 7))), ["sent", "task"])
+
+    def test_a_tracker_viewers_history_passes(self):
+        with patch.object(history_passes, "_check", self._nothing), \
+                patch.object(history_passes, "start_due", _START_DUE):
+            self.assertEqual(self._order(lambda events: history_passes.start_due(1)),
+                             ["sent", "task"])
 
     def test_a_pending_answers_follow_up(self):
         from datetime import date

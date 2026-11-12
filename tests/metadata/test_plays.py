@@ -53,7 +53,7 @@ def simkl_play(own: int, season: int, number: int, *, at: int | None = T, tmdb: 
                stated: tuple[int, int] | None = None) -> plays.Play:
     """Simkl's library date of one episode of its entry `own` — one row per
     episode, spelled by its entry and coordinate."""
-    return plays.Play(plays.entry_play_id(own, season, number), "show", at,
+    return plays.Play(providers.entry_play_id(own, season, number), "show", at,
                       ids={"simkl": own, "tmdb": tmdb}, own_id=str(own), season=season,
                       number=number, stated=stated)
 
@@ -544,5 +544,5 @@ class RetentionAndWipeTests(PlaysTestCase):
 
 class APlayIdSpellingTests(PlaysTestCase):
     def test_a_play_id_spells_its_entry_and_coordinate(self):
-        self.assertEqual(plays.entry_play_id(9, 2, 5), "9:S2E5")
-        self.assertEqual(plays.entry_play_id("9", None, None), "9:film")
+        self.assertEqual(providers.entry_play_id(9, 2, 5), "9:S2E5")
+        self.assertEqual(providers.entry_play_id("9", None, None), "9:film")

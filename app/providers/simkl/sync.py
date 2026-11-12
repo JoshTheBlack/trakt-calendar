@@ -69,7 +69,7 @@ logger = logging.getLogger(__name__)
 # watched. Left unread, a complete read reported Simkl holding nothing for them,
 # and two seasons finished that month read as verdicts no service backed any
 # more. An item there with NOTHING watched is still left out
-# (`_holds_no_watches`), so Simkl stays silent about a title that is only on its
+# (`holds_no_watches`), so Simkl stays silent about a title that is only on its
 # watchlist rather than claiming it was seen none of.
 PLAN_TO_WATCH = "plantowatch"
 WATCHED_STATUSES = ("watching", "completed", "hold", "dropped", PLAN_TO_WATCH)
@@ -241,7 +241,7 @@ async def fetch_last_activities(settings: Settings) -> dict:
     }
 
 
-def _entry_ids(payload: dict) -> dict:
+def entry_ids(payload: dict) -> dict:
     """The id map off a show or movie object, in this app's spelling — the
     `ids` sub-object extracted, and Simkl's own `simkl_id`/`simkl` spelling
     quirk corrected by `_ids.normalize` (shared with search.py, which reads
@@ -262,7 +262,7 @@ def _entry_ids(payload: dict) -> dict:
 UNREMEMBERED_BEFORE = "2000-01-01"
 
 
-def _was_watched(episode: dict) -> bool:
+def was_watched(episode: dict) -> bool:
     """Whether this episode was actually WATCHED, across the two shapes Simkl
     answers in.
 
@@ -339,7 +339,7 @@ def _episode_events(item: dict, start_at: str | None) -> list[dict]:
     "date unknown" rather than as a play on the epoch.
     """
     show = item.get("show") or {}
-    ids = _entry_ids(show)
+    ids = entry_ids(show)
     if not ids:
         return []
     title = str(show.get("title") or "")
@@ -369,7 +369,7 @@ def _episode_events(item: dict, start_at: str | None) -> list[dict]:
 
 def _movie_event(item: dict, start_at: str | None) -> dict | None:
     movie = item.get("movie") or {}
-    ids = _entry_ids(movie)
+    ids = entry_ids(movie)
     watched_at = str(item.get("last_watched_at") or "")
     if not ids or not watched_at:
         return None
@@ -405,21 +405,30 @@ async def _all_items(settings: Settings, media: str, status: str,
     per bucket would tolerate it twelve times and call the result a read. See
     transport.is_credential_failure.
     """
-    params = dict(LIBRARY_PARAMS)
-    if media == ANIME_TYPE:
-        params["extended"] = ANIME_EXTENDED
-    if start_at:
-        params["date_from"] = start_at
     try:
-        data = await transport.cached_get(
-            transport.sync_client(), settings, f"sync/all-items/{media}/{status}",
-            params, pool=transport.SYNC_POOL, private=True, raise_errors=True,
-            app=transport.APP_NAME_TRACKER)
+        return await read_list(settings, media, status, start_at)
     except transport.SimklError as exc:
         if transport.is_credential_failure(exc):
             raise
         logger.warning("simkl all-items/%s/%s could not be read: %s", media, status, exc)
         return None
+
+
+async def read_list(settings: Settings, media: str, status: str,
+                    date_from: str | None) -> dict:
+    """One /sync/all-items list — every item in it, or with `date_from` only the
+    items that moved since — and a failure RAISES (SimklError). `_all_items` is
+    the tolerant reading of the same call, for a read that may go on without
+    one list; a history pass may not."""
+    params = dict(LIBRARY_PARAMS)
+    if media == ANIME_TYPE:
+        params["extended"] = ANIME_EXTENDED
+    if date_from:
+        params["date_from"] = date_from
+    data = await transport.cached_get(
+        transport.sync_client(), settings, f"sync/all-items/{media}/{status}",
+        params, pool=transport.SYNC_POOL, private=True, raise_errors=True,
+        app=transport.APP_NAME_TRACKER)
     # None here is not a failure: `raise_errors=True` means a refusal has already
     # raised, so this is Simkl answering with a body that held nothing to read.
     return data if isinstance(data, dict) else {}
@@ -439,17 +448,25 @@ async def _whole_library(settings: Settings) -> dict | None:
     A credential failure re-raises and any other failure is None, as a single
     list's does in `_all_items`.
     """
-    params = dict(LIBRARY_PARAMS, extended=ANIME_EXTENDED)
     try:
-        data = await transport.cached_get(
-            transport.sync_client(), settings, "sync/all-items/", params,
-            pool=transport.SYNC_POOL, private=True, raise_errors=True,
-            app=transport.APP_NAME_TRACKER)
+        return await read_whole_library(settings)
     except transport.SimklError as exc:
         if transport.is_credential_failure(exc):
             raise
         logger.warning("simkl all-items could not be read: %s", exc)
         return None
+
+
+async def read_whole_library(settings: Settings) -> dict:
+    """`_whole_library`'s call, and a failure RAISES (SimklError) — including
+    Simkl's `400 max_items`, its refusal to list a library past 20,000 items in
+    one answer, which is a read that FAILED and never one that found nothing:
+    read as an empty library it would empty a person's stored history."""
+    params = dict(LIBRARY_PARAMS, extended=ANIME_EXTENDED)
+    data = await transport.cached_get(
+        transport.sync_client(), settings, "sync/all-items/", params,
+        pool=transport.SYNC_POOL, private=True, raise_errors=True,
+        app=transport.APP_NAME_TRACKER)
     return data if isinstance(data, dict) else {}
 
 
@@ -565,7 +582,7 @@ def _stamp(stamps: dict, media: str, status: str):
     return block.get(status)
 
 
-def _wanted_buckets(activities: dict | None,
+def wanted_buckets(activities: dict | None,
                     since: dict | None) -> tuple[list[tuple[str, str, str | None]], bool]:
     """Which (catalogue, status) buckets a library read has to fetch, WHAT
     `date_from` each one may be bounded by, and whether fetching only those covers
@@ -695,7 +712,7 @@ def _merged_claim(first: UnlistedSeasons, second: UnlistedSeasons) -> UnlistedSe
     return first if first == second else UnlistedSeasons.SILENT
 
 
-def _holds_no_watches(item: dict, status: str) -> bool:
+def holds_no_watches(item: dict, status: str) -> bool:
     """A plan-to-watch item nobody has watched any of: a title on the viewer's
     Simkl watchlist and nothing more. Left out of a watch read, so a title only
     watchlisted there reads as Simkl saying nothing about it — which is what it
@@ -740,7 +757,7 @@ def _fold_library_item(entries: dict[str, LibraryEntry], item: dict,
     retract the longer one's episodes.
     """
     show = item.get("show") or {}
-    ids = _entry_ids(show)
+    ids = entry_ids(show)
     key = resolve_key(Media.SHOW, ids)
     if key is None:
         return
@@ -784,7 +801,7 @@ async def fetch_library(settings: Settings, *, start_at: str | None = None,
     makes.
 
     `date_from` IS SENT ONLY WHERE THERE IS AN EARLIER READ TO CARRY ON FROM, per
-    bucket, and `_wanted_buckets` owns that decision — including what it costs.
+    bucket, and `wanted_buckets` owns that decision — including what it costs.
     The FIRST read of a list is unbounded, because a baseline needs every title
     the person holds and an item filtered out of that would read as a title Simkl
     does not have. Every read after it asks only for what has moved, which is what
@@ -799,7 +816,7 @@ async def fetch_library(settings: Settings, *, start_at: str | None = None,
 
     `complete` MEANS "EVERY BUCKET I MEANT TO READ, I READ" — never "I finished
     looping". A bucket deliberately skipped because its list has not moved makes
-    the read partial, which is what `_wanted_buckets` already decided; a bucket
+    the read partial, which is what `wanted_buckets` already decided; a bucket
     that was asked for and REFUSED makes it partial for the same reason and with
     more force. The caller retires a title absent from a COMPLETE read, so a read
     that quietly downgraded a failure to an absence would have it delete watch
@@ -807,7 +824,7 @@ async def fetch_library(settings: Settings, *, start_at: str | None = None,
     make unreachable. A read in which NOTHING could be read is not a read at all
     and raises (_refuse_a_read_that_read_nothing).
     """
-    wanted, complete = _wanted_buckets(activities, since)
+    wanted, complete = wanted_buckets(activities, since)
     entries: dict[str, LibraryEntry] = {}
     events: list[dict] = []
     failed = 0
@@ -825,7 +842,7 @@ async def fetch_library(settings: Settings, *, start_at: str | None = None,
                 continue
             items = document.get(media) or document.get("shows") or []
             for item in items:
-                if _holds_no_watches(item, status):
+                if holds_no_watches(item, status):
                     continue
                 events.extend(_episode_events(item, start_at))
                 _fold_library_item(entries, item, status)
@@ -857,7 +874,7 @@ def _progress_from_seasons(entry: dict) -> dict[int, dict[int, str]]:
     out: dict[int, dict[int, str]] = {}
     for season in entry.get("seasons") or []:
         for episode in season.get("episodes") or []:
-            if not _was_watched(episode):
+            if not was_watched(episode):
                 continue
             where = _coordinates(season, episode)
             if where is None:
@@ -920,33 +937,42 @@ async def fetch_library_ids(settings: Settings) -> dict[int, str] | None:
     0.10s against 3.40s. Its items carry no `status` under `simkl_ids_only`, and
     none is needed: the question is what is held, in whichever list.
     """
-    ids: dict[int, str] = {}
+    try:
+        held = await read_library_ids(settings)
+    except transport.SimklError as exc:
+        if transport.is_credential_failure(exc):
+            raise
+        logger.warning("simkl library ids could not be read (%s) — no removal "
+                       "check this pass", exc)
+        return None
+    return {simkl_id: slug for _catalogue, simkl_id, slug in held}
+
+
+async def read_library_ids(settings: Settings) -> list[tuple[str, int, str]]:
+    """`fetch_library_ids`' call, as (catalogue, Simkl id, slug) for every title
+    the library holds — and a failure RAISES (SimklError): the caller is about to
+    take every title absent from this answer as gone, so a short answer is never
+    one it may be handed."""
+    held: list[tuple[str, int, str]] = []
     with span("simkl.library_ids") as sp:
-        try:
-            document = await transport.cached_get(
-                transport.sync_client(), settings, "sync/all-items/",
-                {"extended": "simkl_ids_only"},
-                pool=transport.SYNC_POOL, private=True, raise_errors=True,
-                app=transport.APP_NAME_TRACKER)
-        except transport.SimklError as exc:
-            if transport.is_credential_failure(exc):
-                raise
-            logger.warning("simkl library ids could not be read (%s) — no removal "
-                           "check this pass", exc)
-            return None
+        document = await transport.cached_get(
+            transport.sync_client(), settings, "sync/all-items/",
+            {"extended": "simkl_ids_only"},
+            pool=transport.SYNC_POOL, private=True, raise_errors=True,
+            app=transport.APP_NAME_TRACKER)
         # A catalogue with nothing in it is omitted entirely rather than sent as an
         # empty list, so every key is read by name and a missing one is an
         # ordinary empty answer.
         for key in LIBRARY_TYPES:
             for item in (document.get(key) if isinstance(document, dict) else None) or []:
-                entry = _entry_ids((item.get("show") or item.get("movie")
-                                    or item) if isinstance(item, dict) else {})
+                entry = entry_ids((item.get("show") or item.get("movie")
+                                   or item) if isinstance(item, dict) else {})
                 simkl_id = entry.get("simkl")
                 if simkl_id is None:
                     continue
-                ids[int(simkl_id)] = unquote(str(entry.get("simkl_slug") or ""))
-        sp.set(titles=len(ids))
-    return ids
+                held.append((key, int(simkl_id), unquote(str(entry.get("simkl_slug") or ""))))
+        sp.set(titles=len(held))
+    return held
 
 
 async def fetch_progress_details(settings: Settings,
@@ -1012,7 +1038,7 @@ def watched_progress_from(events: list[dict]) -> list[dict]:
             continue
         show = event.get("show") or {}
         episode = event.get("episode") or {}
-        ids = _entry_ids(show) or collect_ids(show.get("ids") or {})
+        ids = entry_ids(show) or collect_ids(show.get("ids") or {})
         simkl_id, season, number = ids.get("simkl"), episode.get("season"), episode.get("number")
         if simkl_id is None or season is None or int(season) == 0:  # season 0 is specials
             continue
@@ -1035,7 +1061,7 @@ def movie_plays_from(events: list[dict]) -> list[dict]:
         if event.get("type") != "movie":
             continue
         movie = event.get("movie") or {}
-        ids = _entry_ids(movie) or collect_ids(movie.get("ids") or {})
+        ids = entry_ids(movie) or collect_ids(movie.get("ids") or {})
         if not ids:
             continue
         out.append({"ids": ids, "title": str(movie.get("title") or ""),

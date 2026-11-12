@@ -1,0 +1,430 @@
+"""Keeping each viewer's stored watch history current: which pass each of their
+history sources is owed, one at a time, at most hourly, started by their own
+visits and never by a timer.
+
+WHAT A PASS IS, IS THE PORT'S; WHICH PASS AND WHEN IS THIS MODULE'S. A source
+whose history the app keeps a copy of (providers.remote_history — a linked
+service whose port declares a remote pass) is read by its port's own pass
+(base.HistoryPassPort), which knows its service's calls, pages and quota and
+writes through a SINK (`_Sink`) made here for that one pass. This module decides
+the mode from what it holds (watch_sweeps, one row per viewer and source):
+
+  no row, or a first read not finished  -> FIRST, behind the page, never waited
+                                           for; it resumes where it was cut short
+  finished, and its hour is up (or the  -> NEWS, which a tracker page waits for
+  viewer pressed Refresh)                  so its counts draw fresh
+  the viewer pressed "Re-read my whole  -> WHOLE, behind the page
+  history"
+
+ONE PASS AT A TIME PER VIEWER AND SOURCE (`_running`). A second visit while one
+runs JOINS it — a tracker page waits for a running NEWS pass rather than starting
+another — and never waits for a FIRST or WHOLE one, which take minutes; until a
+FIRST pass finishes, the tracker reads that source from the tables the plays
+replace. The plays' own writer relies on this: it decides what to write OUTSIDE
+the writer queue and takes no turn when nothing would change
+(app/metadata/plays.py's `_write_turn`), which is sound only while nothing else
+writes the same viewer's plays from the same source in between.
+
+AT MOST HOURLY, AND NEVER WITHOUT A VISIT (the owner's cadence, and Simkl's rule
+that no client polls on a timer nobody's visit started). `watch_sweeps.passed_at`
+is the hourly clock; an in-process note per viewer (`_quiet_until`) lets a page
+load that owes nothing ask nothing of the database, and is only a shortcut — a
+restart forgets it and the next visit reads the rows. A pass that failed is not
+asked again for `RETRY_SECONDS`, so a service that is down is not asked on every
+page.
+
+WHAT A PASS WRITES IS NEWS OR HISTORY BY ITS MODE (watch_plays.fresh): a NEWS
+pass's new plays and dates moved later are news the tracker has not acted on; a
+WHOLE re-read's are history. A FIRST read is history too, EXCEPT what the
+tracker's old record had not yet handed it: plays dated on or after the day its
+old cursor reached (distrakt_watch_state.cursors_json, per source) were never
+seen by the tracker, and are news. So a play made between the release and the
+first read finishing still raises its question.
+
+A NEW SERVICE ACCOUNT IS NOT READ OVER AN OLD ONE. A row records the account it
+read (the linked identity's own id); a viewer who links a different account at a
+service is asked before that account's history replaces the other, and nothing is
+read from it until they answer.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from collections.abc import Collection, Mapping, Sequence
+from datetime import date, datetime, timezone
+from typing import Any, NamedTuple
+
+from .. import after_response, auth, db, http_pool, logging_setup, providers
+from ..auth import viewer
+from ..metadata import plays as stored_plays
+from ..perftrace import span
+from ..providers.base import HistoryPlay, PassMode, SourceUnavailable
+
+logger = logging.getLogger(__name__)
+
+# How long a NEWS pass stands: a page loaded within the hour of the last one asks
+# nothing. Plays may be up to this stale unless the viewer presses Refresh.
+HOUR = 3_600
+
+# How long a pass that failed waits before a page may start it again.
+RETRY_SECONDS = 300
+
+
+class Sweep(NamedTuple):
+    """A viewer's row for one source: the service account read, when its first
+    read finished (None while it runs), when the last pass ran, and what the port
+    keeps between passes — which nothing here reads."""
+    account_id: str
+    completed_at: int | None
+    passed_at: int | None
+    kept: dict | None
+
+
+async def sweeps(user_id: int) -> dict[str, Sweep]:
+    """Every row of `user_id`'s, by source."""
+    rows = await db.fetch_all(
+        "SELECT source, account_id, completed_at, passed_at, port_json FROM watch_sweeps "
+        "WHERE user_id = ?", (user_id,))
+    return {str(row["source"]): Sweep(str(row["account_id"]), row["completed_at"],
+                                      row["passed_at"], _kept(row["port_json"]))
+            for row in rows}
+
+
+def _kept(document: str | None) -> dict | None:
+    """What a port kept, or None — a document that will not parse reads as kept
+    nothing, which costs the port asking again rather than a viewer's history."""
+    if not document:
+        return None
+    try:
+        parsed = json.loads(document)
+    except (TypeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+async def _accounts(user_id: int) -> dict[str, str]:
+    """The service account each linked service is, by service."""
+    return {str(row["provider"]): str(row["provider_user_id"])
+            for row in await auth.list_identities(user_id)}
+
+
+async def _handed_until(user_id: int, source: str) -> int | None:
+    """The start of the day the tracker's OLD record of `source` had read up to
+    (UTC, its cursor's own clock) — a first read's plays dated from then on were
+    never handed to the tracker, so they are news. None where it had read
+    nothing of this source: then the first read is history whole."""
+    row = await db.fetch_one("SELECT cursors_json FROM distrakt_watch_state WHERE user_id = ?",
+                             (user_id,))
+    try:
+        cursor = (json.loads(row["cursors_json"] or "{}") if row is not None else {}).get(source)
+        day = date.fromisoformat(str(cursor)[:10]) if cursor else None
+    except (TypeError, ValueError, AttributeError):
+        return None
+    if day is None:
+        return None
+    return int(datetime(day.year, day.month, day.day, tzinfo=timezone.utc).timestamp())
+
+
+# ---------------------------------------------------------------------------
+# where a pass writes
+# ---------------------------------------------------------------------------
+
+class _Sink:
+    """base.HistorySink for ONE pass of one viewer's one source — every write is
+    news or history by the pass's mode (the module docstring), never by the port."""
+
+    def __init__(self, user_id: int, source: str, mode: PassMode, handed_until: int | None):
+        self.user_id, self.source, self.mode = user_id, source, mode
+        self.handed_until = handed_until
+        self.written = stored_plays.Written()
+
+    @property
+    def news(self) -> bool:
+        return self.mode is PassMode.NEWS
+
+    async def upsert(self, plays: Sequence[HistoryPlay]) -> None:
+        if self.mode is PassMode.FIRST and self.handed_until is not None:
+            parts: dict[bool, list[HistoryPlay]] = {False: [], True: []}
+            for play in plays:
+                parts[play.watched_at is not None
+                      and play.watched_at >= self.handed_until].append(play)
+            for news, part in parts.items():
+                self.written += await stored_plays.upsert(self.user_id, self.source, part,
+                                                          news=news)
+            return
+        self.written += await stored_plays.upsert(self.user_id, self.source, plays,
+                                                  news=self.news)
+
+    async def replace_titles(self, titles: Mapping[tuple[str, str], Sequence[HistoryPlay]]) -> None:
+        self.written += await stored_plays.replace_titles(self.user_id, self.source, titles,
+                                                          news=self.news)
+
+    async def retire_absent(self, held: Collection[tuple[str, str]]) -> None:
+        """A FLOOR UNDER THE DESTRUCTIVE WRITE, deliberately redundant: a read
+        that says it is whole and names NOT ONE of the titles stored is not
+        believed. Every one of this source's plays going on the strength of one
+        read is the most damaging thing a pass could do — they are not
+        re-derivable from anything held here, and the page would go on looking
+        healthy beside the other service's — and a read that reported itself
+        whole while every call under it was refused has happened before (the
+        tracker's own `_may_retire_rows` is the same floor over its old rows).
+        A viewer who really did empty their history keeps it here until one title
+        is watched again, which they can see; the other mistake nobody could."""
+        stored = await stored_plays.stored_titles(self.user_id, self.source)
+        held = {(str(media), str(own)) for media, own in held}
+        if stored and not stored & held:
+            logger.error("history pass: refusing to remove %s's %d stored title(s) for user %s "
+                         "— a whole read named none of them", self.source, len(stored),
+                         self.user_id)
+            return
+        gone = stored - held
+        if gone:
+            self.written += await stored_plays.replace_titles(
+                self.user_id, self.source, {title: [] for title in sorted(gone)}, news=False)
+
+    async def newest(self) -> int | None:
+        return await stored_plays.newest(self.user_id, self.source)
+
+    async def checkpoint(self, kept: Mapping[str, Any]) -> None:
+        await db.execute("UPDATE watch_sweeps SET port_json = ? WHERE user_id = ? AND source = ?",
+                         (json.dumps(kept), self.user_id, self.source))
+
+
+# ---------------------------------------------------------------------------
+# one pass
+# ---------------------------------------------------------------------------
+
+async def _run(settings, user_id: int, source: str, port, mode: PassMode,
+               sweep: Sweep | None, account: str) -> bool:
+    """One pass, its row written after it. True when it finished; a source that
+    could not be read is logged and False, its row as the pass last confirmed."""
+    if sweep is None:
+        await db.execute(
+            "INSERT INTO watch_sweeps (user_id, source, account_id) VALUES (?, ?, ?) "
+            "ON CONFLICT(user_id, source) DO NOTHING", (user_id, source, account))
+    sink = _Sink(user_id, source, mode,
+                 await _handed_until(user_id, source) if mode is PassMode.FIRST else None)
+    begun = time.monotonic()
+    try:
+        with http_pool.tally() as sent, span("history.pass", source=source, mode=str(mode)):
+            kept = await port.pass_history(settings, sink, sweep.kept if sweep else None,
+                                           mode=mode)
+    except SourceUnavailable as exc:
+        logger.warning("history pass: %s %s for user %s could not finish: %s (sent %s)",
+                       source, mode, user_id, exc, dict(sent))
+        _state().failed[(user_id, source)] = time.time()
+        return False
+    _state().failed.pop((user_id, source), None)
+    now = db.now()
+    completed = now if mode is PassMode.FIRST else sweep.completed_at
+    await db.execute(
+        "UPDATE watch_sweeps SET account_id = ?, completed_at = ?, passed_at = ?, port_json = ? "
+        "WHERE user_id = ? AND source = ?",
+        (account, completed, now, json.dumps(kept), user_id, source))
+    written = sink.written
+    logger.info("history pass: %s %s for user %s in %.1f s — sent %s; %d inserted, %d "
+                "rewritten, %d removed, %d fresh", source, mode, user_id,
+                time.monotonic() - begun, dict(sent), written.inserted, written.updated,
+                written.removed, written.fresh)
+    return True
+
+
+# ---------------------------------------------------------------------------
+# what is running, and the clock — in process, per event loop
+# ---------------------------------------------------------------------------
+
+class _Running(NamedTuple):
+    mode: PassMode
+    task: asyncio.Task
+
+
+class _State:
+    """Everything in process, for one event loop: the passes running, the
+    sources whose last pass failed, each viewer's quiet time, and the visits
+    whose check is under way. Every entry leaves when it stops meaning anything
+    — a pass when it ends, a failure or a quiet time when its moment passes — so
+    a process that runs for weeks holds only what the last hour put here."""
+
+    def __init__(self) -> None:
+        self.running: dict[tuple[int, str], _Running] = {}
+        self.failed: dict[tuple[int, str], float] = {}
+        self.quiet_until: dict[int, float] = {}
+        # A viewer whose check is under way — None between a page asking for one
+        # and its answer having gone, when the check's task starts.
+        self.checking: dict[int, asyncio.Task | None] = {}
+
+    def prune(self, now: float) -> None:
+        for key in [key for key, at in self.failed.items() if at + RETRY_SECONDS <= now]:
+            del self.failed[key]
+        for user in [user for user, until in self.quiet_until.items() if until <= now]:
+            del self.quiet_until[user]
+
+
+# LOOP-KEYED, like the transports' pacers and lanes: the suite runs every test on
+# a fresh loop, and a task held from a closed one must not be read as running.
+_held: tuple[asyncio.AbstractEventLoop, _State] | None = None
+
+
+def _state() -> _State:
+    global _held
+    loop = asyncio.get_running_loop()
+    if _held is None or _held[0] is not loop:
+        _held = (loop, _State())
+    return _held[1]
+
+
+def _start(settings, user_id: int, source: str, port, mode: PassMode,
+           sweep: Sweep | None, account: str) -> asyncio.Task:
+    state = _state()
+    task = asyncio.ensure_future(_run(settings, user_id, source, port, mode, sweep, account))
+    state.running[(user_id, source)] = _Running(mode, task)
+
+    def ended(done: asyncio.Task) -> None:
+        held = state.running.get((user_id, source))
+        if held is not None and held.task is done:
+            del state.running[(user_id, source)]
+        if not done.cancelled() and done.exception() is not None:
+            logger.error("history pass: %s %s for user %s failed", source, mode, user_id,
+                         exc_info=done.exception())
+            state.failed[(user_id, source)] = time.time()
+        # This viewer's next pass of this source is due an hour from now (or a
+        # retry's wait, after a failure) — sooner than a quiet time that assumed
+        # it would still be running.
+        due = time.time() + (HOUR if not state.failed.get((user_id, source)) else RETRY_SECONDS)
+        if user_id in state.quiet_until:
+            state.quiet_until[user_id] = min(state.quiet_until[user_id], due)
+
+    task.add_done_callback(ended)
+    return task
+
+
+def _due_at(sweep: Sweep | None, failed_at: float | None) -> float:
+    """When this source next owes a pass (epoch seconds; now or earlier: owed)."""
+    if sweep is None or sweep.completed_at is None:
+        due = 0.0
+    else:
+        due = float(sweep.passed_at or 0) + HOUR
+    if failed_at is not None:
+        due = max(due, failed_at + RETRY_SECONDS)
+    return due
+
+
+async def ensure_current(settings, user_id: int, *, force: bool = False,
+                         wait: bool = True) -> list[str]:
+    """Start every pass `user_id`'s sources owe — `force` (the tracker's Refresh)
+    owes a NEWS pass whatever the hour — and, with `wait`, wait for the NEWS
+    passes this starts or finds running, never for a FIRST one. Returns the
+    sources a pass waited for could not read this time.
+
+    `settings` is the VIEWER's (auth.viewer.settings_for_user): a pass reads one
+    person's history with their own token."""
+    state = _state()
+    now = time.time()
+    state.prune(now)
+    remote = providers.remote_history(settings)
+    if not remote:
+        state.quiet_until[user_id] = now + HOUR
+        return []
+    held, accounts = await sweeps(user_id), await _accounts(user_id)
+    waiting: list[tuple[str, asyncio.Task]] = []
+    quiet = now + HOUR
+    for source, port in remote:
+        key = (user_id, source)
+        account, sweep = accounts.get(source), held.get(source)
+        if account is None:
+            continue
+        if sweep is not None and sweep.account_id != account:
+            # The viewer has linked a different account at this service. Its
+            # history replaces the stored one only when they say so, and nothing
+            # is read from it until then — said once, not on every page.
+            logging_setup.once(logger, logging.WARNING,
+                               "history pass: user %s's %s account is not the one its "
+                               "history was read from — nothing read until they choose",
+                               user_id, source)
+            continue
+        running = state.running.get(key)
+        if running is not None:
+            if running.mode is PassMode.NEWS:
+                waiting.append((source, running.task))
+            continue
+        due = _due_at(sweep, state.failed.get(key))
+        if sweep is None or sweep.completed_at is None:
+            if due <= now:
+                _start(settings, user_id, source, port, PassMode.FIRST, sweep, account)
+            else:
+                quiet = min(quiet, due)
+            continue
+        if not force and due > now:
+            quiet = min(quiet, due)
+            continue
+        waiting.append((source, _start(settings, user_id, source, port, PassMode.NEWS,
+                                       sweep, account)))
+    state.quiet_until[user_id] = quiet
+    unreadable: list[str] = []
+    if wait:
+        for source, task in waiting:
+            try:
+                finished = await asyncio.shield(task)
+            except Exception:  # logged where the pass ended; a waiting page reads the rest
+                finished = False
+            if not finished:
+                unreadable.append(source)
+    return unreadable
+
+
+async def reread_whole(settings, user_id: int) -> tuple[list[str], list[str]]:
+    """Start a WHOLE re-read of every source `user_id`'s history holds, behind
+    the page. Returns (the sources started, the sources busy with a pass already
+    — a first read still running among them — which the viewer may ask again)."""
+    state = _state()
+    started: list[str] = []
+    busy: list[str] = []
+    held, accounts = await sweeps(user_id), await _accounts(user_id)
+    for source, port in providers.remote_history(settings):
+        account, sweep = accounts.get(source), held.get(source)
+        if account is None or sweep is None or sweep.account_id != account:
+            continue
+        if (user_id, source) in state.running or sweep.completed_at is None:
+            busy.append(source)
+            continue
+        _start(settings, user_id, source, port, PassMode.WHOLE, sweep, account)
+        started.append(source)
+    return started, busy
+
+
+def start_due(user_id: int) -> bool:
+    """After a page `user_id` loaded, start whatever passes they owe — behind the
+    page's answer (after_response.later), never on it. Returns whether a check
+    was started. Asks nothing while this viewer's quiet time lasts, or while a
+    check of theirs is already under way."""
+    state = _state()
+    now = time.time()
+    state.prune(now)
+    if state.quiet_until.get(user_id, 0.0) > now or user_id in state.checking:
+        return False
+
+    def start() -> None:
+        state.checking[user_id] = task = asyncio.ensure_future(_check(user_id))
+        task.add_done_callback(lambda done: _checked(state, user_id, done))
+
+    # Held as checking from now, so a second page answered before this one's
+    # check starts does not queue another.
+    state.checking[user_id] = None
+    after_response.later(start)
+    return True
+
+
+async def _check(user_id: int) -> None:
+    await ensure_current(await viewer.settings_for_user(user_id), user_id, wait=False)
+
+
+def _checked(state: _State, user_id: int, done: asyncio.Task) -> None:
+    state.checking.pop(user_id, None)
+    if not done.cancelled() and done.exception() is not None:
+        logger.error("history pass: user %s's passes could not be started", user_id,
+                     exc_info=done.exception())
+        # Not again on the very next page: a check that cannot start is asked
+        # again once a failed pass would be.
+        state.quiet_until[user_id] = time.time() + RETRY_SECONDS

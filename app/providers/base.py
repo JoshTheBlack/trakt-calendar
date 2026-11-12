@@ -16,7 +16,7 @@ dot access, which reads identically either way.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import MISSING as MISSING_DEFAULT
 from dataclasses import dataclass, field, fields
 from datetime import date, datetime, timedelta, timezone
@@ -1177,6 +1177,126 @@ class HistoryDeclaration(NamedTuple):
     has_remote_pass: bool
     readable_back: bool
     unknown_before: int | None = None
+
+
+class HistoryPlay(NamedTuple):
+    """One play as a history source reports it — what a port's pass hands the
+    store (app/metadata/plays.py, which calls it `Play`).
+
+    `play_id` is the source's own spelling of the play: a log's own id for it, or
+    `entry_play_id`'s spelling where the source keeps one date per episode and
+    gives the play no id of its own. `own_id` is the source's own id for the
+    title (rows.own_id's spelling) — None for a source with no ids of its own,
+    whose play is found by its title alone. `season` / `number` are the episode
+    as the source numbers it for that entry; `stated`, where the source itself
+    says which episode of the TITLE it is (Simkl's per-episode tvdb coordinate for
+    an entry that is one season of its title), is that. `title_key` is a key the
+    caller already holds for the title — a play made here names the title it was
+    made on. `watched_at` is epoch seconds UTC as the source gave it; the store
+    decides whether it is a date (metadata.plays.known_date)."""
+    play_id: str
+    media: str
+    watched_at: int | None
+    ids: Mapping[str, Any] | None = None
+    own_id: str | None = None
+    season: int | None = None
+    number: int | None = None
+    stated: tuple[int, int] | None = None
+    title_key: str | None = None
+
+
+def entry_play_id(own_id: Any, season: int | None, number: int | None) -> str:
+    """The play id of a source that keeps ONE date per episode and gives a play
+    no id of its own: its entry and the episode as the ENTRY numbers it —
+    '<own id>:S2E5', or '<own id>:film'. One row per episode, which is all such a
+    source can say.
+
+    THE STORE READS THE COORDINATE BACK FROM THIS SPELLING — app/metadata/
+    plays.py's `_own_season` parses it in SQL to re-file a play whose season of
+    its title it learns later — so it is spelled here, by the one function every
+    port calls, and a change to it is a change to that parse."""
+    if season is None and number is None:
+        return f"{own_id}:film"
+    return f"{own_id}:S{int(season)}E{int(number)}"
+
+
+class PassMode(StrEnum):
+    """Which pass over a source's history is being made — decided by the app from
+    what it holds (app/distrakt/history_passes.py), never by the port.
+
+    FIRST: the source's history read whole for the first time, RESUMABLE — what
+    it writes stays written if it is cut short, and the next pass carries on.
+    NEWS: the gated pass that keeps a stored history current — what changed
+    since the last one, and only that.
+    WHOLE: the viewer's "read my whole history again": read whole into memory,
+    then stored as exactly what the source holds — not resumable, so cut short it
+    has changed nothing."""
+    FIRST = "first"
+    NEWS = "news"
+    WHOLE = "whole"
+
+
+class HistorySink(Protocol):
+    """WHERE A PASS WRITES, for one viewer and one source — what a port's pass is
+    handed instead of a database, so the pass is the port's (only it knows its
+    payloads, its pagination and its quota) and the store stays the app's.
+
+    WHAT A WRITE IS TO THE TRACKER IS THE PASS MODE'S, NOT THE PORT'S: the sink
+    was made for one pass, and a play it writes is news or history by that pass's
+    mode alone. A port never says.
+
+    A REPLACE IS BY THE SOURCE'S OWN ID FOR THE TITLE, keyed (media, own id): a
+    title's re-read is a question the source answers about its own entry."""
+
+    async def upsert(self, plays: Sequence[HistoryPlay]) -> None:
+        """These plays, by play id — the rest of what is stored left alone."""
+        ...
+
+    async def replace_titles(self, titles: Mapping[tuple[str, str], Sequence[HistoryPlay]]) -> None:
+        """Each title's plays made exactly these; an empty list removes them."""
+        ...
+
+    async def retire_absent(self, held: Collection[tuple[str, str]]) -> None:
+        """Every stored title NOT in `held` — a complete read's whole answer to
+        "what does this person's history hold" — has its plays removed. A read
+        that names NONE of the stored titles is not believed and removes
+        nothing."""
+        ...
+
+    async def newest(self) -> int | None:
+        """When the newest dated play stored for this source was watched."""
+        ...
+
+    async def checkpoint(self, kept: Mapping[str, Any]) -> None:
+        """Keep what the port keeps between passes (`kept`) NOW, part-way through
+        a pass — a resumable read's resume point, written after the plays it
+        speaks for."""
+        ...
+
+
+@runtime_checkable  # see the note on SyncPort below
+class HistoryPassPort(Protocol):
+    """A source whose history the app keeps a copy of, made current by a PASS
+    the port runs: which calls, in what order, paced how, and what it keeps
+    between passes are all the port's — the app hands it a sink, its own `kept`
+    from last time, and the mode.
+
+    WHAT IT KEEPS IS ITS OWN (`kept`, stored as watch_sweeps.port_json): a resume
+    point, a gate's last answer, a previous count sweep — whatever its service
+    needs to ask only for what changed. The app stores it and never reads it.
+
+    A FAILURE RAISES (SourceUnavailable), AND WHAT WAS WRITTEN BEFORE IT STAYS:
+    every write a pass makes is true on its own, so a pass cut short is a pass
+    the next one finishes — and a pass that raises leaves `kept` as it was last
+    checkpointed, so the next one asks again for what this one could not confirm.
+    """
+
+    async def pass_history(self, settings: Settings, sink: HistorySink,
+                           kept: Mapping[str, Any] | None, *, mode: PassMode) -> dict:
+        """Run one pass of `mode` through `sink`; return what to keep for the
+        next. A NEWS pass is GATED: a source that says nothing has changed costs
+        its one cheap call."""
+        ...
 
 
 # runtime_checkable so the suite can isinstance-check a registered source against

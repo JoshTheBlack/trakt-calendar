@@ -13,6 +13,7 @@ All notable changes to this project are documented here. Format loosely follows 
 ### 🥚
 - Letting something go no longer has it ask, on a fresh look, about what you'd watched before you did.
 - When a list elsewhere is full, what didn't fit is tried again each day, so making room is enough.
+- Everything you've watched is now kept close at hand, caught up as you wander about — and can be read again from scratch whenever you like.
 
 ## 🏷️ [1.3.0] - 2026-11-11
 

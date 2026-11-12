@@ -45,6 +45,8 @@ import json
 from collections.abc import Iterable, Mapping
 from typing import Any, NamedTuple
 
+import anyio.to_thread
+
 from .. import db, metadata, providers
 from . import descriptions, groups, tables
 
@@ -58,29 +60,11 @@ TURN_PLAYS = 1_000
 _MEDIA = ("show", "movie")
 
 
-class Play(NamedTuple):
-    """One play as a source reports it.
-
-    `play_id` is the source's own spelling of the play: a log's own id for it, or
-    `entry_play_id`'s spelling where the source keeps one date per episode and
-    gives the play no id of its own. `own_id` is the source's own id for the
-    title (rows.own_id's spelling) — None for a source with no ids of its own,
-    whose play is found by its title alone. `season` / `number` are the episode
-    as the source numbers it for that entry; `stated`, where the source itself
-    says which episode of the TITLE it is (Simkl's per-episode tvdb coordinate for
-    an entry that is one season of its title), is that. `title_key` is a key the
-    caller already holds for the title — a play made here names the title it was
-    made on. `watched_at` is epoch seconds UTC as the source gave it; `known_date`
-    decides whether it is a date."""
-    play_id: str
-    media: str
-    watched_at: int | None
-    ids: Mapping[str, Any] | None = None
-    own_id: str | None = None
-    season: int | None = None
-    number: int | None = None
-    stated: tuple[int, int] | None = None
-    title_key: str | None = None
+# ONE PLAY AS A SOURCE REPORTS IT — the shape a history port's pass hands over,
+# declared beside the port contract (providers.HistoryPlay says what each field
+# is) because a port builds it and cannot import the store. The store's own name
+# for it.
+Play = providers.HistoryPlay
 
 
 class Written(NamedTuple):
@@ -117,17 +101,6 @@ def _dated(declared: providers.HistoryDeclaration, watched_at: int | None) -> in
     before = declared.unknown_before
     watched_at = int(watched_at)
     return None if before is not None and watched_at < before else watched_at
-
-
-def entry_play_id(own_id: Any, season: int | None, number: int | None) -> str:
-    """The play id of a source that keeps ONE date per episode and gives a play
-    no id of its own: its entry and the episode as the entry numbers it —
-    '<own id>:S2E5', or '<own id>:film'. One row per episode, which is all such a
-    source can say. `refile_named` reads the coordinate back from this spelling,
-    so it is written here and nowhere else."""
-    if season is None and number is None:
-        return f"{own_id}:film"
-    return f"{own_id}:S{int(season)}E{int(number)}"
 
 
 def _checked(declared: providers.HistoryDeclaration, play: Play) -> Play:
@@ -401,7 +374,10 @@ async def upsert(user_id: int, source: str, plays: Iterable[Play], *, news: bool
     turns of `TURN_PLAYS`; a turn that fails raises, and the turns before it stay
     written — an upsert again is the same upsert."""
     declared = providers.history_source(source).declared
-    checked = _deduped([_checked(declared, play) for play in plays])
+    # A whole history is tens of thousands of plays, and checking them is a pass
+    # over each (MEASURED: 75 ms for 26,357) — on a worker thread, not the loop.
+    checked = await anyio.to_thread.run_sync(
+        lambda: _deduped([_checked(declared, play) for play in plays]))
     out = Written()
     for at in range(0, len(checked), TURN_PLAYS):
         out += await _write_turn(user_id, source, checked[at:at + TURN_PLAYS], news=news,
@@ -425,6 +401,19 @@ async def replace_titles(user_id: int, source: str,
     wherever the store files them. A source with no ids of its own has no
     re-read, so it has nothing to replace."""
     declared = providers.history_source(source).declared
+    # On a worker thread, as `upsert`'s checks are: a whole re-read is every play.
+    batches = await anyio.to_thread.run_sync(lambda: _batched(declared, titles))
+    out = Written()
+    for scope, plays in batches:
+        out += await _write_turn(user_id, source, plays, news=news, scope=scope)
+    return out
+
+
+def _batched(declared: providers.HistoryDeclaration,
+             titles: Mapping[tuple[str, str], Iterable[Play]]
+             ) -> list[tuple[list[tuple[str, str]], list[Play]]]:
+    """`replace_titles`' turns: each title's plays checked, and titles gathered
+    into turns of up to `TURN_PLAYS` plays without splitting one."""
     batches: list[tuple[list[tuple[str, str]], list[Play]]] = []
     for (media, own), given in titles.items():
         own = str(own)
@@ -436,10 +425,7 @@ async def replace_titles(user_id: int, source: str,
             batches.append(([], []))
         batches[-1][0].append((str(media), own))
         batches[-1][1].extend(checked)
-    out = Written()
-    for scope, plays in batches:
-        out += await _write_turn(user_id, source, plays, news=news, scope=scope)
-    return out
+    return batches
 
 
 def _deduped(plays: list[Play]) -> list[Play]:
@@ -448,12 +434,44 @@ def _deduped(plays: list[Play]) -> list[Play]:
 
 
 # ---------------------------------------------------------------------------
+# what a pass asks of what is stored
+# ---------------------------------------------------------------------------
+
+# One row however many titles: the (user_id, source, own_id) index answers it.
+_TITLES_SQL = ("SELECT json_group_array(json_array(media, own_id)) FROM "
+               "(SELECT DISTINCT media, own_id FROM watch_plays "
+               "WHERE user_id = ? AND source = ? AND own_id IS NOT NULL)")
+_NEWEST_SQL = "SELECT MAX(watched_at) FROM watch_plays WHERE user_id = ? AND source = ?"
+
+
+async def stored_titles(user_id: int, source: str) -> set[tuple[str, str]]:
+    """Every title (media, the source's own id for it) `source` has plays of
+    stored for `user_id` — what a complete re-read of the source is compared
+    with, so a title it no longer holds is the one whose plays go."""
+    def read(conn: db.Connection) -> set[tuple[str, str]]:
+        (found,) = conn.execute(_TITLES_SQL, (user_id, str(source))).fetchone()
+        return {(str(media), str(own)) for media, own in json.loads(found)}
+    return await db.run(read)
+
+
+async def newest(user_id: int, source: str) -> int | None:
+    """When the newest DATED play `source` has stored for `user_id` was watched
+    (epoch seconds), or None when it has none — where a pass reading only what is
+    new carries on from."""
+    def read(conn: db.Connection) -> int | None:
+        (found,) = conn.execute(_NEWEST_SQL, (user_id, str(source))).fetchone()
+        return None if found is None else int(found)
+    return await db.run(read)
+
+
+# ---------------------------------------------------------------------------
 # a season the store learns
 # ---------------------------------------------------------------------------
 
 def _own_season(row: str) -> str:
-    """The season a play's id names in `entry_play_id`'s spelling — what follows
-    the entry's own id and a colon is 'S<season>E<number>' — on the row `row`."""
+    """The season a play's id names in `providers.entry_play_id`'s spelling —
+    what follows the entry's own id and a colon is 'S<season>E<number>' — on the
+    row `row`."""
     rest = f"substr({row}.play_id, length({row}.own_id) + 2)"
     return f"CAST(substr({rest}, 2, instr({rest}, 'E') - 2) AS INTEGER)"
 
@@ -488,7 +506,7 @@ def refile_named(conn: db.Connection, source: str,
     transaction, in one statement however many. `_coordinates` held them: a play
     of an entry that is not its title's group, whose season the store did not
     know, would have ticked the title's own season 1. Its own coordinate is read
-    back from its play id (`entry_play_id`). Only a HELD play is re-filed: a play
+    back from its play id (`providers.entry_play_id`). Only a HELD play is re-filed: a play
     filed under a season the service stated, or the entry's own numbering, said
     so at the time, and the next re-read of the title restates it."""
     known = [[str(own), int(season)] for _key, own, season in named if season is not None]

@@ -25,7 +25,7 @@ from ..base import (EPISODE_KEEPING, EPISODE_LISTING, SEASON_KEEPING, TITLE_KEEP
                     Capabilities, HistoryDeclaration, Media, Reach, Record, SearchCatalogue,
                     SearchHit, SearchPage, SeasonsAnswer, Source, StoreColumns, TitleFacts, Video,
                     status_spoken)
-from . import calendar, detail, sync, watchlist
+from . import calendar, detail, history, sync, watchlist
 from .transport import TraktError, TraktRateLimitError
 
 __all__ = ["TraktError", "TraktRateLimitError"]
@@ -224,6 +224,10 @@ class _TraktSyncPort:
     # "watched, day unknown" — no real play predates the service by forty years.
     history = HistoryDeclaration(keeps_play_log=True, has_remote_pass=True,
                                  readable_back=True, unknown_before=31_536_000)
+
+    async def pass_history(self, settings: Settings, sink, kept, *, mode):
+        """app/providers/base.py's HistoryPassPort — history.py's to run."""
+        return await history.pass_history(settings, sink, kept, mode=mode)
 
     async def fetch_last_activities(self, settings: Settings) -> dict:
         return await sync.fetch_last_activities(settings)

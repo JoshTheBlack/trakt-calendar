@@ -306,6 +306,27 @@ def no_background_title_refresh(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_history_pass_started(monkeypatch):
+    """Stop a viewer's watch-history passes starting in tests that never asked
+    for them.
+
+    EVERY TRACKER MONTH WAITS FOR ONE, AND EVERY PAGE A TRACKER VIEWER LOADS
+    STARTS ONE BEHIND IT (app/distrakt/history_passes.py, app/distrakt/
+    history_trigger.py) — so every test that draws a tracker month would read a
+    whole history from a real service, and every page test would leave a pass
+    running past its own end on a loop the test client stops. A test about the
+    passes takes the real `ensure_current` and `start_due` back
+    (tests/distrakt/test_history_passes.py)."""
+    from app.distrakt import history_passes
+
+    async def _nothing_owed(settings, user_id, *, force=False, wait=True):
+        return []
+
+    monkeypatch.setattr(history_passes, "ensure_current", _nothing_owed)
+    monkeypatch.setattr(history_passes, "start_due", lambda user_id: False)
+
+
+@pytest.fixture(autouse=True)
 def nothing_said_yet(monkeypatch):
     """Each test starts with the log having said nothing (app/logging_setup.py's
     `once`): a line an earlier test in the same worker said is not one this test

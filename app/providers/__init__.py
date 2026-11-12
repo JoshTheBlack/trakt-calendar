@@ -21,8 +21,12 @@ from .base import (
     CalendarPort,
     Capabilities,
     HistoryDeclaration,
+    HistoryPassPort,
+    HistoryPlay,
+    HistorySink,
     Item,
     Media,
+    PassMode,
     Provider,
     Record,
     SearchCatalogue,
@@ -34,14 +38,16 @@ from .base import (
     SyncPort,
     WatchlistPort,
     collect_ids,
+    entry_play_id,
     parse_media,
     render,
 )
 
 __all__ = [
-    "CalendarPort", "Capabilities", "HistoryDeclaration", "HistorySource", "ID_KEYS", "Item",
-    "LOCAL_HISTORY", "Media", "Provider", "UnknownHistorySource", "history_source",
-    "history_sources",
+    "CalendarPort", "Capabilities", "HistoryDeclaration", "HistoryPassPort", "HistoryPlay",
+    "HistorySink", "HistorySource", "ID_KEYS", "Item",
+    "LOCAL_HISTORY", "Media", "PassMode", "Provider", "UnknownHistorySource", "entry_play_id",
+    "history_source", "history_sources", "remote_history",
     "AskedCatalogue", "Record", "SearchCatalogue", "SearchHit", "SearchPage",
     "SearchPlan", "SearchPort", "SeasonsAnswer",
     "Source", "SyncPort", "UnknownSearchService", "WatchlistPort", "collect_ids",
@@ -303,6 +309,23 @@ def history_source(name: str) -> HistorySource:
     if found is None:
         raise UnknownHistorySource(f"no history source is called {name!r}")
     return found
+
+
+def remote_history(settings) -> list[tuple[str, HistoryPassPort]]:
+    """The history sources a pass reads for ONE viewer, in declared order: each
+    one whose port declares a remote pass (`has_remote_pass`) and that `settings`
+    — the VIEWER's, from auth.viewer.settings_for_user — holds a credential for
+    (`is_configured`, the private question: a pass reads one person's viewing
+    with their own token). A source with no remote pass (the app's own plays) is
+    never here: it has nothing to read."""
+    out = []
+    for source, provider in registered().items():
+        port = provider.sync_port
+        if (not provider.capabilities.private_user_data or port is None
+                or not port.history.has_remote_pass or not provider.is_configured(settings)):
+            continue
+        out.append((str(source), port))
+    return out
 
 
 def for_tracker_ports(prefs, linked, settings) -> list[tuple[Source, SyncPort]]:

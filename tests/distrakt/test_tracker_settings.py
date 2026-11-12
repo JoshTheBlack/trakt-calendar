@@ -21,7 +21,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from app.config import Settings
-from app.distrakt import live, tracker_settings
+from app.distrakt import history_passes, live, tracker_settings
 from app.sources import prefs as source_prefs
 
 from tests.distrakt.test_month_fragment import MonthFragmentTestCase
@@ -102,6 +102,29 @@ class TheDialogIsOnTheTrackersPageTests(_SettingsCase):
         for gone in ('id="trackerRetired"', 'name="counted:trakt"', "tracker_order-",
                      "/me/tracker-retired"):
             self.assertNotIn(gone, body)
+
+
+class ReadingTheWholeHistoryAgainTests(_SettingsCase):
+    """The dialog's "Re-read my whole history": offered for the linked services a
+    pass reads, started behind the answer, and answered with what it started."""
+
+    def test_the_dialog_offers_it_for_every_linked_service(self):
+        year, month = self.current
+        page = self.client.get(f"/distrakt?year={year}&month={month}").text
+        self.assertIn('hx-post="/api/distrakt/history/reread"', page)
+        self.assertRegex(page, r"Reads everything Trakt and Simkl\s+hold again")
+
+    def test_a_press_starts_it_and_says_what_it_started(self):
+        with patch.object(history_passes, "reread_whole",
+                          AsyncMock(return_value=(["trakt"], ["simkl"]))) as reread:
+            resp = self.client.post("/api/distrakt/history/reread", json={})
+        self.assertEqual(resp.status_code, 200)
+        reread.assert_awaited_once()
+        self.assertIn('id="settingsHistory"', resp.text)
+        self.assertIn("Reading your whole Trakt history again", resp.text)
+        self.assertIn("Simkl is still reading your history", resp.text)
+        # Nothing on the month changed yet, so it is not asked to fetch itself.
+        self.assertNotIn("month-changed", resp.headers.get("HX-Trigger", ""))
 
 
 class RetiringATrackersHistoryTests(_SettingsCase):

@@ -217,7 +217,9 @@ DECLARED_EDGES: dict[tuple[str, str], Edge] = {
         "providers/title_search.py — the one fan-out and merge every searching "
         "feature shares"),
     (DISTRAKT, PROVIDERS): Edge(
-        "the tracker reads the viewer's own history and progress. Its add flow "
+        "the tracker reads the viewer's own history and progress, and keeps the "
+        "stored history current by running each linked source's own pass "
+        "(providers.remote_history, base.HistoryPassPort). Its add flow "
         "searches the catalogues and reads a chosen result back through "
         "providers/title_search.py, the search every feature shares. It also asks "
         "detail_source.choose which service can describe a title it holds ids "
@@ -349,7 +351,9 @@ DECLARED_EDGES: dict[tuple[str, str], Edge] = {
         "a tracker row is filed under the key the title store answers "
         "(arrival.describe), its missing service ids are asked for through the "
         "store, a history play is keyed with the title's known ids, and the add "
-        "box's typed list and a row's picture read the store's rows"),
+        "box's typed list and a row's picture read the store's rows. A history "
+        "pass writes the viewer's plays through the store's two writes "
+        "(metadata.plays), which register every title it names"),
     (RANKER, METADATA): Edge(
         "every board row is filed under the key the title store answers before "
         "the board asks whether it already holds it, a search add learns every "

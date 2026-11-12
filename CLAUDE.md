@@ -304,7 +304,7 @@ at once outside a request. Every starter of background work a request reaches
 goes through it — a stale week's refill, a pending answer's follow-up, the
 enrichment drain a fill asks for, the title store's refresh after a view, a
 page's network-logo warm-up, a share page's poster warm, a lapsed library read,
-TMDB's season-premieres worker — each checking again as it starts what it
+TMDB's season-premieres worker, a tracker viewer's history passes — each checking again as it starts what it
 checked before. Started during the page, they ran beside it: a filter save's
 logo look-ups ran beside its 718-card render. The tracker's watchlist pass is
 the one exception and says why: it rides on Starlette's background task, which
@@ -724,7 +724,8 @@ the coordinate the service states, else the season the store names
 (`descriptions.named_seasons`) — and where neither is known and the entry is not
 its title's group, HELD with no season, drawn and counted nowhere, until
 `descriptions.write_named` learns it (`plays.refile_named`, reading the entry's
-own coordinate back from `entry_play_id`'s spelling). WHETHER AN ENTRY IS ITS TITLE'S GROUP CAN CHANGE AFTER:
+own coordinate back from `providers.entry_play_id`'s spelling, which every port
+spells its plays with). WHETHER AN ENTRY IS ITS TITLE'S GROUP CAN CHANGE AFTER:
 both merges end by deciding again every play of the entries whose standing they
 changed (`plays.redecide_entries`), in both directions — and a re-key keeps
 which season each entry is (`merge._named_marks`: the entry's own word, often on
@@ -737,6 +738,47 @@ dates end), plus `LOCAL_HISTORY`, the app's own — and an unknown name is
 passes) and `distrakt_month_film_hides` (a film taken off an open month: a
 removal deletes no play, of any source) arrive in the same migration;
 `tests/metadata/test_plays.py` holds the writes.
+
+**A source's stored plays are kept current by its PORT's pass, at most hourly,
+started by the viewer's own page loads — never a timer.** `app/distrakt/
+history_passes.py` decides which pass and when; the PORT decides what a pass is
+(`base.HistoryPassPort`: `app/providers/trakt/history.py`, `app/providers/
+simkl/history.py`), writes through a sink made for that one pass (`HistorySink`,
+`history_passes._Sink`), and keeps what it needs between passes in
+`watch_sweeps.port_json`, which nothing else reads. THREE MODES (`base.PassMode`).
+FIRST: the whole history, RESUMABLE, behind the page and never waited for — the
+snapshot the next pass compares with (Trakt's gate and BOTH play-count sweeps,
+Simkl's activities) taken BEFORE the first page; Trakt asks every page by
+INSTANT (`end_at`, MEASURED inclusive), never by page number, so a play removed
+mid-read skips nothing, an instant larger than a page is paged within, and a cut
+resumes at the oldest stored instant. NEWS: GATED (one call when nothing moved),
+and a tracker month waits for it; Trakt reads its log from the newest stored play
+less a day, then compares the count sweeps with the PREVIOUS sweep — never with
+the stored plays: Trakt's counter is permanently off for some titles — and each
+title whose count moved has its own history REPLACE its plays (a removal, a
+backdated add); Simkl reads only the lists that moved, each from its own stamp,
+replaces every title they name whole, and finds removals with the ids-only
+listing. WHOLE ("Re-read my whole history" in the tracker's settings): read whole
+into memory, then stored as exactly that — cut short, nothing changed. ONE PASS AT
+A TIME PER (viewer, source) (`_running`) — the plays writer's no-turn-when-
+unchanged shortcut decides outside the writer queue and relies on it; a second
+visit joins a NEWS pass and never waits for a FIRST or WHOLE one. A PASS SPENDS AT
+MOST HALF A PERSON'S TRAKT READS (`trakt/history.py`'s pass pacer, half of
+`transport.GET_LIMIT` and of its burst); Simkl's calls are one at a time and its
+`400 max_items` a failed read (sync.read_whole_library). `fresh`: a NEWS pass
+writes news, a WHOLE one history, a FIRST one history except plays from the day
+the tracker's old cursor had reached (`distrakt_watch_state.cursors_json`). A
+whole read naming NONE of the stored titles removes nothing (`_Sink.
+retire_absent`), and a different account linked at a service is never read over
+the stored one. THE TRIGGER is `app/distrakt/history_trigger.py`, PURE ASGI between
+perftrace and after_response: a 200 HTML GET that is not an htmx fragment, for a
+viewer with tracker access that the page's own access check left on the request
+state, calls `start_due`, which starts a check behind the answer unless the
+viewer's in-process quiet time says nothing is owed. MEASURED on a copy of dev,
+user 1: Trakt's first read 94 s at the half-budget pace, 122 requests (113 pages,
+26,357 plays); the next pass 1 request, 10 past the gate; cut inside a 38-play
+instant and resumed, nothing missed; Simkl's first pull 2 requests, 2.3 s, 19,354
+plays. Nothing reads the plays yet: the tracker counts from its own tables.
 
 **The calendar cache stores the UNFILTERED window once per (endpoint, 7 days),
 holding EVERY source's records as ROWS.** There is no stored window object: a

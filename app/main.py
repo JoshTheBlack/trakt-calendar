@@ -57,6 +57,7 @@ from .calendar import query as calendar_query
 from .calendar import routes as calendar_routes
 from .calendar import share_card_cache
 from .calendar import share_routes
+from .distrakt import history_trigger as distrakt_history_trigger
 from .distrakt import routes as distrakt_routes
 from .integrations import routes as integrations_routes
 from .media import artwork, logos, posters
@@ -421,6 +422,12 @@ async def content_security_policy(request: Request, call_next):
 # actually waited, which includes the gates authz just installed and the gzip of
 # the response below them.
 perftrace.install(app)
+
+# A tracker viewer's page load starts the watch-history passes they owe, once the
+# page has answered (app/distrakt/history_trigger.py) — outside the timing, since
+# the page did not wait for it, and inside the layer below, which is what holds
+# what it starts until the answer's last byte has gone.
+app.add_middleware(distrakt_history_trigger.HistoryPassTrigger)
 
 # OUTSIDE EVEN THAT: what a request owes once it has answered (a stale calendar
 # week's refill) starts when the response the client receives has been sent in

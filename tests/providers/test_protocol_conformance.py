@@ -31,7 +31,7 @@ from app import providers
 from app.config import Settings
 from app.providers.base import (EPISODE_KEEPING, EPISODE_LISTING, EPISODE_MARKS,
                                 SEASON_KEEPING, STATUS_WORDS, TITLE_KEEPING, CalendarPort,
-                                DetailPort, HistoryDeclaration,
+                                DetailPort, HistoryDeclaration, HistoryPassPort,
                                 LibraryPort, Media, PlayCountPort, Provider, SearchPort, Source,
                                 SyncPort, WatchlistPort)
 from app.providers.trakt import detail as trakt_detail
@@ -154,6 +154,11 @@ class RegisteredProvidersConformTests(unittest.TestCase):
                 self.assertTrue(declared.has_remote_pass,
                                 "a service's history is read from the service")
                 self.assertEqual(providers.history_source(source).declared, declared)
+                # A remote pass is one the PORT runs (base.HistoryPassPort): a
+                # service declaring one with nothing to run it would be offered a
+                # pass every page load that raised instead of reading.
+                self.assertIsInstance(port, HistoryPassPort)
+                self.assertIn("mode", inspect.signature(port.pass_history).parameters)
 
 
 class CalendarPortIsDeclaredAlongsideTheEndpointsTests(unittest.TestCase):

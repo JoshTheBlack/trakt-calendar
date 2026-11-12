@@ -20,7 +20,7 @@ from .. import register
 from ..base import (EPISODE_KEEPING, EPISODE_LISTING, SEASON_KEEPING, TITLE_KEEPING,
                     Capabilities, DrawnFrom, HistoryDeclaration, Media, Reach, Record, SearchCatalogue, SearchPage,
                     SeasonsAnswer, Source, StoreColumns, TitleFacts, Video)
-from . import by_id, calendar, detail, search, sync, titles, watchlist
+from . import by_id, calendar, detail, history, search, sync, titles, watchlist
 from .transport import SimklBlockedError, SimklError, SimklRateLimitError
 
 __all__ = ["SimklError", "SimklRateLimitError", "SimklBlockedError"]
@@ -45,6 +45,10 @@ class _SimklSyncPort:
         keeps_play_log=False, has_remote_pass=True, readable_back=True,
         unknown_before=int(datetime.fromisoformat(sync.UNREMEMBERED_BEFORE)
                            .replace(tzinfo=timezone.utc).timestamp()))
+
+    async def pass_history(self, settings: Settings, sink, kept, *, mode):
+        """app/providers/base.py's HistoryPassPort — history.py's to run."""
+        return await history.pass_history(settings, sink, kept, mode=mode)
 
     async def fetch_last_activities(self, settings: Settings) -> dict:
         return await sync.fetch_last_activities(settings)

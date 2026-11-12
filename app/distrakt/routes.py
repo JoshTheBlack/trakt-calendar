@@ -29,9 +29,9 @@ from urllib.parse import quote
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
-from . import (arrival, backfill, counts, discord_fmt, episode_progress, lifecycle, live,
-               post_memo, prefs, rollover, slug_repair, tracker_settings, unsettled,
-               watch_history, watchlist_writes)
+from . import (arrival, backfill, counts, discord_fmt, episode_progress, history_passes,
+               lifecycle, live, post_memo, prefs, rollover, slug_repair, tracker_settings,
+               unsettled, watch_history, watchlist_writes)
 # The data layer is reached through this package's own public surface, the same
 # names an outside caller uses, rather than through the six modules those names
 # are defined in: a route handler has no business knowing which half of the
@@ -819,6 +819,12 @@ async def _sync_watch_history(settings, user_id: int, records: list[dict],
     history is fetched at all, so there is nothing to reconcile and nothing gets
     written on an ordinary load.
     """
+    # THE STORED HISTORY'S PASS FIRST, waited for when one is owed (an hour since
+    # the last, or Refresh pressed) so what is drawn is current; a first read of a
+    # source runs behind the page and is never waited for (history_passes says
+    # why). Joins a pass a page load already started rather than making another.
+    with span("payload.history_passes", force=force_fresh):
+        await history_passes.ensure_current(settings, user_id, force=force_fresh)
     with span("payload.watch_history_sync", roster=len(records), force=force_fresh) as sp:
         state = await watch_history.sync_and_baseline(
             settings, user_id, records, force=force_fresh, today=today,
@@ -2540,6 +2546,21 @@ async def api_distrakt_settings_retired(request: Request):
     settings = await viewer.settings_for_user(user_id)
     message = await tracker_settings.set_retired(user_id, mentioned)
     return await _settings_answer(request, user_id, settings, "retired", message)
+
+
+@guard.post("/api/distrakt/history/reread", AuthLevel.DISTRAKT_APPROVED)
+async def api_distrakt_history_reread(request: Request):
+    """Read the viewer's whole history again from every linked service a pass
+    reads, behind the answer, and say whether it started — the settings dialog's
+    "Re-read my whole history". A service whose first read, or another pass, is
+    still running is named rather than queued behind it."""
+    user_id = await _distrakt_user_id(request)
+    await authz.json_body(request)
+    settings = await viewer.settings_for_user(user_id)
+    started, busy = await history_passes.reread_whole(settings, user_id)
+    message = tracker_settings.reread_sentence(started, busy)
+    return await _settings_answer(request, user_id, settings, "history", message,
+                                  history_message=message)
 
 
 async def _watchlists_answer(request: Request, user_id: int, settings, *,

@@ -39,6 +39,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time as _time
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 
@@ -222,9 +223,14 @@ async def fetch_progress_details(settings: Settings,
 
 
 async def fetch_play_counts(settings: Settings, limit: int = 250,
-                            max_pages: int = 40) -> PlayCounts:
+                            max_pages: int = 40, *, kind: str = "shows",
+                            paced: Callable[[], Awaitable[None]] | None = None) -> PlayCounts:
     """/sync/watched/shows -> {trakt id: plays}, and whether the whole listing was
-    read (app/providers/base.py's PlayCounts).
+    read (app/providers/base.py's PlayCounts). `kind="movies"` asks the same of
+    /sync/watched/movies, whose `plays` MEASURED equal to the film's history rows
+    for all 580 of one viewer's films. `paced`, where given, is awaited before
+    each request: a history pass spends its own share of the reads
+    (history.py's pass pacer).
 
     WHAT THIS ENDPOINT IS ACTUALLY GOOD FOR. It carries no seasons[] and no
     episodes[] in any variant — see api_headers, where the measurement that
@@ -260,14 +266,17 @@ async def fetch_play_counts(settings: Settings, limit: int = 250,
     absence".
     """
     client = transport.shared_client()
+    body = {"shows": "show", "movies": "movie"}[kind]
 
     async def _page(number: int):
         params = {"limit": str(limit), "page": str(number)}
-        url = f"{transport.API_BASE}/sync/watched/shows?{urlencode(params)}"
+        url = f"{transport.API_BASE}/sync/watched/{kind}?{urlencode(params)}"
+        if paced is not None:
+            await paced()
         t0 = _time.perf_counter()
         resp = await transport.send_or_unavailable(
             client, "GET", url, headers=transport.api_headers(settings, paginate=False))
-        _perf.debug("netGET    sync/watched/shows?page=%s -> %s  %.0fms", number,
+        _perf.debug("netGET    sync/watched/%s?page=%s -> %s  %.0fms", kind, number,
                     resp.status_code, (_time.perf_counter() - t0) * 1000.0)
         if resp.status_code != 200:
             logger.warning("fetch_play_counts: HTTP %s: %s", resp.status_code, resp.text[:200])
@@ -281,7 +290,7 @@ async def fetch_play_counts(settings: Settings, limit: int = 250,
         for entry in batch if isinstance(batch, list) else ():
             if not isinstance(entry, dict):
                 continue
-            trakt_id = ((entry.get("show") or {}).get("ids") or {}).get("trakt")
+            trakt_id = ((entry.get(body) or {}).get("ids") or {}).get("trakt")
             if trakt_id is None:
                 continue
             counts[str(trakt_id)] = int(entry.get("plays") or 0)
@@ -319,8 +328,8 @@ async def fetch_play_counts(settings: Settings, limit: int = 250,
                 complete = False
                 continue
             _fold(answer[0], counts)
-    logger.info("fetch_play_counts: %d show(s) over %d page(s), complete=%s",
-                len(counts), wanted, complete)
+    logger.info("fetch_play_counts: %d %s over %d page(s), complete=%s",
+                len(counts), kind, wanted, complete)
     return PlayCounts(counts=counts, complete=complete)
 
 

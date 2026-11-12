@@ -137,6 +137,30 @@
 {% endif %}
 {% endmacro %}
 
+{# READING A WHOLE HISTORY AGAIN. What is stored is kept current by a pass at most
+   hourly, which reads what CHANGED; this reads everything each linked service
+   holds and stores exactly that, so a play deleted there goes here too. It runs
+   behind the page — a large history is minutes of a service's allowance — and
+   the answer says whether it started or what it is waiting for. #}
+{% macro history(panel) %}
+{% if panel.rereadable %}
+<div class="auth-list" id="settingsHistory">
+  <div class="row source-row">
+    <span class="label">Watch history</span>
+    <div class="row-main">
+      <button type="button" class="btn-ghost" hx-post="/api/distrakt/history/reread" hx-json-enc
+              hx-target="#settingsHistory" hx-swap="outerHTML">Re-read my whole history</button>
+      <p class="auth-sub">Reads everything {{ panel.rereadable | map(attribute='label') | join(' and ') }}
+        {{ 'holds' if panel.rereadable | length == 1 else 'hold' }} again and replaces what is
+        stored here, so plays you deleted there go here too. It takes a minute or two, and
+        the page carries on meanwhile.</p>
+      <span class="auth-error" role="status">{{ history_message }}</span>
+    </div>
+  </div>
+</div>
+{% endif %}
+{% endmacro %}
+
 {# THE DEFAULT EMOJI, the code a network with none of its own posts as. The
    field is _distrakt_emoji_default.html's, once; a network's own code is edited
    on its row. #}
@@ -165,6 +189,7 @@
             {{ order('tracker_order', panel) }}
             {{ order('season_totals', panel) }}
             {{ retired(panel) }}
+            {{ history(panel) }}
         </div>
     </div>
 </dialog>
