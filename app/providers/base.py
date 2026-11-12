@@ -2093,8 +2093,9 @@ class WatchlistOutcome(StrEnum):
       KEPT       deliberately not touched: undoing it would have taken something
                  the viewer did themselves with it (see WatchlistPort.undo).
       NOT_FOUND  the service's answer named the title as unmatched.
-      REFUSED    the service refused the title for a reason retrying will not
-                 fix (a list at its size limit).
+      REFUSED    the service refused the title for a reason retrying at once
+                 will not fix (a list at its size limit); the viewer making
+                 room will, so the caller decides when to ask again.
       FAILED     anything else — including a write the service accepted whose
                  effect the read-back does not show. A status code proves
                  nothing on a service that answers success to paths that do

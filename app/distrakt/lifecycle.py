@@ -322,10 +322,38 @@ async def give_up(user_id: int, show: dict, *, month: str,
                                          kind=RecordKind.ABANDONED,
                                          abandoned_form=abandoned_form,
                                          by_source=by_source_of(show))
-    if moved is not None:
-        return moved
-    return await store.add_month_record(user_id, month, {
-        **show, "kind": RecordKind.ABANDONED, "abandoned_form": abandoned_form})
+    if moved is None:
+        moved = await store.add_month_record(user_id, month, {
+            **show, "kind": RecordKind.ABANDONED, "abandoned_form": abandoned_form})
+    await departed(user_id, key, season)
+    return moved
+
+
+async def departed(user_id: int, key: ItemKey, season: int) -> None:
+    """The viewer took a season off the tracker — gave it up, or pressed its ✕
+    on the month under way — so the viewing the tracker knew of is ANSWERED.
+
+    A FORCED REFRESH RE-READS THE MONTH'S HISTORY FROM ITS FIRST DAY, and hands
+    back the very plays that had put the season in hand. With the season gone
+    they match nothing (or match the verdict just written), so they came back as
+    a question — "you watched this, add it?", "you gave this up and went back to
+    it" — about the viewing the viewer had just ended. That is the history
+    question answered no before it was asked, so it is recorded as exactly that:
+    a history refusal covering the latest play of each episode the tracker knew
+    of (plays_answered; with none dated, the moment itself), and watching more
+    afterwards asks as it would after any refusal. Putting the season back on
+    the list withdraws it (store.clear_prompt_dismissal).
+
+    A REFUSAL THAT ALREADY SAYS MORE IS KEPT: a verdict refusal covers every
+    play for ever, and one for this month every play until it turns, so writing
+    a watermark over either would start asking about plays they had settled.
+    """
+    held = (await store.dismissed_prompts(user_id)).get((str(key), int(season)))
+    if held is not None and held.kind in (store.DISMISSAL_VERDICT, store.DISMISSAL_MONTH):
+        return
+    covered = await plays_answered(user_id, key, season, None)
+    await store.dismiss_prompt(user_id, key, season, store.DISMISSAL_HISTORY,
+                               covered=covered or None)
 
 
 async def take_back(user_id: int, key: ItemKey, season: int, *,

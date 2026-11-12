@@ -35,6 +35,7 @@ Set any of them to 0 to report every occurrence.
 from __future__ import annotations
 
 import asyncio
+import bisect
 import contextvars
 import logging
 import os
@@ -66,10 +67,17 @@ LOOP_STALL_MS = _env_ms("LOOP_STALL_MS", 250.0)
 # memory problem, and the first few dozen labels have always already said which
 # phase ran long.
 MAX_SPANS_PER_REQUEST = 48
-# How many tallied steps (`tally`) one request counts toward what its spans
-# cover. Their sums are kept whatever the count; past this, a step's time is
-# still in its sum and only its place in the timeline goes.
+# How many tallied steps (`tally`) one request keeps one by one. Their sums are
+# kept whatever the count.
 MAX_TALLIED_PER_REQUEST = 1024
+# How many separate stretches the time covered by spans and steps PAST those caps
+# is kept as. Past the caps a span loses its label and its place in the list,
+# never the time it covered: a slow line's `unspanned=` that counted only what
+# was kept read 2.75 s of a 5.4 s tracker month on prod as uncovered, with 657
+# spans dropped. The stretches are merged as they arrive — spans that touch or
+# overlap are one — and past this many the two closest are joined, the time
+# between them counted as `bridged` and said on the line.
+MAX_COVERED_STRETCHES = 1024
 # A stretch of a request no timing covers is placed — the timings either side
 # of the longest one named — once it is this long.
 UNSPANNED_NAMED_MS = 50.0
@@ -88,7 +96,7 @@ class _Request:
     steps it took many times (`tally`)."""
 
     __slots__ = ("rid", "method", "path", "spans", "t0", "dropped", "tallies", "tallied",
-                 "answered")
+                 "answered", "covered", "bridged")
 
     def __init__(self, rid: str, method: str, path: str):
         self.rid = rid
@@ -105,12 +113,19 @@ class _Request:
         self.tallied: list[tuple[str, float, float]] = []
         # When the routes handed back the answer's start (`_StackCrossing`).
         self.answered: float | None = None
+        # (start, end, first label, last label): the time covered by spans and
+        # steps past the caps, as disjoint stretches in order (`_cover`).
+        self.covered: list[tuple[float, float, str, str]] = []
+        # Seconds between stretches joined to keep their number bounded.
+        self.bridged = 0.0
 
     def record(self, label: str, dt_ms: float, ended: float | None = None) -> None:
+        ended = time.perf_counter() if ended is None else ended
         if len(self.spans) < MAX_SPANS_PER_REQUEST:
-            self.spans.append((label, dt_ms, time.perf_counter() if ended is None else ended))
+            self.spans.append((label, dt_ms, ended))
         else:
             self.dropped += 1
+            self._cover(ended - dt_ms / 1000.0, ended, label)
 
     def tally(self, label: str, dt_ms: float, ended: float) -> None:
         entry = self.tallies.get(label)
@@ -121,6 +136,34 @@ class _Request:
             entry[1] += 1
         if len(self.tallied) < MAX_TALLIED_PER_REQUEST:
             self.tallied.append((label, dt_ms, ended))
+        else:
+            self._cover(ended - dt_ms / 1000.0, ended, label)
+
+    def _cover(self, start: float, end: float, label: str) -> None:
+        """Add [start, end] to the stretches covered past the caps, merging it
+        with every stretch it touches. The stretches are disjoint and in order,
+        so their ends are in order too and the first one it can touch is found
+        by bisecting on them."""
+        covered = self.covered
+        first = bisect.bisect_left(covered, start, key=lambda stretch: stretch[1])
+        last = first
+        lo, hi, lo_label, hi_label = start, end, label, label
+        while last < len(covered) and covered[last][0] <= end:
+            s, e, s_label, e_label = covered[last]
+            if s < lo:
+                lo, lo_label = s, s_label
+            if e > hi:
+                hi, hi_label = e, e_label
+            last += 1
+        covered[first:last] = [(lo, hi, lo_label, hi_label)]
+        if len(covered) > MAX_COVERED_STRETCHES:
+            # Join the two stretches with the least time between them, which is
+            # the least this can overstate what is covered by.
+            at = min(range(len(covered) - 1),
+                     key=lambda i: covered[i + 1][0] - covered[i][1])
+            (s, e, s_label, _), (s2, e2, _, e2_label) = covered[at], covered[at + 1]
+            self.bridged += s2 - e
+            covered[at:at + 2] = [(s, e2, s_label, e2_label)]
 
     def unspanned_ms(self, until: float) -> float:
         """How much of the request, from its start to `until`, no recorded span
@@ -134,16 +177,19 @@ class _Request:
         for a stretch at either edge."""
         uncovered, longest, before, after = 0.0, 0.0, "", ""
         reach, reached_by = self.t0, "the start"
-        for start, end, label in sorted(
-                (min(until, max(self.t0, ended - dt / 1000.0)), min(until, ended), label)
-                for label, dt, ended in [*self.spans, *self.tallied]):
+        stretches = [(ended - dt / 1000.0, ended, label, label)
+                     for label, dt, ended in [*self.spans, *self.tallied]]
+        stretches += self.covered
+        for start, end, first_label, last_label in sorted(
+                (min(until, max(self.t0, start)), min(until, end), first_label, last_label)
+                for start, end, first_label, last_label in stretches):
             if end <= reach:
                 continue
             if start > reach:
                 uncovered += start - reach
                 if start - reach > longest:
-                    longest, before, after = start - reach, reached_by, label
-            reach, reached_by = end, label
+                    longest, before, after = start - reach, reached_by, first_label
+            reach, reached_by = end, last_label
         if until > reach:
             uncovered += until - reach
             if until - reach > longest:
@@ -169,6 +215,8 @@ class _Request:
             out += f" (longest {longest:.0f}ms, after {before}, before {after})"
         if self.dropped:
             out += f" (+{self.dropped} spans past the {MAX_SPANS_PER_REQUEST} kept)"
+        if self.bridged:
+            out += f" ({self.bridged * 1000.0:.0f}ms between spans past the caps counted as covered)"
         return out
 
 

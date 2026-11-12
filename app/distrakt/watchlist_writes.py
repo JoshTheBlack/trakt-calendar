@@ -68,9 +68,17 @@ class WriteState(StrEnum):
 
 # THE STATES A SHOW ON THE TRACKER IS STILL OWED A WRITE IN. A show the viewer
 # gave up on or took off, and has since put back, is an arrival; a failed write
-# is tried again. WRITTEN, NOT_FOUND and REFUSED are settled: the first is done,
-# and the other two are the service saying a retry would change nothing.
+# is tried again. WRITTEN and NOT_FOUND are settled: the first is done, and the
+# second is the service saying it does not know the title. REFUSED is settled
+# for a while (`owes`).
 OWED_STATES = frozenset({WriteState.DROPPED, WriteState.UNDONE, WriteState.FAILED})
+
+# HOW LONG A REFUSED WRITE IS LEFT BEFORE A PASS TRIES IT AGAIN. A refusal is a
+# list at its size limit (Trakt's 420), which retrying at once will not change —
+# but the viewer making room will, and a refusal settled for good kept a show
+# off the list after they had. A day asks a full list once a day per show, and
+# picks up room made within one.
+REFUSED_RETRY_SECONDS = 86400
 
 # The states that RECORD A DEPARTURE the viewer made. Kept when the show is off
 # the tracker, because they say what the app did at the service when it left;
@@ -122,10 +130,22 @@ QUIET_SECONDS = 300
 
 
 class WriteRow(NamedTuple):
-    """One `watchlist_writes` row."""
+    """One `watchlist_writes` row. `updated_at` is when its state was written —
+    0 for a row being built, which no reader asks about."""
     service_id: str | None
     status_before: str
     state: WriteState
+    updated_at: int = 0
+
+
+def owes(row: WriteRow | None, now: int) -> bool:
+    """Whether a show on the tracker is owed a write at a service, given what
+    its row says was done there — the one answer the pass writes by and the
+    switch's counts are drawn from. No row is an arrival; a refusal is owed
+    again `REFUSED_RETRY_SECONDS` after it was answered."""
+    if row is None or row.state in OWED_STATES:
+        return True
+    return row.state is WriteState.REFUSED and now - row.updated_at >= REFUSED_RETRY_SECONDS
 
 
 class Trouble(NamedTuple):
@@ -220,9 +240,10 @@ async def rows(user_id: int, source: str) -> dict[str, WriteRow]:
     """What the tracker has done about each show at `source`, keyed like
     `on_tracker`."""
     found = await db.fetch_all(
-        "SELECT match_source, match_id, service_id, status_before, state "
+        "SELECT match_source, match_id, service_id, status_before, state, updated_at "
         "FROM watchlist_writes WHERE user_id = ? AND source = ?", (user_id, source))
-    return {_key(row): WriteRow(row["service_id"], row["status_before"], WriteState(row["state"]))
+    return {_key(row): WriteRow(row["service_id"], row["status_before"], WriteState(row["state"]),
+                                int(row["updated_at"] or 0))
             for row in found}
 
 
@@ -306,8 +327,8 @@ class Switch(NamedTuple):
     written: int      # shows on the tracker the list has from this tracker
     waiting: int      # shows on the tracker still owed a write
     failed: int       # shows whose last write failed
-    # Shows on the tracker the service refused — a list at its size limit.
-    # Settled, so never retried and never among `waiting`: without its own
+    # Shows on the tracker the service refused — a list at its size limit —
+    # and not yet due a retry (`owes`), so not among `waiting`: without its own
     # count the panel would say every show was added.
     refused: int
     trouble: str      # the last failure's wording, or ""
@@ -327,6 +348,7 @@ async def switches(user_id: int, settings) -> list[Switch]:
     accounts = {row["provider"]: (row["provider_user_id"], row["display_name"])
                 for row in await auth.list_identities(user_id)}
     tracked = await on_tracker(user_id) if on else {}
+    now = db.now()
     out = []
     for source, provider in providers.registered().items():
         name = str(source)
@@ -342,11 +364,11 @@ async def switches(user_id: int, settings) -> list[Switch]:
             if port is not None and account else None,
             written=sum(1 for key in tracked if key in held
                         and held[key].state is WriteState.WRITTEN),
-            waiting=sum(1 for key in tracked if key not in held
-                        or held[key].state in OWED_STATES),
+            waiting=sum(1 for key in tracked if owes(held.get(key), now)),
             failed=sum(1 for row in held.values() if row.state is WriteState.FAILED),
             refused=sum(1 for key in tracked if key in held
-                        and held[key].state is WriteState.REFUSED),
+                        and held[key].state is WriteState.REFUSED
+                        and not owes(held[key], now)),
             trouble=found.message if found else "",
             quiet=_quiet(user_id, name)))
     return out
@@ -468,6 +490,7 @@ async def _pass(user_id: int) -> None:
     pending = {key: waiting.departure for key, waiting in taken.items() if key not in tracked}
     unfinished: set[str] = set()
     settings = ports = None
+    now = db.now()
     for source in sources:
         held = await rows(user_id, source)
         gone = [key for key, row in held.items()
@@ -475,8 +498,7 @@ async def _pass(user_id: int) -> None:
                 and row.state not in DEPARTED_STATES]
         if gone:
             await _forget(user_id, source, gone)
-        owed = [title for key, title in tracked.items()
-                if key not in held or held[key].state in OWED_STATES]
+        owed = [title for key, title in tracked.items() if owes(held.get(key), now)]
         if not owed and not pending:
             continue
         if _quiet(user_id, source):

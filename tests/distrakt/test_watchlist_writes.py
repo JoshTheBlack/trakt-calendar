@@ -168,7 +168,7 @@ class ArrivalTests(WatchlistTestCase):
         self.assertEqual(self.fake.sent("put"), ["show:tmdb:1"])
         self.assertEqual(self.fake.held["show:tmdb:1"], "watching")
 
-    async def test_not_found_and_refused_are_settled(self):
+    async def test_not_found_is_settled(self):
         await self.listed(1)
         self.fake.unknown = {"show:tmdb:1"}
         await self.switch_on()
@@ -176,6 +176,37 @@ class ArrivalTests(WatchlistTestCase):
         await ww.run(self.user_id)
         self.assertEqual(self.fake.sent("put"), ["show:tmdb:1"])
         self.assertEqual(await self.states(), {"show:tmdb:1": ("not_found", "none")})
+
+    async def test_a_refusal_is_left_a_day_and_then_tried_again(self):
+        """A list at its size limit refuses; once the viewer has made room, the
+        show it refused is written by the first pass a day on, where a refusal
+        settled for good kept it off the list."""
+        await self.listed(1)
+        self.fake.full = True
+        await self.switch_on()
+        await ww.run(self.user_id)
+        self.assertEqual(await self.states(), {"show:tmdb:1": ("refused", "none")})
+        # The same day: not asked again, however many passes run.
+        await ww.run(self.user_id)
+        self.assertEqual(self.fake.sent("put"), ["show:tmdb:1"])
+        self.fake.full = False
+        later = db.now() + ww.REFUSED_RETRY_SECONDS
+        with patch("app.db.now", return_value=later):
+            await ww.run(self.user_id)
+        self.assertEqual(self.fake.sent("put"), ["show:tmdb:1", "show:tmdb:1"])
+        self.assertEqual(await self.states(), {"show:tmdb:1": ("written", "none")})
+
+    async def test_a_list_still_full_is_left_another_day(self):
+        await self.listed(1)
+        self.fake.full = True
+        await self.switch_on()
+        await ww.run(self.user_id)
+        later = db.now() + ww.REFUSED_RETRY_SECONDS
+        with patch("app.db.now", return_value=later):
+            await ww.run(self.user_id)
+            await ww.run(self.user_id)
+        self.assertEqual(self.fake.sent("put"), ["show:tmdb:1", "show:tmdb:1"])
+        self.assertEqual(await self.states(), {"show:tmdb:1": ("refused", "none")})
 
     async def test_only_what_is_owed_is_sent(self):
         await self.listed(1)
@@ -502,25 +533,36 @@ class DepartureTests(WatchlistTestCase):
         self.assertEqual(self.fake.sent("drop"), [])
 
     async def test_ten_departures_in_a_row_go_out_in_few_batches(self):
-        """Ten shows given up on as fast as requests can land: the first starts a
-        pass, the other nine wait for it, and the ONE pass they fold into sends
-        all nine together — every show dropped, never one call per show."""
+        """Ten shows given up on while a pass is still at the service: the first
+        starts a pass, the other nine wait for it, and the ONE pass they fold
+        into sends all nine together — every show dropped, never one call per
+        show.
+
+        DECIDED BY ORDER, NOT BY TIME: the first pass's call is held at the
+        service until all ten departures are recorded. With a call that merely
+        took 0.2 s, how many passes they folded into depended on how long each
+        give_up took against it, and under the suite's parallel load that was
+        four."""
         keys = [f"show:tmdb:{n}" for n in range(1, 11)]
         for n in range(2, 11):
             await self.listed(n)
         await ww.run(self.user_id)
-        self.fake.delay = 0.2
+        self.fake.gate = asyncio.Event()
+        self.fake.in_flight = asyncio.Event()
         for n in range(1, 11):
             pending = ww.expect(self.user_id, keys[n - 1], ww.Departure.ABANDON)
             record = await distrakt.find_user_record(
                 self.user_id, distrakt.record_key(a_record(n)), 1)
             await lifecycle.give_up(self.user_id, record, month=month_back(0))
             await ww.after_request(self.user_id, [pending])
+            if n == 1:
+                # The first pass is at the service before the next departure.
+                await asyncio.wait_for(self.fake.in_flight.wait(), 5)
+        self.fake.gate.set()
         while ww.busy(self.user_id):
-            await asyncio.sleep(0.05)
+            await asyncio.sleep(0.01)
         drops = [len(batch) for verb, batch in self.fake.calls if verb == "drop"]
-        self.assertEqual(sum(drops), 10)
-        self.assertLessEqual(len(drops), 3, drops)
+        self.assertEqual(drops, [1, 9])
         self.assertEqual({self.fake.held[key] for key in keys}, {"dropped"})
 
     async def test_with_nothing_switched_on_a_finished_departure_is_let_go(self):

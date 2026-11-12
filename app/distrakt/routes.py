@@ -2728,6 +2728,11 @@ async def api_distrakt_remove(request: Request):
         if departing is not None:
             watchlist_writes.withdraw(user_id, departing)
         return _month_refusal(request, "Show/season not found in that month")
+    if standing is distrakt_store.MonthStanding.CURRENT:
+        # Off the tracker, so the viewing it was in hand for is answered, and a
+        # Refresh re-reading the month does not ask about it (lifecycle.departed).
+        # A month that is over corrects a record and ends no viewing.
+        await lifecycle.departed(user_id, key, season)
     # A show no longer premiering on the month is no longer featured on its share
     # picture: its star went with its row, and a highlight nobody can see would
     # keep a tile — and a place among the most a month may feature — for good.

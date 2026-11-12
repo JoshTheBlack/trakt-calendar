@@ -34,14 +34,20 @@ class FakeList:
         self.calls: list[tuple[str, list[str]]] = []
         self.fail = False                # every call raises
         self.unconfirmed = set()         # keys a write "succeeds" on but does nothing
+        self.full = False                # a list at its size limit refuses every new title
         self.delay = 0.0                 # seconds each call takes
         self.in_flight = asyncio.Event()  # set once any call has begun
+        # Every call waits for this once begun, where a test sets one: what a
+        # pass does while a call is in flight, decided by order and not by time.
+        self.gate: asyncio.Event | None = None
 
     def list_url(self, account_id: str, account_name: str | None) -> str:
         return f"https://lists.example/{account_id}/plantowatch/"
 
     async def _call(self, verb: str, keys: list[str]) -> None:
         self.in_flight.set()
+        if self.gate is not None:
+            await self.gate.wait()
         if self.delay:
             await asyncio.sleep(self.delay)
         if self.fail:
@@ -69,6 +75,8 @@ class FakeList:
             return self._result(key, WatchlistOutcome.NOT_FOUND, before)
         if key in self.unconfirmed:
             return self._result(key, WatchlistOutcome.FAILED, before)
+        if self.full and before == NOT_HELD:
+            return self._result(key, WatchlistOutcome.REFUSED, before)
         self.held[key] = to
         return self._result(key, WatchlistOutcome.WRITTEN, before)
 

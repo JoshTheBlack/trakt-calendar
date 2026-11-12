@@ -722,23 +722,30 @@ class ListedCard(NamedTuple):
 async def listed_cards(endpoint_keys, first: date, last: date) -> list[ListedCard]:
     """Every title and season with a stored listing on `endpoint_keys` dated in
     [first, last) — the background matcher's worklist (app/calendar/completion.py).
-    One read of the span's episode rows, with the identity of each title."""
+    One read of the span's episode rows, with the identity of each title.
+
+    THE PASS OVER THE ROWS RUNS ON THE READ'S WORKER THREAD, never on the loop:
+    two months of every calendar are thousands of rows, and decoding and
+    grouping them after the read came back held the loop 164-184 ms a pass on a
+    copy of dev and 150-630 ms on prod, once a minute from the heartbeat."""
     keys = [str(k) for k in endpoint_keys]
     if not keys:
         return []
+    return await db.run(lambda conn: _listed_cards(conn, keys, first, last))
+
+
+def _listed_cards(conn: db.Connection, keys: list[str], first: date,
+                  last: date) -> list[ListedCard]:
+    """`listed_cards` on the connection given — the read and the pass over it."""
     lo, hi = episode_rows.epoch(first), episode_rows.epoch(last)
     mask = 0
     for key in keys:
         mask |= _bit(key)
-
-    def _read(conn) -> list:
-        return conn.execute(
-            f"SELECT {episode_rows.listing_select('e')}, i.ids_json AS known_ids "
-            f"FROM {tables.EPISODES} e LEFT JOIN {tables.TITLES} i ON i.title_key = e.title_key "
-            f"WHERE e.rowid IN ({episode_rows.span_rowids()})",
-            {"lo": lo, "hi": hi, "bit": mask}).fetchall()
-
-    found = await db.run(_read)
+    found = conn.execute(
+        f"SELECT {episode_rows.listing_select('e')}, i.ids_json AS known_ids "
+        f"FROM {tables.EPISODES} e LEFT JOIN {tables.TITLES} i ON i.title_key = e.title_key "
+        f"WHERE e.rowid IN ({episode_rows.span_rowids()})",
+        {"lo": lo, "hi": hi, "bit": mask}).fetchall()
     # Every title's season on each calendar: the services listing it there at
     # any date, its first day in the span, what the store knows of the title.
     cards: dict[tuple[str, str, int | None], dict] = {}

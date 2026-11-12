@@ -77,14 +77,19 @@ class LaneTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         transport._lanes.clear()
     async def test_a_second_write_by_the_same_person_waits_a_second(self):
+        """ON A CLOCK THAT DOES NOT MOVE. The wait is the interval less the time
+        since the first write, and on the real clock a busy machine running the
+        suite in parallel let more than the 5 ms the comparison allows pass
+        between the two sends."""
         sleeps = _RecordingSleep()
         client = _Client(201, 201)
-        with patch.object(transport.asyncio, "sleep", new=sleeps):
+        with patch.object(transport.asyncio, "sleep", new=sleeps), \
+                patch.object(transport._time, "monotonic", lambda: 1000.0):
             await transport.send(client, "POST", URL, headers=_headers(), json={})
             await transport.send(client, "POST", URL, headers=_headers(), json={})
         self.assertEqual(len(client.started), 2)
         self.assertEqual(len(sleeps.durations), 1)
-        self.assertAlmostEqual(sleeps.durations[0], transport.POST_MIN_INTERVAL, places=2)
+        self.assertAlmostEqual(sleeps.durations[0], transport.POST_MIN_INTERVAL, places=9)
 
     async def test_one_write_in_flight_per_person(self):
         hold = asyncio.Event()
