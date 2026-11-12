@@ -97,6 +97,18 @@ class TheUnknownDateTests(PlaysTestCase):
         with self.assertRaises(providers.UnknownHistorySource):
             plays.known_date("plex", T)
 
+    async def test_a_write_asks_for_its_sources_declaration_once(self):
+        """Not once a play: a first fill is tens of thousands of them, and the
+        registry is walked whole for every question."""
+        for write in (lambda: plays.upsert(self.user_id, "trakt", _history(50), news=False),
+                      lambda: plays.replace_titles(self.user_id, "trakt", {
+                          ("show", "7"): [trakt_play(n, 7, 1, n) for n in range(1, 30)]},
+                          news=False)):
+            with self.subTest(write=write), patch.object(
+                    providers, "history_source", wraps=providers.history_source) as asked:
+                await write()
+                self.assertEqual(asked.call_count, 1)
+
     async def test_the_writer_stores_the_placeholder_as_no_date(self):
         await plays.upsert(self.user_id, "trakt", [trakt_play(1, 7, 1, 1, at=1)], news=False)
         await plays.upsert(self.user_id, "simkl",

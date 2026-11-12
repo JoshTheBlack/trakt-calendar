@@ -106,9 +106,15 @@ def known_date(source: str, watched_at: int | None) -> int | None:
     Trakt dates a dateless play in 1970, Simkl anything before 2000); a play filed
     on its placeholder would be a season finished in January 1970, a real month
     sorted before everything."""
+    return _dated(providers.history_source(source).declared, watched_at)
+
+
+def _dated(declared: providers.HistoryDeclaration, watched_at: int | None) -> int | None:
+    """`known_date` for a source whose declaration the caller already holds — a
+    write resolves it once, not once for each of a whole history's plays."""
     if watched_at is None:
         return None
-    before = providers.history_source(source).declared.unknown_before
+    before = declared.unknown_before
     watched_at = int(watched_at)
     return None if before is not None and watched_at < before else watched_at
 
@@ -124,8 +130,9 @@ def entry_play_id(own_id: Any, season: int | None, number: int | None) -> str:
     return f"{own_id}:S{int(season)}E{int(number)}"
 
 
-def _checked(source: str, play: Play) -> Play:
-    """`play` refused where it cannot be stored, its date read by `known_date`."""
+def _checked(declared: providers.HistoryDeclaration, play: Play) -> Play:
+    """`play` refused where it cannot be stored, its date read by `known_date`'s
+    rule for the source that `declared` describes."""
     if play.media not in _MEDIA:
         raise ValueError(f"a play is of a show or a movie, not {play.media!r}")
     if not play.play_id:
@@ -136,7 +143,7 @@ def _checked(source: str, play: Play) -> Play:
         raise ValueError("an episode's play needs its number")
     if play.own_id is None and play.title_key is None and not play.ids:
         raise ValueError("a play must name its title")
-    return play._replace(watched_at=known_date(source, play.watched_at),
+    return play._replace(watched_at=_dated(declared, play.watched_at),
                          own_id=None if play.own_id in (None, "") else str(play.own_id))
 
 
@@ -393,8 +400,8 @@ async def upsert(user_id: int, source: str, plays: Iterable[Play], *, news: bool
     a new play or a date moved later is fresh (the module docstring). In bounded
     turns of `TURN_PLAYS`; a turn that fails raises, and the turns before it stay
     written — an upsert again is the same upsert."""
-    providers.history_source(source)
-    checked = _deduped([_checked(source, play) for play in plays])
+    declared = providers.history_source(source).declared
+    checked = _deduped([_checked(declared, play) for play in plays])
     out = Written()
     for at in range(0, len(checked), TURN_PLAYS):
         out += await _write_turn(user_id, source, checked[at:at + TURN_PLAYS], news=news,
@@ -417,11 +424,11 @@ async def replace_titles(user_id: int, source: str,
     answers about ITS entry — and that is what the plays keep (`own_id`)
     wherever the store files them. A source with no ids of its own has no
     re-read, so it has nothing to replace."""
-    providers.history_source(source)
+    declared = providers.history_source(source).declared
     batches: list[tuple[list[tuple[str, str]], list[Play]]] = []
     for (media, own), given in titles.items():
         own = str(own)
-        checked = _deduped([_checked(source, play) for play in given])
+        checked = _deduped([_checked(declared, play) for play in given])
         for play in checked:
             if (play.media, play.own_id) != (media, own):
                 raise ValueError(f"a play of {play.media} {play.own_id} given as {media} {own}")
