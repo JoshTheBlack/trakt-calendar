@@ -700,6 +700,40 @@ production copy has been checked against them), and
 tests/metadata/test_conversion_agreement.py holds its frozen fold and the live
 writers to the same rows on the same input.
 
+**Every play a history source reports is ONE ROW, written by one of TWO writes.**
+`app/metadata/plays.py` owns `watch_plays` (migration 52): a source's own spelling
+of the play (`play_id`, the unique key, so every import is idempotent), the title
+store's key plus the coordinate — never a required `episodes` row — the source's
+own id for the title (`own_id`, NULL for a source with none), and the date
+(NULL is "day unknown": `plays.known_date` is the ONE place a source's placeholder
+becomes no date, by what the source declares). `upsert` and `replace_titles` (a
+title's plays for one source made exactly these, by own id) are the writes; a
+sweep, a mark and a scrobble are callers. Both register every title through
+`metadata.plan_registering` — a play the service named by its own id files where
+the store files that ENTRY (`Registering.entry`, the listing rule: shared ids
+naming another title taught to neither) and its entry is filed in `service_ids`
+— decide before the lock in bounded turns (`TURN_PLAYS`, a title never split),
+write a fixed number of statements a turn, and WRITE ONLY WHAT WOULD CHANGE: an
+unchanged import takes no turn at all. `fresh` (news the tracker has not acted
+on) is set only when the caller says the write is news AND a play was inserted
+or its date moved later, and never cleared there. A play is a holder: a re-key
+moves it (title_key is not in its unique key, so nothing collides) and
+`merge.entry` moves a service's plays with its entry, by own id. AN ENTRY THAT
+IS ONE SEASON OF ITS TITLE (Simkl's anime) is filed in the TITLE's numbering —
+the coordinate the service states, else the season the store names
+(`descriptions.named_seasons`) — and where neither is known and the entry is not
+its title's group, HELD with no season, drawn and counted nowhere, until
+`descriptions.write_named` learns it (`plays.refile_named`, reading the entry's
+own coordinate back from `entry_play_id`'s spelling). WHICH SOURCES' PLAYS MAY
+BE STORED is `providers.history_sources` — every service whose sync port reads a
+person's viewing, as its port's `HistoryDeclaration` says (a log or a stand-in, a
+remote pass or none, readable back or held here alone, where its placeholder
+dates end), plus `LOCAL_HISTORY`, the app's own — and an unknown name is
+`UnknownHistorySource`, never a fallback. `watch_sweeps` (a remote source's
+passes) and `distrakt_month_film_hides` (a film taken off an open month: a
+removal deletes no play, of any source) arrive in the same migration;
+`tests/metadata/test_plays.py` holds the writes.
+
 **The calendar cache stores the UNFILTERED window once per (endpoint, 7 days),
 holding EVERY source's records as ROWS.** There is no stored window object: a
 versioned compressed envelope with a `PAYLOAD_VERSION` used to live here, and it

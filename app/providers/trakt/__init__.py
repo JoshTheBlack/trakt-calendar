@@ -22,8 +22,8 @@ from datetime import date
 
 from .. import register
 from ..base import (EPISODE_KEEPING, EPISODE_LISTING, SEASON_KEEPING, TITLE_KEEPING,
-                    Capabilities, Media, Reach, Record, SearchCatalogue, SearchHit,
-                    SearchPage, SeasonsAnswer, Source, StoreColumns, TitleFacts, Video,
+                    Capabilities, HistoryDeclaration, Media, Reach, Record, SearchCatalogue,
+                    SearchHit, SearchPage, SeasonsAnswer, Source, StoreColumns, TitleFacts, Video,
                     status_spoken)
 from . import calendar, detail, sync, watchlist
 from .transport import TraktError, TraktRateLimitError
@@ -217,6 +217,13 @@ class _TraktSyncPort:
     app.providers.trakt.sync.<fn> still reaches what this calls. A name bound here
     at import would quietly become a second, unpatchable reference.
     """
+
+    # A LOG: every viewing is a history entry of its own, with an id of its own,
+    # and every one can be read back. A play Trakt was told about with no day is
+    # dated 1970 (measured: 7 of one viewer's 26,353), so anything before 1971 is
+    # "watched, day unknown" — no real play predates the service by forty years.
+    history = HistoryDeclaration(keeps_play_log=True, has_remote_pass=True,
+                                 readable_back=True, unknown_before=31_536_000)
 
     async def fetch_last_activities(self, settings: Settings) -> dict:
         return await sync.fetch_last_activities(settings)

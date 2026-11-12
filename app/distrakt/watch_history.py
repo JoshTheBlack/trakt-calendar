@@ -588,10 +588,10 @@ async def _save(user_id: int, state: dict) -> None:
             for key, entry in (*shows.items(), *movies.items())]
     now = db.now()
 
-    def _plan(conn: db.Connection) -> title_identity.SettlePlan:
+    def _plan(conn: db.Connection) -> metadata.Registration:
         return metadata.plan_registering(conn, held, now=now)
 
-    def _work(conn: db.Connection, registering: title_identity.SettlePlan) -> None:
+    def _work(conn: db.Connection, registering: metadata.Registration) -> None:
         conn.execute(
             "INSERT INTO distrakt_watch_state "
             "(user_id, cursors_json, beacons_json, play_counts_json) "

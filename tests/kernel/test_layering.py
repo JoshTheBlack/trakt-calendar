@@ -242,7 +242,9 @@ DECLARED_EDGES: dict[tuple[str, str], Edge] = {
         "SearchPort, so every service's port, cache and re-ask clock is the one "
         "it already owns; and a stored title is answered to a search box as the "
         "shared search's own hit type (title_search), so a title reads the same "
-        "whichever half of a search found it"),
+        "whichever half of a search found it. A stored play's source is checked "
+        "against the registry's history_sources, and its placeholder dates read "
+        "from what that source declares, never from a list of names"),
     (METADATA, MEDIA): Edge(
         "a picture a service states for a title is filed in the poster registry "
         "as the title store writes the service's description or listing "

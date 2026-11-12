@@ -454,20 +454,91 @@ def register(conn: db.Connection, media: Any, ids: Mapping[str, Any] | None, *,
     return identity.settle(conn, media, ids, filed_under=filed_under, now=db.now())
 
 
-def plan_registering(conn: db.Connection,
-                     held: Iterable[tuple[Any, Mapping[str, Any] | None, str]], *,
-                     now: int) -> identity.SettlePlan:
-    """`register` for every `(media, ids, filed_under)` a batch of rows holds —
-    DECIDED, NOT WRITTEN, for a transaction's `prepare`: reads only, in a number
-    of statements that does not grow with the titles. The caller applies the plan
-    inside its transaction AFTER writing its rows, so a title that answers to
-    another key moves the rows just written with it. No service is asked.
+class Registering(NamedTuple):
+    """One title a batch of rows names, for `plan_registering`: its media, the
+    ids the row states, a key a row already holds for it (`filed_under`), and —
+    for a row a SERVICE named by its own id, a play — that entry as
+    (service, its own id in `rows.own_id`'s spelling)."""
+    media: Any
+    ids: Mapping[str, Any] | None
+    filed_under: str | None = None
+    entry: tuple[str, str] | None = None
+
+
+class Registration(NamedTuple):
+    """What `plan_registering` decided, not yet written: the titles' settles and
+    the service entries to file under them. `identities` answers in the order
+    the titles were given."""
+    settles: identity.SettlePlan
+    # [source, media, own id, title key] for each entry the store had not filed.
+    entries: list[list[str]]
+
+    @property
+    def identities(self) -> list[Identity | None]:
+        return self.settles.identities
+
+    @property
+    def empty(self) -> bool:
+        return self.settles.empty and not self.entries
+
+    def apply(self, conn: db.Connection) -> None:
+        """Written, inside the caller's transaction: the settles (their re-keys
+        moving every holder, the caller's rows just written included), then the
+        entries — in a fixed number of statements, re-keys excepted."""
+        self.settles.apply(conn)
+        rows.file_entries(conn, self.entries)
+
+
+def plan_registering(conn: db.Connection, held: Iterable[tuple], *,
+                     now: int) -> Registration:
+    """`register` for every title a batch of rows holds — each a `Registering`, or
+    the `(media, ids, filed_under)` it begins with — DECIDED, NOT WRITTEN, for a
+    transaction's `prepare`: reads only, in a number of statements that does not
+    grow with the titles. The caller applies the plan inside its transaction
+    AFTER writing its rows, so a title that answers to another key moves the rows
+    just written with it. No service is asked.
 
     FOR A WRITER OF MANY ROWS that each name a title — a viewer's whole watch
-    history, a month's films — where `register` would be a settle per row."""
-    return identity.plan_settles(
-        conn, [identity.Settling(str(media), dict(ids or {}), str(filed_under), None)
-               for media, ids, filed_under in held], now=now)
+    history, a month's films — where `register` would be a settle per row.
+
+    A ROW A SERVICE NAMED BY ITS OWN ID (`Registering.entry`) IS THE SERVICE'S
+    ENTRY, AND FOLLOWS IT: it is filed where the store files that entry, by the
+    rule a listing follows (`plan_records`) — its shared ids taught to neither
+    title where they name another one than the entry's (`Planner.named_apart`),
+    because a service re-points its shared ids and never its own — and an entry
+    the store has not met is registered where its ids say, or under the
+    service's own key where they name no shared id, and filed there in
+    `service_ids` so the next row, listing or description of it finds the same
+    title."""
+    items = [item if isinstance(item, Registering) else Registering(*item) for item in held]
+    refs = [(str(item.entry[0]), str(item.media), str(item.entry[1]))
+            for item in items if item.entry is not None]
+    filed = rows.filed_keys(conn, refs)
+    titles: list[identity.Settling] = []
+    for item in items:
+        ref = (None if item.entry is None
+               else (str(item.entry[0]), str(item.media), str(item.entry[1])))
+        titles.append(identity.Settling(
+            str(item.media), dict(item.ids or {}),
+            (filed.get(ref) if ref is not None else None) or item.filed_under,
+            None if ref is None else identity.per_source_key(ref[0], ref[2])))
+    planner = identity.Planner(conn, now=now)
+    planner.prefetch(titles)
+    for item, title in zip(items, titles):
+        filed_entry = (item.entry is not None
+                       and (str(item.entry[0]), str(item.media), str(item.entry[1])) in filed)
+        if filed_entry and planner.named_apart(title) is not None:
+            title = title._replace(ids=planner.agreeing(title))
+        planner.settle(title)
+    settles = planner.plan()
+    entries: dict[tuple[str, str, str], list[str]] = {}
+    for item, found in zip(items, settles.identities):
+        if item.entry is None or found is None:
+            continue
+        ref = (str(item.entry[0]), str(item.media), str(item.entry[1]))
+        if ref not in filed:
+            entries[ref] = [*ref, found.key]
+    return Registration(settles, list(entries.values()))
 
 
 def resolve_triple(conn: db.Connection, media: Any, ids: Mapping[str, Any] | None

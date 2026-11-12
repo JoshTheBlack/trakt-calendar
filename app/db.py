@@ -4898,6 +4898,83 @@ CREATE INDEX ix_login_attempts_lookup ON login_attempts(key_type, key_value, att
 """
 
 
+# 52 — every play a viewer's history sources report, stored; and a month's film
+# list told what the viewer took off it.
+#
+# watch_plays: ONE ROW PER PLAY, for every title a history source reports, not
+# only the tracker's. A play points at its episode by the title store's key plus
+# the coordinate — `title_key` is a HOLDER (app/metadata/holders.py), moved by a
+# re-key, and it is not in the unique key, so a repoint never collides. Most
+# plays have no episode row in the store (91% of one real history), so the
+# coordinate is the reference and the `episodes` row a join where one exists.
+# `play_id` is the source's own spelling of the play (Trakt's history id; a
+# library date's entry and coordinate for Simkl, which keeps one date per
+# episode; a minted UUID for a play this app holds alone), and the unique key
+# over it is what makes every import idempotent. `own_id` is the source's own id
+# for the title — NULL for a source with no ids of its own — and is how a
+# service's plays follow its entry when the store moves the entry to another
+# title (app/metadata/merge.py's `entry`). `watched_at` NULL is "watched, day
+# unknown". `fresh` is 1 for a play that is news the tracker has not acted on
+# yet: a pass that inserted it or moved its date later set it, and the tracker
+# clears it in the transaction that writes the questions it raised — a flag and
+# not a rowid watermark, because VACUUM renumbers rowids and a watermark cannot
+# see a date that moved later on a row already there. Its partial index holds
+# only the handful waiting.
+#
+# watch_sweeps: one row per (viewer, REMOTE history source) — what every pass
+# reads: which service account was swept (a different one is a question for
+# the viewer, never a silent replace), whether the first fill has completed
+# (until it has, that source is read from the tables it replaces), and when the
+# last pass ran. What only one service's pass keeps between passes is
+# `port_json`, which the generic pass never reads — the split Capabilities
+# makes elsewhere between what the app asks of every service and what a service
+# keeps to itself. Keyed by an account, not a title: no holder.
+#
+# distrakt_month_film_hides: a film the viewer took off an open month's film
+# list. Removing a film deletes no play, of any source — the plays are the
+# record of what was watched, and a month's list is what the month SHOWS — so
+# the removal is a mark on the month: plays of that film in that month up to
+# `covered_until` stay off its list, and a later play in the same month (a real
+# re-watch) brings it back. `title_key` is a holder.
+#
+# ON DELETE CASCADE on all three: deleting an account deletes its history.
+MIGRATION_52 = """
+CREATE TABLE watch_plays (
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    source     TEXT    NOT NULL,
+    play_id    TEXT    NOT NULL,
+    media      TEXT    NOT NULL,
+    title_key  TEXT    NOT NULL,
+    own_id     TEXT,
+    season     INTEGER,
+    number     INTEGER,
+    watched_at INTEGER,
+    fresh      INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (user_id, source, play_id)
+);
+CREATE INDEX ix_watch_plays_fresh ON watch_plays(user_id) WHERE fresh = 1;
+CREATE INDEX ix_watch_plays_title ON watch_plays(user_id, title_key, season);
+CREATE INDEX ix_watch_plays_own ON watch_plays(user_id, source, own_id);
+CREATE TABLE watch_sweeps (
+    user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    source       TEXT    NOT NULL,
+    account_id   TEXT    NOT NULL,
+    completed_at INTEGER,
+    passed_at    INTEGER,
+    port_json    TEXT,
+    PRIMARY KEY (user_id, source)
+);
+CREATE TABLE distrakt_month_film_hides (
+    user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    month         TEXT    NOT NULL,
+    title_key     TEXT    NOT NULL,
+    covered_until INTEGER NOT NULL,
+    created_at    INTEGER NOT NULL,
+    PRIMARY KEY (user_id, month, title_key)
+);
+"""
+
+
 MIGRATIONS: list[tuple[int, str | Callable[[sqlite3.Connection], None]]] = [
     (1, MIGRATION_1),
     (2, MIGRATION_2),
@@ -4950,6 +5027,7 @@ MIGRATIONS: list[tuple[int, str | Callable[[sqlite3.Connection], None]]] = [
     (49, MIGRATION_49),
     (50, MIGRATION_50),
     (51, MIGRATION_51),
+    (52, MIGRATION_52),
 ]
 
 

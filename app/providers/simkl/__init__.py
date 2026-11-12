@@ -12,13 +12,13 @@ every caller that writes it is saying "Simkl could not answer".
 """
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timezone
 
 from ...config import Settings
 from ...endpoints import Endpoint
 from .. import register
 from ..base import (EPISODE_KEEPING, EPISODE_LISTING, SEASON_KEEPING, TITLE_KEEPING,
-                    Capabilities, DrawnFrom, Media, Reach, Record, SearchCatalogue, SearchPage,
+                    Capabilities, DrawnFrom, HistoryDeclaration, Media, Reach, Record, SearchCatalogue, SearchPage,
                     SeasonsAnswer, Source, StoreColumns, TitleFacts, Video)
 from . import by_id, calendar, detail, search, sync, titles, watchlist
 from .transport import SimklBlockedError, SimklError, SimklRateLimitError
@@ -36,6 +36,15 @@ class _SimklSyncPort:
     MODULE object so a test double installed on app.providers.simkl.sync is
     actually the thing that gets called.
     """
+
+    # NOT A LOG: Simkl's library keeps ONE date per episode, so it can say an
+    # episode was watched and never how often. Its placeholder for "I don't
+    # remember when" is any timestamp before sync.UNREMEMBERED_BEFORE (Simkl's own
+    # documented reading), read from there as an instant.
+    history = HistoryDeclaration(
+        keeps_play_log=False, has_remote_pass=True, readable_back=True,
+        unknown_before=int(datetime.fromisoformat(sync.UNREMEMBERED_BEFORE)
+                           .replace(tzinfo=timezone.utc).timestamp()))
 
     async def fetch_last_activities(self, settings: Settings) -> dict:
         return await sync.fetch_last_activities(settings)

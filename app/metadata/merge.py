@@ -27,8 +27,8 @@ episodes.py's `Book.refold`).
 AN ENTRY MOVES WITH ITS OWN ID. A service re-points its shared ids and never its
 own, so when the service's own answer about a title files its entry under a
 different title than it was — with no re-key behind it — the entry's group
-(where it was its title's), its seasons' and episodes' words, its listings and
-its ids go with it, and the title it lands on keeps its own group if it has one
+(where it was its title's), its seasons' and episodes' words, its listings, its
+ids and every viewer's plays of it go with it, and the title it lands on keeps its own group if it has one
 (a group is kept while its entry exists). A listing's copy of the ids never
 moves an entry (app/metadata/__init__.py's `plan_records` says why).
 
@@ -317,6 +317,14 @@ def entry(conn: db.Connection, source: str, media: str, own: str, old: str, new:
                  "WHERE source = ? AND media = ? AND service_id IN "
                  f"({', '.join('?' * len(spellings))})",
                  (new, int(winner == own), source, str(media), *spellings))
+
+    # ---- every viewer's plays of the entry: a play the service reported is a
+    # play of the entry it named, which is the title the service's own answer
+    # now says (app/metadata/plays.py keeps the entry on every play for this).
+    # Each viewer a seek into (user_id, source, own_id).
+    conn.execute(f"UPDATE watch_plays SET title_key = ? WHERE user_id IN (SELECT id FROM users) "
+                 f"AND source = ? AND own_id IN ({', '.join('?' * len(spellings))}) "
+                 "AND media = ?", (new, source, *spellings, str(media)))
 
     # ---- its seasons' and episodes' words go where its group goes
     book = episodes.Book()

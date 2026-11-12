@@ -29,7 +29,13 @@ class Migration51Tests(unittest.TestCase):
         self.conn.execute("INSERT INTO login_attempts (key_type, key_value, attempted_at, "
                           "succeeded) VALUES ('ip', '1.2.3.4', 5, 0), "
                           "('handshake_ip', '1.2.3.4', 6, 1)")
-        self.version = db.migrate_sync(self.conn)
+        self.version = self.migrate()
+
+    def migrate(self) -> int:
+        """Migrated up to 51 and no further: what 51 promises is about 51's own
+        rebuild, and a later migration is its own test's."""
+        with patch.object(db, "MIGRATIONS", [m for m in db.MIGRATIONS if m[0] <= 51]):
+            return db.migrate_sync(self.conn)
 
     def tearDown(self):
         self.conn.close()
@@ -60,5 +66,5 @@ class Migration51Tests(unittest.TestCase):
 
     def test_running_again_changes_nothing(self):
         before = self.attempts()
-        self.assertEqual(db.migrate_sync(self.conn), 51)
+        self.assertEqual(self.migrate(), 51)
         self.assertEqual(self.attempts(), before)

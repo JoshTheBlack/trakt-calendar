@@ -1155,6 +1155,30 @@ class Capabilities:
         return True
 
 
+class HistoryDeclaration(NamedTuple):
+    """What a HISTORY SOURCE is — a service whose port reads one person's
+    viewing, or the app's own record of plays made here — declared by the source
+    and read by whatever stores or counts its plays, so no reader names a source
+    to decide any of it (app/metadata/plays.py, providers.history_sources).
+
+    `keeps_play_log`: every viewing is a play of its own (Trakt's history, a
+    mark made here). A source that keeps ONE date per episode — Simkl's library,
+    which cannot say how often — is a stand-in, never counted as "how many
+    times".
+    `has_remote_pass`: a pass reads the source's plays from a service. A source
+    without one (plays made here) has no gate, no clock and no sweep row.
+    `readable_back`: what the source holds can be read again from it, so a
+    backup need not carry its plays; a source this app alone holds is backed up.
+    `unknown_before`: epoch seconds UTC — a date the source reports before this
+    is its way of saying "watched, day unknown" (Trakt dates such a play in
+    1970, Simkl before 2000), stored as no date at all. None: every date it
+    gives is one."""
+    keeps_play_log: bool
+    has_remote_pass: bool
+    readable_back: bool
+    unknown_before: int | None = None
+
+
 # runtime_checkable so the suite can isinstance-check a registered source against
 # these declarations. It buys a MEMBER-PRESENCE check and nothing more — see
 # tests/providers/test_protocol_conformance.py, which states that limit — but
@@ -1167,6 +1191,9 @@ class SyncPort(Protocol):
     """The private, per-person reads a source must answer before it can back the
     tracker: what somebody has watched, when they watched it, and a cheap way to
     tell whether any of that has changed since last time.
+
+    `history` DECLARES WHAT KIND OF HISTORY SOURCE IT IS (HistoryDeclaration) —
+    a port answers for its own service, and every port must say it.
 
     ITS OWN PROTOCOL, not part of `Provider`, because the consumer and the
     failure story are different: the calendar degrades to "this month could not
@@ -1185,6 +1212,8 @@ class SyncPort(Protocol):
     is a second set to normalize against; inventing the neutral shape from one
     example would be guessing.
     """
+
+    history: HistoryDeclaration
 
     async def fetch_last_activities(self, settings: Settings) -> dict:
         """A small, fixed-size "last changed at" blob, independent of library

@@ -1,0 +1,450 @@
+"""app/metadata/plays.py — every play a history source reports, and the two
+writes that store them.
+
+WHAT HOLDS:
+  - the one unknown-date function: each source's placeholder dates (Trakt's 1970,
+    Simkl's before 2000) are stored as no date;
+  - an import is idempotent: the same plays twice write nothing the second time —
+    no statement, no turn;
+  - each writer's statement count is fixed: ten plays and a thousand are the same
+    number of statements a turn, and a history larger than a turn is written in
+    bounded turns;
+  - `fresh` is set only by a change — an inserted play or a date moved later, and
+    only when the write is news — and never cleared here;
+  - a title's replace removes the plays the source no longer holds, and touches
+    no other title or source;
+  - every play's title is registered through the store's one way in, its entry
+    filed in `service_ids`, and a play follows its service's entry: filed where
+    the store files the entry, moved with it by merge.entry;
+  - a play of an entry that is one season of its title is filed in the TITLE's
+    numbering — stated, or named by the store — and held with no season where
+    neither is known, until the store learns it;
+  - the admin wipe clears the three tables, and deleting an account cascades.
+
+No network.
+"""
+from __future__ import annotations
+
+import calendar
+from datetime import date
+from unittest.mock import patch
+
+from app import auth, db, providers
+from app.metadata import descriptions, holders, plays, tables
+from tests.metadata.test_merge import _described, _fill, _simkl
+from tests.support import DatabaseTestCase, put_title, statements_per_transaction
+
+T = 1_780_000_000          # a real date, 2026
+DAY = 86_400
+
+
+def _epoch(day: str) -> int:
+    return calendar.timegm(date.fromisoformat(day).timetuple())
+
+
+def trakt_play(play_id: int, show: int, season: int, number: int, *, at: int | None = T,
+               tmdb: int | None = None) -> plays.Play:
+    """One Trakt history entry of an episode of Trakt show `show`."""
+    return plays.Play(str(play_id), "show", at, ids={"trakt": show, "tmdb": tmdb or show + 10_000},
+                      own_id=str(show), season=season, number=number)
+
+
+def simkl_play(own: int, season: int, number: int, *, at: int | None = T, tmdb: int = 1,
+               stated: tuple[int, int] | None = None) -> plays.Play:
+    """Simkl's library date of one episode of its entry `own` — one row per
+    episode, spelled by its entry and coordinate."""
+    return plays.Play(plays.entry_play_id(own, season, number), "show", at,
+                      ids={"simkl": own, "tmdb": tmdb}, own_id=str(own), season=season,
+                      number=number, stated=stated)
+
+
+class PlaysTestCase(DatabaseTestCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        now = db.now()
+        self.user_id = (await db.execute(
+            "INSERT INTO users (username, created_at, updated_at) VALUES ('viewer', ?, ?)",
+            (now, now))).lastrowid
+
+    async def stored(self, source: str | None = None) -> list[dict]:
+        where, params = ("WHERE source = ?", (source,)) if source else ("", ())
+        return [dict(row) for row in await db.fetch_all(
+            f"SELECT source, play_id, media, title_key, own_id, season, number, watched_at, "
+            f"fresh FROM watch_plays {where} ORDER BY source, play_id", params)]
+
+    async def by_play(self, source: str) -> dict[str, dict]:
+        return {row["play_id"]: row for row in await self.stored(source)}
+
+
+# ---------------------------------------------------------------------------
+# a date that is no date
+# ---------------------------------------------------------------------------
+
+class TheUnknownDateTests(PlaysTestCase):
+    def test_trakts_1970_and_simkls_before_2000_are_no_date(self):
+        self.assertIsNone(plays.known_date("trakt", 0))
+        self.assertIsNone(plays.known_date("trakt", _epoch("1970-07-01")))
+        self.assertEqual(plays.known_date("trakt", _epoch("1971-01-01")), _epoch("1971-01-01"))
+        self.assertIsNone(plays.known_date("simkl", 1))
+        self.assertIsNone(plays.known_date("simkl", _epoch("1999-12-31")))
+        self.assertEqual(plays.known_date("simkl", _epoch("2000-01-01")), _epoch("2000-01-01"))
+        self.assertIsNone(plays.known_date("trakt", None))
+
+    def test_a_play_made_here_has_no_placeholder(self):
+        self.assertEqual(plays.known_date(providers.LOCAL_HISTORY, 0), 0)
+
+    def test_an_unknown_source_is_an_error_never_a_fallback(self):
+        with self.assertRaises(providers.UnknownHistorySource):
+            plays.known_date("plex", T)
+
+    async def test_the_writer_stores_the_placeholder_as_no_date(self):
+        await plays.upsert(self.user_id, "trakt", [trakt_play(1, 7, 1, 1, at=1)], news=False)
+        await plays.upsert(self.user_id, "simkl",
+                           [simkl_play(9, 1, 1, at=_epoch("1999-01-01"))], news=False)
+        self.assertEqual([row["watched_at"] for row in await self.stored()], [None, None])
+
+
+# ---------------------------------------------------------------------------
+# which sources
+# ---------------------------------------------------------------------------
+
+class HistorySourcesTests(PlaysTestCase):
+    def test_every_service_with_a_history_port_and_this_apps_own(self):
+        found = providers.history_sources()
+        self.assertEqual(list(found), ["trakt", "simkl", providers.LOCAL_HISTORY])
+        self.assertTrue(found["trakt"].declared.keeps_play_log)
+        self.assertFalse(found["simkl"].declared.keeps_play_log)
+        local = found[providers.LOCAL_HISTORY].declared
+        self.assertEqual((local.keeps_play_log, local.has_remote_pass, local.readable_back),
+                         (True, False, False))
+
+    def test_a_catalogue_with_no_history_is_not_one(self):
+        with self.assertRaises(providers.UnknownHistorySource):
+            providers.history_source("tmdb")
+
+    async def test_the_writers_refuse_an_unknown_source(self):
+        with self.assertRaises(providers.UnknownHistorySource):
+            await plays.upsert(self.user_id, "plex", [trakt_play(1, 7, 1, 1)], news=False)
+        with self.assertRaises(providers.UnknownHistorySource):
+            await plays.replace_titles(self.user_id, "plex", {}, news=False)
+
+
+# ---------------------------------------------------------------------------
+# idempotent, set-based, bounded
+# ---------------------------------------------------------------------------
+
+def _history(n: int, *, titles: int = 5, start: int = 1) -> list[plays.Play]:
+    """`n` Trakt plays over `titles` shows."""
+    return [trakt_play(start + at, 100 + at % titles, 1, at // titles + 1, at=T + at)
+            for at in range(n)]
+
+
+class AnImportIsIdempotentTests(PlaysTestCase):
+    async def test_the_same_history_twice_writes_nothing_the_second_time(self):
+        history = _history(30)
+        first = await plays.upsert(self.user_id, "trakt", history, news=False)
+        self.assertEqual(first.inserted, 30)
+        before = await self.stored()
+        with statements_per_transaction() as counts:
+            again = await plays.upsert(self.user_id, "trakt", history, news=True)
+        self.assertEqual(again, plays.Written())
+        self.assertEqual(counts, [], "an unchanged import takes no turn at all")
+        self.assertEqual(await self.stored(), before)
+
+    async def test_a_title_replaced_with_what_it_holds_writes_nothing(self):
+        history = _history(12, titles=1)
+        await plays.replace_titles(self.user_id, "trakt", {("show", "100"): history}, news=False)
+        with statements_per_transaction() as counts:
+            again = await plays.replace_titles(self.user_id, "trakt",
+                                               {("show", "100"): history}, news=True)
+        self.assertEqual((again, counts), (plays.Written(), []))
+
+    async def test_every_play_registers_its_title_and_files_its_entry(self):
+        await plays.upsert(self.user_id, "trakt", [trakt_play(1, 7, 1, 1, tmdb=70)], news=False)
+        self.assertEqual((await self.stored())[0]["title_key"], "show:tmdb:70")
+        self.assertIsNotNone(await db.fetch_one(
+            f"SELECT 1 FROM {tables.TITLES} WHERE title_key = 'show:tmdb:70'"))
+        self.assertEqual(await db.fetch_value(
+            f"SELECT title_key FROM {tables.SERVICE_IDS} WHERE source = 'trakt' "
+            "AND media = 'show' AND service_id = '7'"), "show:tmdb:70")
+
+    async def test_a_title_no_shared_id_names_is_the_services_own(self):
+        play = plays.Play("1", "show", T, ids={"trakt": 7}, own_id="7", season=1, number=1)
+        await plays.upsert(self.user_id, "trakt", [play], news=False)
+        self.assertEqual((await self.stored())[0]["title_key"], "trakt:7")
+
+
+class AWritersStatementsDoNotGrowTests(PlaysTestCase):
+    async def counted(self, write) -> list[int]:
+        with statements_per_transaction() as counts:
+            await write()
+        return counts
+
+    async def test_an_upsert_of_ten_and_of_a_thousand(self):
+        few = await self.counted(lambda: plays.upsert(
+            self.user_id, "trakt", _history(10), news=True))
+        many = await self.counted(lambda: plays.upsert(
+            self.user_id, "trakt", _history(1000, titles=40, start=100), news=True))
+        self.assertEqual(len(few), 1)
+        self.assertEqual(few, many)
+
+    async def test_a_rewrite_of_ten_and_of_a_thousand(self):
+        await plays.upsert(self.user_id, "trakt", _history(1000, titles=40), news=False)
+        few = await self.counted(lambda: plays.upsert(
+            self.user_id, "trakt", [p._replace(watched_at=p.watched_at + DAY)
+                                    for p in _history(10)], news=True))
+        many = await self.counted(lambda: plays.upsert(
+            self.user_id, "trakt", [p._replace(watched_at=p.watched_at + 2 * DAY)
+                                    for p in _history(1000, titles=40)], news=True))
+        self.assertEqual(few, many)
+
+    async def test_a_replace_of_ten_and_of_a_thousand(self):
+        await plays.replace_titles(self.user_id, "trakt", {
+            ("show", "100"): _history(10, titles=1),
+            ("show", "200"): [trakt_play(5000 + at, 200, 1, at + 1) for at in range(1000)]},
+            news=False)
+        few = await self.counted(lambda: plays.replace_titles(
+            self.user_id, "trakt", {("show", "100"): _history(10, titles=1, start=50)},
+            news=True))
+        many = await self.counted(lambda: plays.replace_titles(
+            self.user_id, "trakt",
+            {("show", "200"): [trakt_play(9000 + at, 200, 1, at + 1) for at in range(1000)]},
+            news=True))
+        self.assertEqual(few, many)
+
+    async def test_a_history_larger_than_a_turn_is_written_in_bounded_turns(self):
+        with patch.object(plays, "TURN_PLAYS", 10):
+            counts = await self.counted(lambda: plays.upsert(
+                self.user_id, "trakt", _history(25), news=False))
+        self.assertEqual(len(counts), 3)
+        self.assertEqual(len(await self.stored()), 25)
+
+    async def test_a_title_is_never_split_across_turns(self):
+        with patch.object(plays, "TURN_PLAYS", 10):
+            counts = await self.counted(lambda: plays.replace_titles(
+                self.user_id, "trakt",
+                {("show", "100"): _history(4, titles=1),
+                 ("show", "200"): [trakt_play(500 + at, 200, 1, at + 1) for at in range(15)],
+                 ("show", "300"): [trakt_play(900, 300, 1, 1)]}, news=False))
+        self.assertEqual(len(counts), 3)
+
+
+# ---------------------------------------------------------------------------
+# fresh: only a change, and only news
+# ---------------------------------------------------------------------------
+
+class FreshIsSetOnlyByAChangeTests(PlaysTestCase):
+    async def fresh(self) -> dict[str, int]:
+        return {row["play_id"]: row["fresh"] for row in await self.stored()}
+
+    async def test_a_first_fill_is_history_not_news(self):
+        await plays.upsert(self.user_id, "trakt", _history(3), news=False)
+        self.assertEqual(set((await self.fresh()).values()), {0})
+
+    async def test_a_new_play_in_a_pass_is_news(self):
+        await plays.upsert(self.user_id, "trakt", _history(3), news=False)
+        written = await plays.upsert(self.user_id, "trakt", _history(4), news=True)
+        self.assertEqual((written.inserted, written.fresh), (1, 1))
+        self.assertEqual(await self.fresh(), {"1": 0, "2": 0, "3": 0, "4": 1})
+
+    async def test_the_days_a_pass_reads_again_set_nothing(self):
+        """An incremental read overlaps the day before; what it finds stored as it
+        is raises nothing, or every pass would re-ask yesterday's questions."""
+        await plays.upsert(self.user_id, "trakt", _history(3), news=True)
+        await db.execute("UPDATE watch_plays SET fresh = 0")
+        await plays.upsert(self.user_id, "trakt", _history(3), news=True)
+        self.assertEqual(set((await self.fresh()).values()), {0})
+
+    async def test_a_date_moved_later_is_news_and_earlier_is_not(self):
+        """Simkl's one date per episode moving later is the episode watched again."""
+        await plays.upsert(self.user_id, "simkl", [simkl_play(9, 1, 1), simkl_play(9, 1, 2)],
+                           news=False)
+        written = await plays.upsert(self.user_id, "simkl", [
+            simkl_play(9, 1, 1, at=T + DAY), simkl_play(9, 1, 2, at=T - DAY)], news=True)
+        self.assertEqual((written.updated, written.fresh), (2, 1))
+        rows = await self.by_play("simkl")
+        self.assertEqual((rows["9:S1E1"]["fresh"], rows["9:S1E1"]["watched_at"]), (1, T + DAY))
+        self.assertEqual((rows["9:S1E2"]["fresh"], rows["9:S1E2"]["watched_at"]), (0, T - DAY))
+
+    async def test_history_never_sets_it_and_never_clears_it(self):
+        await plays.upsert(self.user_id, "trakt", _history(1), news=True)
+        await plays.upsert(self.user_id, "trakt", [_history(1)[0]._replace(watched_at=T + DAY)],
+                           news=False)
+        self.assertEqual(await self.fresh(), {"1": 1})
+
+
+# ---------------------------------------------------------------------------
+# a title's plays replaced
+# ---------------------------------------------------------------------------
+
+class ATitlesPlaysReplacedTests(PlaysTestCase):
+    async def test_a_play_the_source_no_longer_holds_goes(self):
+        await plays.upsert(self.user_id, "trakt", _history(6, titles=2), news=False)
+        written = await plays.replace_titles(self.user_id, "trakt", {
+            ("show", "100"): [trakt_play(1, 100, 1, 1), trakt_play(77, 100, 2, 1, at=T + DAY)]},
+            news=True)
+        self.assertEqual((written.inserted, written.removed, written.fresh), (1, 2, 1))
+        self.assertEqual(sorted(await self.by_play("trakt")), ["1", "2", "4", "6", "77"])
+
+    async def test_an_empty_list_removes_the_title_and_nothing_else(self):
+        await plays.upsert(self.user_id, "trakt", _history(4, titles=2), news=False)
+        await plays.upsert(self.user_id, "simkl", [simkl_play(100, 1, 1)], news=False)
+        await plays.replace_titles(self.user_id, "trakt", {("show", "100"): []}, news=True)
+        self.assertEqual(sorted(await self.by_play("trakt")), ["2", "4"])
+        self.assertEqual(sorted(await self.by_play("simkl")), ["100:S1E1"])
+
+    async def test_a_film_is_its_own_title_beside_a_show_of_the_same_id(self):
+        await plays.upsert(self.user_id, "trakt", [
+            trakt_play(1, 100, 1, 1),
+            plays.Play("2", "movie", T, ids={"trakt": 100, "tmdb": 5}, own_id="100")],
+            news=False)
+        await plays.replace_titles(self.user_id, "trakt", {("movie", "100"): []}, news=True)
+        self.assertEqual(sorted(await self.by_play("trakt")), ["1"])
+
+    async def test_a_play_of_another_title_is_refused(self):
+        with self.assertRaises(ValueError):
+            await plays.replace_titles(self.user_id, "trakt",
+                                       {("show", "100"): [trakt_play(1, 200, 1, 1)]}, news=True)
+
+
+# ---------------------------------------------------------------------------
+# a play follows its service's entry
+# ---------------------------------------------------------------------------
+
+class APlayFollowsItsEntryTests(PlaysTestCase):
+    async def test_a_play_files_where_the_store_files_its_entry(self):
+        """Simkl names its entry 9 as TMDB's 1 in one place and 2 in another; the
+        store holds the entry under 1, and a play of the entry is a play of the
+        title the entry IS — its stated ids teach neither title anything."""
+        await _fill("shows", [_simkl(9, 1, "Bake Off", "2026-10-01")])
+        await plays.upsert(self.user_id, "simkl", [simkl_play(9, 1, 1, tmdb=2)], news=False)
+        self.assertEqual((await self.stored())[0]["title_key"], "show:tmdb:1")
+        self.assertIsNone(await db.fetch_one(
+            f"SELECT 1 FROM {tables.TITLES} WHERE title_key = 'show:tmdb:2'"))
+
+    async def test_an_entry_moved_by_its_services_own_answer_takes_its_plays(self):
+        await _fill("shows", [_simkl(9, 1, "Bake Off", "2026-10-01")])
+        await plays.upsert(self.user_id, "simkl", [simkl_play(9, 1, 1, tmdb=1)], news=False)
+        await plays.upsert(self.user_id, "trakt", [trakt_play(1, 9, 1, 1, tmdb=1)], news=False)
+        await _described(9, 2, "Bake Off")
+        self.assertEqual({row["source"]: row["title_key"] for row in await self.stored()},
+                         {"simkl": "show:tmdb:2", "trakt": "show:tmdb:1"})
+
+    async def test_a_rekey_takes_every_play_of_the_title(self):
+        await plays.upsert(self.user_id, "trakt", [plays.Play(
+            "1", "show", T, ids={"trakt": 7, "tvdb": 4321}, own_id="7", season=1, number=1)],
+            news=False)
+        self.assertEqual((await self.stored())[0]["title_key"], "show:tvdb:4321")
+        await plays.upsert(self.user_id, "trakt", [plays.Play(
+            "2", "show", T, ids={"trakt": 7, "tvdb": 4321, "tmdb": 900}, own_id="7",
+            season=1, number=2)], news=False)
+        self.assertEqual({row["title_key"] for row in await self.stored()}, {"show:tmdb:900"})
+
+
+# ---------------------------------------------------------------------------
+# an entry that is one season of its title
+# ---------------------------------------------------------------------------
+
+SERIES = "show:tmdb:1429"
+
+
+class AnEntryThatIsOneSeasonTests(PlaysTestCase):
+    """Simkl files "Shingeki no Kyojin Season 3" (its entry 694485) as a title of
+    its own numbered from season 1, carrying the series' shared ids — the store
+    files it under the series, whose group is Simkl's entry 39687. Its S1E5 is
+    the series' S3E5."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        await db.transaction(lambda conn: put_title(conn, "simkl", "show", "39687", SERIES,
+                                                    ids={"simkl": 39687, "tmdb": 1429}))
+
+    def season3(self, number: int, **kwargs) -> plays.Play:
+        return simkl_play(694485, 1, number, tmdb=1429, **kwargs)
+
+    async def test_a_coordinate_the_service_states_is_the_titles(self):
+        await plays.upsert(self.user_id, "simkl", [self.season3(5, stated=(3, 5))], news=False)
+        row = (await self.stored())[0]
+        self.assertEqual((row["title_key"], row["season"], row["number"]), (SERIES, 3, 5))
+        self.assertEqual(row["play_id"], "694485:S1E5")
+
+    async def test_a_season_the_store_names_is_the_titles(self):
+        await db.transaction(lambda conn: (
+            conn.execute(f"INSERT INTO {tables.SERVICE_IDS} (source, media, service_id, "
+                         "title_key, is_primary) VALUES ('simkl', 'show', '694485', ?, 0)",
+                         (SERIES,)),
+            descriptions.write_named(conn, "simkl", [(SERIES, "694485", 3)])))
+        await plays.upsert(self.user_id, "simkl", [self.season3(5)], news=False)
+        self.assertEqual([(r["season"], r["number"]) for r in await self.stored()], [(3, 5)])
+
+    async def test_an_unknown_season_is_held_until_the_store_learns_it(self):
+        await plays.upsert(self.user_id, "simkl", [self.season3(5), self.season3(6)], news=False)
+        self.assertEqual([(r["title_key"], r["season"], r["number"]) for r in await self.stored()],
+                         [(SERIES, None, 5), (SERIES, None, 6)])
+        await db.transaction(lambda conn: descriptions.write_named(
+            conn, "simkl", [(SERIES, "694485", 3)]))
+        self.assertEqual([(r["season"], r["number"]) for r in await self.stored()],
+                         [(3, 5), (3, 6)])
+
+    async def test_the_titles_own_entry_numbers_as_the_title(self):
+        await plays.upsert(self.user_id, "simkl", [simkl_play(39687, 2, 4, tmdb=1429)],
+                           news=False)
+        self.assertEqual([(r["season"], r["number"]) for r in await self.stored()], [(2, 4)])
+
+    async def test_a_service_that_names_no_seasons_numbers_as_the_title(self):
+        await db.transaction(lambda conn: put_title(conn, "trakt", "show", "1", SERIES,
+                                                    ids={"trakt": 1, "tmdb": 1429}))
+        await plays.upsert(self.user_id, "trakt", [trakt_play(1, 2, 1, 5, tmdb=1429)],
+                           news=False)
+        self.assertEqual([(r["season"], r["number"]) for r in await self.stored()], [(1, 5)])
+
+    async def test_a_held_play_of_another_season_of_the_entry_stays_held(self):
+        await plays.upsert(self.user_id, "simkl", [simkl_play(694485, 0, 1, tmdb=1429)],
+                           news=False)
+        await db.transaction(lambda conn: descriptions.write_named(
+            conn, "simkl", [(SERIES, "694485", 3)]))
+        self.assertEqual([r["season"] for r in await self.stored()], [None])
+
+
+# ---------------------------------------------------------------------------
+# what keeps a title alive, and what clears the tables
+# ---------------------------------------------------------------------------
+
+class RetentionAndWipeTests(PlaysTestCase):
+    async def test_a_played_title_and_a_hidden_film_keep_their_words(self):
+        await plays.upsert(self.user_id, "trakt", [trakt_play(1, 7, 1, 1, tmdb=70)], news=False)
+        await db.execute("INSERT INTO distrakt_month_film_hides (user_id, month, title_key, "
+                         "covered_until, created_at) VALUES (?, '2026-10', 'movie:tmdb:5', 1, 1)",
+                         (self.user_id,))
+        held = await db.run(holders.held_keys)
+        self.assertTrue({"show:tmdb:70", "movie:tmdb:5"} <= held)
+
+    async def test_the_admin_wipe_clears_all_three(self):
+        await self._fill_all()
+        await auth.wipe_user_data(self.user_id)
+        self.assertEqual(await self._counts(), (0, 0, 0))
+
+    async def test_deleting_the_account_deletes_its_history(self):
+        await self._fill_all()
+        await db.execute("DELETE FROM users WHERE id = ?", (self.user_id,))
+        self.assertEqual(await self._counts(), (0, 0, 0))
+
+    async def _fill_all(self):
+        await plays.upsert(self.user_id, "trakt", _history(3), news=False)
+        await db.execute("INSERT INTO watch_sweeps (user_id, source, account_id) "
+                         "VALUES (?, 'trakt', 'me')", (self.user_id,))
+        await db.execute("INSERT INTO distrakt_month_film_hides (user_id, month, title_key, "
+                         "covered_until, created_at) VALUES (?, '2026-10', 'movie:tmdb:5', 1, 1)",
+                         (self.user_id,))
+        self.assertEqual(await self._counts(), (3, 1, 1))
+
+    async def _counts(self) -> tuple:
+        return tuple([await db.fetch_value(f"SELECT COUNT(*) FROM {table} WHERE user_id = ?",
+                                           (self.user_id,))
+                      for table in ("watch_plays", "watch_sweeps", "distrakt_month_film_hides")])
+
+
+class APlayIdSpellingTests(PlaysTestCase):
+    def test_a_play_id_spells_its_entry_and_coordinate(self):
+        self.assertEqual(plays.entry_play_id(9, 2, 5), "9:S2E5")
+        self.assertEqual(plays.entry_play_id("9", None, None), "9:film")
