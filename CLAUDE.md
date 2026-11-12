@@ -724,7 +724,11 @@ the coordinate the service states, else the season the store names
 (`descriptions.named_seasons`) — and where neither is known and the entry is not
 its title's group, HELD with no season, drawn and counted nowhere, until
 `descriptions.write_named` learns it (`plays.refile_named`, reading the entry's
-own coordinate back from `entry_play_id`'s spelling). WHICH SOURCES' PLAYS MAY
+own coordinate back from `entry_play_id`'s spelling). WHETHER AN ENTRY IS ITS TITLE'S GROUP CAN CHANGE AFTER:
+both merges end by deciding again every play of the entries whose standing they
+changed (`plays.redecide_entries`), in both directions — and a re-key keeps
+which season each entry is (`merge._named_marks`: the entry's own word, often on
+a season row with nothing else on it). WHICH SOURCES' PLAYS MAY
 BE STORED is `providers.history_sources` — every service whose sync port reads a
 person's viewing, as its port's `HistoryDeclaration` says (a log or a stand-in, a
 remote pass or none, readable back or held here alone, where its placeholder

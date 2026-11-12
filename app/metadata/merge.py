@@ -24,6 +24,11 @@ episode become one listing and its repeats, and the listings that name no full
 episode are re-decided against the merged title's numbered ones (app/metadata/
 episodes.py's `Book.refold`).
 
+A PLAY'S SEASON FOLLOWS ITS ENTRY'S STANDING. Whether an entry is its title's
+group decides whether its own numbering is the title's (app/metadata/plays.py),
+and both writes here can change that — so each ends by deciding every play of
+the entries it touched again (`plays.redecide_entries`).
+
 AN ENTRY MOVES WITH ITS OWN ID. A service re-points its shared ids and never its
 own, so when the service's own answer about a title files its entry under a
 different title than it was — with no re-key behind it — the entry's group
@@ -45,7 +50,7 @@ from dataclasses import replace
 from typing import Any
 
 from .. import db
-from . import episodes, groups, tables
+from . import episodes, groups, plays, tables
 
 logger = logging.getLogger(__name__)
 
@@ -310,6 +315,12 @@ def titles(conn: db.Connection, old: str, new: str, *, now: int) -> dict[str, in
         descriptions[(new, row.unit)] = values
     counts[tables.EPISODES] = len(stored_old)
     _write_episodes(conn, book, (old, new), descriptions)
+
+    # ---- every viewer's plays of the merged title's entries: where both titles
+    # had a group of a service, one entry is no longer its title's, and its plays
+    # number as their entry does, not as the title (app/metadata/plays.py).
+    for source in groups.sources():
+        plays.redecide_entries(conn, source, (new,))
     return counts
 
 
@@ -400,4 +411,10 @@ def entry(conn: db.Connection, source: str, media: str, own: str, old: str, new:
                           and name.split("_", 1)[1] not in groups.LISTING}
                     for ref, values in stored.items()}
     _write_episodes(conn, book, (old, new), descriptions)
+
+    # ---- and which season each of those plays is: the entry may have stopped
+    # being a group (landing beside another), or become one, and the title it
+    # left may have no group now — so every entry of the service under either
+    # title is decided again (app/metadata/plays.py's `redecide_entries`).
+    plays.redecide_entries(conn, source, (old, new))
     logger.info("title store: %s's entry %s moved from %s to %s", source, own, old, new)

@@ -444,10 +444,14 @@ def _deduped(plays: list[Play]) -> list[Play]:
 # a season the store learns
 # ---------------------------------------------------------------------------
 
-# The season a play's id names in `entry_play_id`'s spelling — what follows the
-# entry's own id and a colon is 'S<season>E<number>' — on the row aliased `p`.
-_REST = "substr(p.play_id, length(p.own_id) + 2)"
-_OWN_SEASON = f"CAST(substr({_REST}, 2, instr({_REST}, 'E') - 2) AS INTEGER)"
+def _own_season(row: str) -> str:
+    """The season a play's id names in `entry_play_id`'s spelling — what follows
+    the entry's own id and a colon is 'S<season>E<number>' — on the row `row`."""
+    rest = f"substr({row}.play_id, length({row}.own_id) + 2)"
+    return f"CAST(substr({rest}, 2, instr({rest}, 'E') - 2) AS INTEGER)"
+
+
+_OWN_SEASON = _own_season("p")
 
 # A held play of each named entry, given the season its title knows it as —
 # every viewer's at once. The rows are found by the named entries driving the
@@ -483,3 +487,71 @@ def refile_named(conn: db.Connection, source: str,
     known = [[str(own), int(season)] for _key, own, season in named if season is not None]
     if known:
         conn.execute(_REFILE_SQL, {"named": json.dumps(known), "source": str(source)})
+
+
+# ---------------------------------------------------------------------------
+# an entry whose title's group changed
+# ---------------------------------------------------------------------------
+
+# Every show entry of one service filed under the titles named, with the entry
+# the title's group of that service is (or NULL, it has none).
+def _entries_sql(source: str) -> str:
+    return (f"SELECT json_group_array(json_array(i.service_id, "
+            f"{groups.column(tables.TITLES, source, 'id', 't')})) "
+            f"FROM json_each(?) k CROSS JOIN {tables.SERVICE_IDS} i "
+            f"ON i.title_key = k.value AND i.source = ? AND i.media = 'show' "
+            f"JOIN {tables.TITLES} t ON t.title_key = i.title_key")
+
+
+# Each play of the entries given — every viewer's, found as `_REFILE_SQL` finds
+# them — given the season `_coordinates` decides from its own coordinate: the
+# season the store names for its entry ([1]) where it names one, none where the
+# entry is not its title's group ([2]), else its own. Only a play whose season is
+# unknown or its own: one filed under any other season had it stated by the
+# service, or named by the store, and neither depends on which entry is the group.
+_REDECIDE_SQL = f"""
+UPDATE watch_plays SET season = (
+    SELECT CASE
+        WHEN json_extract(e.value, '$[1]') IS NOT NULL THEN
+            CASE WHEN {_own_season('watch_plays')} IN (1, json_extract(e.value, '$[1]'))
+                 THEN json_extract(e.value, '$[1]') END
+        WHEN json_extract(e.value, '$[2]') THEN NULL
+        ELSE {_own_season('watch_plays')} END
+    FROM json_each(:entries) e WHERE json_extract(e.value, '$[0]') = watch_plays.own_id)
+WHERE rowid IN (
+    SELECT p.rowid FROM json_each(:entries) e CROSS JOIN users u CROSS JOIN watch_plays p
+    WHERE p.user_id = u.id AND p.source = :source
+      AND p.own_id = json_extract(e.value, '$[0]')
+      AND p.media = 'show'
+      AND p.play_id GLOB p.own_id || ':S[0-9]*E[0-9]*'
+      AND (p.season IS NULL OR p.season = {_OWN_SEASON}))
+"""
+
+
+def redecide_entries(conn: db.Connection, source: str, keys: Iterable[str]) -> None:
+    """Every play of every entry `source` files under the titles `keys`, its
+    season decided again by `_coordinates`' rule — inside the caller's
+    transaction, after a write that changed WHICH ENTRY IS A TITLE'S GROUP.
+
+    `_coordinates` decides a play's season once, and part of what it reads is
+    whether the play's entry is its title's group: the group's own numbering is
+    the title's, any other entry's is not. A merge can change that afterwards —
+    two titles that both had a group of the service become one, and one of the
+    two entries is no longer the group (merge.titles); an entry moves onto a title
+    whose group is another entry, or off a title that is left with none
+    (merge.entry). Left as they were, a demoted entry's own S1E5 would tick the
+    title's real season 1, and a play held because its entry was not the group
+    would stay held when nothing else is. A play filed under a season the service
+    stated is not told from its play id where the two agree — and there they say
+    the same thing."""
+    if not descriptions.names_seasons(source):
+        return
+    (found,) = conn.execute(_entries_sql(source),
+                            (json.dumps(sorted(set(map(str, keys)))), str(source))).fetchone()
+    group_of = {str(own): group for own, group in json.loads(found)}
+    if not group_of:
+        return
+    named = descriptions.named_seasons(conn, source, "show", group_of)
+    entries = [[own, named.get(own), int(group is not None and str(group) != own)]
+               for own, group in group_of.items()]
+    conn.execute(_REDECIDE_SQL, {"entries": json.dumps(entries), "source": str(source)})

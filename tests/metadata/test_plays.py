@@ -32,7 +32,7 @@ from unittest.mock import patch
 from app import auth, db, providers
 from app.metadata import descriptions, holders, plays, tables
 from tests.metadata.test_merge import _described, _fill, _simkl
-from tests.support import DatabaseTestCase, put_title, statements_per_transaction
+from tests.support import DatabaseTestCase, put_listing, put_title, statements_per_transaction
 
 T = 1_780_000_000          # a real date, 2026
 DAY = 86_400
@@ -404,6 +404,92 @@ class AnEntryThatIsOneSeasonTests(PlaysTestCase):
         await db.transaction(lambda conn: descriptions.write_named(
             conn, "simkl", [(SERIES, "694485", 3)]))
         self.assertEqual([r["season"] for r in await self.stored()], [None])
+
+
+# ---------------------------------------------------------------------------
+# an entry whose title's group changes after its plays were filed
+# ---------------------------------------------------------------------------
+
+OLD, NEW = "show:tvdb:4321", "show:tmdb:900"
+
+
+class AMergeDecidesItsEntriesPlaysAgainTests(PlaysTestCase):
+    """Whether an entry is its title's group decides whether its own numbering is
+    the title's — and both of the store's merges can change that after a play was
+    filed. Each direction: an entry that stops being the group has its own S1E5
+    held (or named), and a held entry left with no group beside it numbers as
+    its title again."""
+
+    async def seasons(self, own: str) -> list:
+        return [(row["title_key"], row["season"], row["number"])
+                for row in await self.stored("simkl") if row["own_id"] == own]
+
+    async def rekey(self):
+        await db.transaction(lambda conn: holders.repoint(conn, OLD, NEW, now=T))
+
+    async def _two_groups(self, *, listings_of_66: int = 2):
+        """Simkl's entry 55 is the group of the old key and 66 of the new; 66 is
+        listed more, so it is the merged title's."""
+        def _hold(conn):
+            put_title(conn, "simkl", "show", "55", OLD)
+            put_title(conn, "simkl", "show", "66", NEW)
+            for number in range(1, listings_of_66 + 1):
+                put_listing(conn, "simkl", "show", "66", "shows", NEW,
+                            _epoch("2026-10-01") + number * DAY, season=1, number=number)
+        await db.transaction(_hold)
+        await plays.upsert(self.user_id, "simkl", [self.own(55, 1, 5), self.own(66, 1, 5)],
+                           news=False)
+        self.assertEqual(await self.seasons("55"), [(OLD, 1, 5)])
+
+    @staticmethod
+    def own(entry: int, season: int, number: int, **kwargs) -> plays.Play:
+        """A play naming its entry by Simkl's own id alone, so the write files it
+        where the store files the entry and re-keys nothing itself."""
+        return simkl_play(entry, season, number, **kwargs)._replace(ids={"simkl": entry})
+
+    async def test_a_rekey_that_demotes_an_entry_holds_its_plays(self):
+        await self._two_groups()
+        with self.assertLogs("app.metadata.merge", "WARNING"):
+            await self.rekey()
+        self.assertEqual(await self.seasons("55"), [(NEW, None, 5)])
+        self.assertEqual(await self.seasons("66"), [(NEW, 1, 5)])
+
+    async def test_a_demoted_entry_the_store_names_takes_that_season(self):
+        await self._two_groups()
+        await db.transaction(lambda conn: descriptions.write_named(conn, "simkl", [(OLD, "55", 2)]))
+        with self.assertLogs("app.metadata.merge", "WARNING"):
+            await self.rekey()
+        self.assertEqual(await self.seasons("55"), [(NEW, 2, 5)])
+
+    async def test_a_season_the_service_stated_is_left_as_it_said(self):
+        await self._two_groups()
+        await plays.upsert(self.user_id, "simkl", [self.own(55, 1, 6, stated=(3, 6))],
+                           news=False)
+        with self.assertLogs("app.metadata.merge", "WARNING"):
+            await self.rekey()
+        self.assertEqual(sorted(await self.seasons("55"), key=str), [(NEW, 3, 6), (NEW, None, 5)])
+
+    async def test_an_entry_moved_beside_another_group_holds_its_plays(self):
+        await _fill("shows", [_simkl(9, 1, "Bake Off", "2026-10-01")])
+        await _fill("shows/new", [_simkl(8, 2, "Bake Off: The Professionals", "2026-11-01")])
+        await plays.upsert(self.user_id, "simkl", [simkl_play(9, 1, 5, tmdb=1)], news=False)
+        self.assertEqual(await self.seasons("9"), [("show:tmdb:1", 1, 5)])
+        with self.assertLogs("app.metadata.merge", "WARNING"):
+            await _described(9, 2, "Bake Off")
+        self.assertEqual(await self.seasons("9"), [("show:tmdb:2", None, 5)])
+
+    async def test_an_entry_left_with_no_group_beside_it_numbers_as_its_title(self):
+        """Entry 9 is the group of TMDB's 1, with entry 7 filed beside it and its
+        plays held; 9's own answer moves it to TMDB's 2, and 1 has no group of
+        Simkl left — so 7's numbering is 1's again."""
+        await _fill("shows", [_simkl(9, 1, "Bake Off", "2026-10-01")])
+        await db.transaction(lambda conn: conn.execute(
+            f"INSERT INTO {tables.SERVICE_IDS} (source, media, service_id, title_key, is_primary) "
+            "VALUES ('simkl', 'show', '7', 'show:tmdb:1', 0)"))
+        await plays.upsert(self.user_id, "simkl", [simkl_play(7, 1, 5, tmdb=1)], news=False)
+        self.assertEqual(await self.seasons("7"), [("show:tmdb:1", None, 5)])
+        await _described(9, 2, "Bake Off")
+        self.assertEqual(await self.seasons("7"), [("show:tmdb:1", 1, 5)])
 
 
 # ---------------------------------------------------------------------------
