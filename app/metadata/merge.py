@@ -131,6 +131,29 @@ def _slot(preferred: Mapping[str, Any] | None, other: Mapping[str, Any] | None,
             for name in _group(None, table, source, listing=False)}
 
 
+def _named_marks(sides: Iterable[Mapping[int, Mapping[str, Any]]], source: str) -> dict[int, str]:
+    """{season: entry} — which season of the merged title each of `source`'s
+    entries is, as the season rows of each side mark it (`{source}_named`,
+    descriptions.write_named), the LATER side standing where two marks disagree
+    about an entry or about a season.
+
+    A MARK IS THE ENTRY'S OWN WORD, NOT ITS GROUP'S. It comes from the entry's
+    own answer about itself ("Shingeki no Kyojin Season 3" says it is the
+    series' season 3), so it outlives the merge whichever entry is the title's
+    group — a slot's words are decided by the group, a mark is kept. And it sits
+    on a season row the service may have nothing else to say about, a row with
+    no `fetched_at`, which a merge keeping only described rows would drop."""
+    pairs = [(str(row[f"{source}_id"]), season) for seasons in sides
+             for season, row in seasons.items()
+             if row.get(f"{source}_named") and row.get(f"{source}_id") is not None]
+    season_of = dict(pairs)
+    marks: dict[int, str] = {}
+    for entry, season in pairs:
+        if season_of[entry] == season:
+            marks[season] = entry
+    return marks
+
+
 def _restate(book: episodes.Book, key: str, source: str, owner: str | None,
              winner: str | None, *, belongs=lambda actual: True,
              into: str | None = None) -> set[tuple[int, str]]:
@@ -242,6 +265,9 @@ def titles(conn: db.Connection, old: str, new: str, *, now: int) -> dict[str, in
     # ---- seasons: each service's slot from the title's group's entry
     old_seasons = {int(r["season"]): r for r in _rows(conn, tables.SEASONS, "title_key = ?", (old,))}
     new_seasons = {int(r["season"]): r for r in _rows(conn, tables.SEASONS, "title_key = ?", (new,))}
+    marks = {source: _named_marks(((new_seasons, old_seasons) if old_wins[source]
+                                   else (old_seasons, new_seasons)), source)
+             for source in groups.sources() if groups.has(tables.SEASONS, source, "named")}
     conn.execute(f"DELETE FROM {tables.SEASONS} WHERE title_key IN (?, ?)", (old, new))
     for season in sorted(set(old_seasons) | set(new_seasons)):
         values: dict[str, Any] = {"title_key": new, "season": season}
@@ -250,7 +276,11 @@ def titles(conn: db.Connection, old: str, new: str, *, now: int) -> dict[str, in
             preferred, other = sides if old_wins[source] else sides[::-1]
             loser = _own(new_row if old_wins[source] else old_row, source) is not None
             values.update(_slot(preferred, other, tables.SEASONS, source, other_is_loser=loser))
-        if any(values.get(f"{source}_fetched_at") is not None for source in groups.sources()):
+        for source, marked in marks.items():
+            entry = marked.get(season)
+            values.update({f"{source}_id": entry, f"{source}_named": int(entry is not None)})
+        if any(values.get(f"{source}_fetched_at") is not None for source in groups.sources()) \
+                or any(season in marked for marked in marks.values()):
             conn.execute(f"INSERT INTO {tables.SEASONS} ({', '.join(values)}) "
                          f"VALUES ({', '.join('?' * len(values))})", tuple(values.values()))
     counts[tables.SEASONS] = len(old_seasons)
