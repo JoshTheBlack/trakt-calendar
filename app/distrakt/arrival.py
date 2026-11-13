@@ -215,7 +215,7 @@ async def ask_for_missing_networks(user_id: int, settings, *,
     title, not the viewer) rather than one verdict over everything owed.
 
     `within` NARROWS IT TO THE TITLES A LOAD IS DRAWING (their item keys), which
-    is how the tracker's sync calls it — see watch_history.sync_and_baseline.
+    is how a tracker load calls it — see watch_history.current_state.
     None asks about every row, for a caller that means the whole account.
     """
     owed = [debt for debt in await store.identities_owing(user_id)

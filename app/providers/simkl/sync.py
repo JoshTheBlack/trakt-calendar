@@ -996,10 +996,8 @@ async def fetch_progress_details(settings: Settings,
     always the same non-answer.
 
     A caller that needs Simkl's real per-title progress reads the library
-    instead (see watch_history.baseline_show, which falls back to one for a
-    source that answers here with nothing) — the one read that has it, and the
-    only shape that can carry "finished, episode numbers unknown"
-    (LibraryEntry.unlisted_seasons).
+    instead (app/providers/simkl/history.py's pass, which keeps the stored plays
+    current from it) — the one read that has it.
     """
     return {}
 

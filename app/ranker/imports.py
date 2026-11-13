@@ -66,8 +66,15 @@ async def _has_data(user_id: int) -> bool:
         "SELECT 1 FROM distrakt_month_records WHERE user_id = ? LIMIT 1", (user_id,))
     if show:
         return True
-    return bool(await db.fetch_value(
-        "SELECT 1 FROM distrakt_movie_watches WHERE user_id = ? LIMIT 1", (user_id,)))
+    return bool(await _watched_films(user_id))
+
+
+async def _watched_films(user_id: int, year: int | None = None) -> list[dict]:
+    """The films the other feature says this account has watched — every history
+    source it counts, read in the instance's own zone (what the tracker files a
+    play's day by) — newest first, one per film."""
+    settings = await load_settings()
+    return await distrakt.films_watched(user_id, distrakt.viewer_tz(settings), year)
 
 
 async def network_emojis(user_id: int) -> tuple[dict[str, str], str]:
@@ -94,11 +101,10 @@ async def available_years(user_id: int, media: Media) -> list[int]:
     the one the title came out — see finished_titles.
     """
     if media is Media.MOVIE:
-        rows = await db.fetch_all(
-            "SELECT DISTINCT substr(watched_at, 1, 4) AS y FROM distrakt_movie_watches "
-            " WHERE user_id = ? AND watched_at IS NOT NULL AND watched_at <> ''",
-            (user_id,),
-        )
+        settings = await load_settings()
+        tz = distrakt.viewer_tz(settings)
+        rows = [{"y": distrakt.local_day(film.get("watched_at"), tz)[:4]}
+                for film in await distrakt.films_watched(user_id, tz)]
     else:
         rows = await db.fetch_all(
             "SELECT DISTINCT substr(month, 1, 4) AS y FROM distrakt_month_records "
@@ -221,21 +227,13 @@ async def _completed_in(user_id: int, month: str) -> list[dict[str, Any]]:
 async def _finished_movies(user_id: int, year: int | None) -> list[TitleRef]:
     """Watched movies, each resolved to a real id map.
 
-    Those records carry the ids the tracker files them under, a title and a year,
-    and no artwork id of their own unless the play happened to name one — so each
-    still gets a summary lookup, which is also where the runtime and the poster URL
-    come from. The lookups are cached and happen ONCE per movie at import time,
-    never at render time, and the poster URL that comes back with them is recorded
-    so the tile it will need later is a lookup already paid for.
+    Each film carries every id the title store knows it by, a title and a year,
+    and no runtime or poster — so each still gets a summary lookup, which is also
+    where those come from. The lookups are cached and happen ONCE per movie at
+    import time, never at render time, and the poster URL that comes back with
+    them is recorded so the tile it will need later is a lookup already paid for.
     """
-    rows = await db.fetch_all(
-        "SELECT * FROM distrakt_movie_watches WHERE user_id = ? ORDER BY watched_at DESC",
-        (user_id,),
-    )
-    wanted = [
-        row for row in rows
-        if year is None or str(row["watched_at"] or "").startswith(f"{year:04d}")
-    ]
+    wanted = await _watched_films(user_id, year)
     if len(wanted) > MAX_MOVIE_LOOKUPS:
         logger.info("tracker import: capping %d movie lookups at %d for user %s",
                     len(wanted), MAX_MOVIE_LOOKUPS, user_id)
@@ -264,22 +262,19 @@ async def _finished_movies(user_id: int, year: int | None) -> list[TitleRef]:
     return refs
 
 
-async def _movie_ref(settings, row) -> tuple[TitleRef, tuple | None]:
-    """One watched-movie record as a TitleRef, plus any poster URL worth
-    recording.
+async def _movie_ref(settings, film: dict) -> tuple[TitleRef, tuple | None]:
+    """One watched film as a TitleRef, plus any poster URL worth recording.
 
-    A lookup that fails degrades to the ids the row already carries rather than
-    dropping the movie: it still ranks perfectly well, it just has no poster until
+    A lookup that fails degrades to the ids the film already carries rather than
+    dropping it: it still ranks perfectly well, it just has no poster until
     something else discovers its tmdb.
     """
-    # The id the row was FILED under, plus the source id a lookup is placed with —
-    # after the re-key those are two different things, and a row with no source id
-    # (a film some other service reported) simply skips the lookup.
-    ids: dict[str, Any] = {row["match_source"]: row["match_id"]}
-    trakt_id = int_or_none(row["trakt_id"])
-    if trakt_id:
-        ids["trakt"] = trakt_id
-    title, year, runtime, poster = row["title"] or "", int_or_none(row["year"]), None, None
+    # The id the film is FILED under, plus every other id the store knows it by
+    # — a film with no Trakt id simply skips the lookup.
+    media, match_source, match_id = str(film["key"]).split(":", 2)
+    ids: dict[str, Any] = {match_source: match_id, **(film.get("ids") or {})}
+    trakt_id = int_or_none(ids.get("trakt"))
+    title, year, runtime, poster = film.get("title") or "", int_or_none(film.get("year")), None, None
     summary = None
     if trakt_id:
         try:

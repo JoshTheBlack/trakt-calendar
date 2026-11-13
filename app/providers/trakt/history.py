@@ -300,6 +300,21 @@ async def pass_history(settings: Settings, sink: HistorySink,
         return await _news(settings, sink, kept)
 
 
+async def reread_title(settings: Settings, sink: HistorySink, kept: Mapping[str, Any] | None,
+                       *, media: str, own_id: str) -> dict:
+    """ONE TITLE'S OWN HISTORY, read whole and REPLACING what is stored for it —
+    which is how a stored date nothing else will correct is corrected (a bulk
+    "watched on this day" add Trakt has since undone leaves the log's plays where
+    they were; this restates the title as Trakt holds it now). One call for most
+    titles, paged by instant past a page. What is kept is left as it was: the next
+    ordinary pass compares Trakt's counts with ITS previous sweep, which this
+    read does not touch."""
+    with span("trakt.history_reread", media=media):
+        found = await _read(settings, _title_path(media, own_id))
+        await sink.replace_titles({(media, str(own_id)): found})
+    return dict(kept or {})
+
+
 async def _first(settings: Settings, sink: HistorySink, kept: dict) -> dict:
     if "counts" not in kept:
         kept = {**await _snapshot(settings), "resume": None}

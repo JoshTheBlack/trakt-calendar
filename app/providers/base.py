@@ -1267,6 +1267,14 @@ class HistorySink(Protocol):
         """When the newest dated play stored for this source was watched."""
         ...
 
+    async def listed(self, held: Collection[str], *, whole: bool) -> None:
+        """What the source's LIBRARY lists, by its own ids for the titles — a
+        library holds titles nobody has played yet (a plan to watch), so this is
+        not what the plays say. `whole`: the listing is the whole library, so a
+        title absent from it is one the library no longer holds. A source with no
+        library never calls this."""
+        ...
+
     async def checkpoint(self, kept: Mapping[str, Any]) -> None:
         """Keep what the port keeps between passes (`kept`) NOW, part-way through
         a pass — a resumable read's resume point, written after the plays it
@@ -1296,6 +1304,17 @@ class HistoryPassPort(Protocol):
         """Run one pass of `mode` through `sink`; return what to keep for the
         next. A NEWS pass is GATED: a source that says nothing has changed costs
         its one cheap call."""
+        ...
+
+    async def reread_title(self, settings: Settings, sink: HistorySink,
+                           kept: Mapping[str, Any] | None, *, media: str,
+                           own_id: str) -> dict:
+        """Make ONE title's stored plays what the source holds now — the title
+        the source calls `own_id` — through `sink`, whatever the gate says; return
+        what to keep. What a viewer's "work this out again" and a title arriving
+        on the tracker ask: the cheapest read that restates that title, which is
+        the source's to know (a title's own history where it has one; otherwise
+        its ordinary pass, ungated)."""
         ...
 
 

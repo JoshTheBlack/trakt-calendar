@@ -23,11 +23,10 @@ surface is one call rather than a second assembly of the same five parts.
 """
 from __future__ import annotations
 
-import json
 from typing import Mapping, NamedTuple, Sequence
 
 from . import watch_history
-from .. import db, providers
+from .. import providers
 from ..auth import viewer
 from ..providers.base import ItemKey
 
@@ -230,10 +229,11 @@ async def for_season(user_id: int, key: ItemKey, season: int,
     """One viewer's record of one season of one title, ready for the panel.
 
     THE IDENTITY IS THE SHARED ONE, which is what lets a second surface ask this
-    at all. `distrakt_show_progress` is keyed on (user_id, media, match_source,
-    match_id, season, source) — the waterfall in app/providers/base.py, not any
-    one service's id — so a calendar card, a roster row and a board item that
-    name the same title name the same rows. No provider call, no token and no id
+    at all. Plays are filed under the title store's key — the waterfall in
+    app/providers/base.py, not any one service's id — so a calendar card, a
+    roster row and a board item that name the same title name the same plays (and
+    a service's own id in `ids` reaches its plays wherever the store files them,
+    watch_history's own-id rule). No provider call, no token and no id
     translation is involved: it is a read of what this app has already stored for
     this person.
 
@@ -248,35 +248,17 @@ async def for_season(user_id: int, key: ItemKey, season: int,
     is worth drawing is the surface's decision rather than this function's. A
     caller that only wants ticks where there is viewing to show asks `count`.
     """
-    rows = await db.fetch_all(
-        "SELECT source, watched_episodes_json, trakt_id, simkl_id "
-        "FROM distrakt_show_progress "
-        "WHERE user_id = ? AND media = ? AND match_source = ? AND match_id = ? "
-        "AND season = ? ORDER BY source",
-        (user_id, key.media, key.match_source, key.match_id, season),
-    )
-    # ONE ROW PER SERVICE, AND EVERY ONE OF THEM IS READ. This used to be a
-    # fetch_one with no `source` predicate, which on an account syncing two
-    # services returned whichever row the database happened to hand back first —
-    # so the ticks were one service's, chosen arbitrarily, and the viewer was
-    # never told whose. Nothing was corrupted by it, because this only draws;
-    # what it produced was a season reading "6 watched" beside a row counting 8,
-    # with no way to tell that two answers existed.
-    #
-    # watch_history owns what that column holds — {episode: watched_at} now, a
-    # bare list of numbers before dates were stored — so the shape is read there
-    # rather than guessed at again here. Guessing at it here is exactly how this
-    # came to answer "nothing watched" for everyone: it read the dated mapping as
-    # a list and dropped every entry.
-    by_source: dict[str, list[int]] = {}
-    for row in rows:
-        try:
-            stored = json.loads(row["watched_episodes_json"] or "{}")
-            episodes = sorted(int(ep) for ep in watch_history.episode_watches(stored))
-        except (TypeError, ValueError):
-            episodes = []
-        if episodes:
-            by_source[str(row["source"])] = episodes
+    # EVERY SERVICE'S EPISODES, EACH ITS OWN. A season read as one service's —
+    # once chosen arbitrarily — read "6 watched" beside a row counting 8, with no
+    # way to tell that two answers existed. watch_history owns how a source's
+    # plays become a season's episodes, so the panel and the row agree.
+    state = await watch_history.load_state(user_id, [watch_history.Wanted(
+        str(key), dict(ids or {}), frozenset({int(season)}))])
+    entry = (state.get("shows") or {}).get(str(key)) or {}
+    slots = (entry.get("seasons") or {}).get(str(int(season))) or {}
+    by_source: dict[str, list[int]] = {
+        str(source): sorted(int(ep) for ep in episodes)
+        for source, episodes in slots.items() if episodes}
     # EVERY SERVICE THIS ACCOUNT SYNCS, not only the ones with something to say
     # about this season. A tick per service is only readable if a service that
     # recorded NOTHING still gets one — that hollow mark is the whole answer to
@@ -286,9 +268,8 @@ async def for_season(user_id: int, key: ItemKey, season: int,
     settings = await viewer.settings_for_user(user_id)
     # RESOLVED HERE, not inside SeasonProgress, because `_source_ids` below has to
     # gather ids for the SAME list the ticks are drawn for — see `_services_for`.
-    services = _services_for(
-        [str(name) for name, _port in await watch_history.tracker_ports(settings, user_id)],
-        by_source, ids)
+    services = _services_for(await watch_history.history_sources(settings, user_id),
+                             by_source, ids)
     return SeasonProgress(
         services, by_source,
         # WHAT EACH SERVICE'S TICK LINKS TO. A tick is where you go to correct a
@@ -296,7 +277,7 @@ async def for_season(user_id: int, key: ItemKey, season: int,
         # one of them pointing at Trakt was the reported fault. Only the ids this
         # title actually carries travel; a service with none gets no link and its
         # tick is drawn as plain text.
-        source_ids=_source_ids(services, ids, rows),
+        source_ids=_source_ids(services, ids, entry.get("ids") or {}),
         # EACH SERVICE'S OWN SLUG, because they do not agree on one. A single
         # `slug` holds whichever service wrote last, which made the Trakt link
         # land nowhere whenever the value had come from Simkl — so it is not read
@@ -306,25 +287,24 @@ async def for_season(user_id: int, key: ItemKey, season: int,
 
 
 def _source_ids(services: Sequence[str], ids: Mapping[str, object],
-                progress_rows: Sequence) -> dict[str, str]:
+                known: Mapping[str, object]) -> dict[str, str]:
     """The id each service knows this title by, for the links its ticks carry.
 
     THE CALLER'S IDS ARE NOT THE ONLY PLACE THEY LIVE, and taking them as such is
     what left half the ticks unlinked. A roster row is filed under the shared
     identity waterfall and keeps whichever service ids it happened to arrive with
     — a season added from Trakt carries a Trakt id and no Simkl one, for ever,
-    even on an account that syncs both. But the PROGRESS rows beside it are
-    written by each service's own sync, and each one records the id that service
-    knows the title by. Measured on a real roster: 41 of 46 seasons had no Simkl
-    id on the roster row while their progress rows carried one.
+    even on an account that syncs both. But each service's PLAYS name the title by
+    that service's own id (`known`, the watch state's ids for it). Measured on a
+    real roster: 41 of 46 seasons had no Simkl id on the roster row while the
+    service's own record of them carried one.
 
-    So the caller's ids are asked first and the progress rows fill the gaps. A
-    service still missing after both simply has no link, and its tick is drawn as
-    text rather than pointing somewhere unhelpful.
+    So the caller's ids are asked first and the plays fill the gaps. A service
+    still missing after both simply has no link, and its tick is drawn as text
+    rather than pointing somewhere unhelpful.
     """
     found = {name: str(ids[name]) for name in services if str(ids.get(name) or "")}
-    for row in progress_rows:
-        for name, column in (("trakt", "trakt_id"), ("simkl", "simkl_id")):
-            if name in services and name not in found and str(row[column] or ""):
-                found[name] = str(row[column])
+    for name in services:
+        if name not in found and str(known.get(name) or ""):
+            found[name] = str(known[name])
     return found

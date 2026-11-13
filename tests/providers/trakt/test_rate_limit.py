@@ -481,7 +481,7 @@ class TopLevelDegradeTests(unittest.IsolatedAsyncioTestCase):
 
         # The watch-history sync is the documented shared prerequisite: a 429 there
         # can't be pinned on one show, so the whole month degrades.
-        with patch("app.distrakt.watch_history.sync_and_baseline", _boom):
+        with patch("app.distrakt.watch_history.current_state", _boom):
             payload, status = await _distrakt_month_payload(
                 self.user_id, today.year, today.month, settings)
 
@@ -511,8 +511,8 @@ class TopLevelDegradeTests(unittest.IsolatedAsyncioTestCase):
         async def _unreachable(*a, **k):
             raise SimklError("Could not reach Simkl: All connection attempts failed")
 
-        with patch("app.distrakt.watch_history.sync_and_baseline", _unreachable), \
-             patch("app.distrakt.watch_history.tracker_sources",
+        with patch("app.distrakt.watch_history.current_state", _unreachable), \
+             patch("app.distrakt.watch_history.history_sources",
                    AsyncMock(return_value=["simkl", "trakt"])):
             payload, status = await _distrakt_month_payload(
                 self.user_id, today.year, today.month,

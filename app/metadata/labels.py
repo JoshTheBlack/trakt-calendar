@@ -31,6 +31,8 @@ makes building SQL here safe.
 """
 from __future__ import annotations
 
+import json
+
 from . import groups, tables
 
 # A text column with something in it, as SQL.
@@ -84,6 +86,29 @@ def tracker_columns(alias: str) -> str:
     key, season = _key(alias), f"{alias}.season"
     return (f"{_text('title', key, season)} AS label_title, "
             f"{_text('network', key, season)} AS label_network")
+
+
+def title_words(conn, keys) -> dict[str, tuple[str, int | None]]:
+    """{title key: (what it is called, its year)} for each of `keys` the store
+    holds — a feature naming a title it keeps no row for (a film watched in a
+    month, which the tracker draws from the plays and nothing else), by the same
+    rules as a row's own SELECT. "" and None where no service states them. One
+    read, inside the caller's (db.run)."""
+    wanted = sorted({str(key) for key in keys if key})
+    if not wanted:
+        return {}
+    title_row = f"FROM {tables.TITLES} t WHERE t.title_key = k.value"
+    (found,) = conn.execute(
+        f"SELECT json_group_array(json_array(k.value, {_text('title', 'k.value', None)}, "
+        f"(SELECT {_first('year', _NOT_EMPTY)} {title_row}))) FROM json_each(?) k",
+        (json.dumps(wanted),)).fetchone()
+    out: dict[str, tuple[str, int | None]] = {}
+    for key, title, year in json.loads(found):
+        try:
+            out[str(key)] = (str(title or ""), int(year) if year not in (None, "") else None)
+        except (TypeError, ValueError):
+            out[str(key)] = (str(title or ""), None)
+    return out
 
 
 def _season_first(field: str, test: str) -> str:

@@ -13,7 +13,8 @@ the reason it changes:
   lifecycle.py        what a season's record BECOMES as its life proceeds, and
                       the order the two tables are written in when it moves
   live.py             a record plus what the provider says about it right now
-  watch_history.py    the incremental per-user cache of what has been seen
+  watch_history.py    the tracker's reading of each viewer's stored plays
+  history_passes.py   keeping those plays current, a pass per source at a time
   calendar_import.py  the calendar's premieres becoming month premiere records
   rollover.py         what a new month contains, and when a month freezes
   unsettled.py        the rows a month that never froze left behind, settled
@@ -131,6 +132,7 @@ from .store import (
     user_records,
     walk_settled,
 )
+from .watch_history import films_watched, local_day, viewer_tz
 
 __all__ = [
     "ADDED_BY_CALENDAR", "ADDED_BY_HISTORY", "ADDED_BY_MANUAL", "ADDED_BY_VALUES",
@@ -161,5 +163,5 @@ __all__ = [
     "set_history_from",
     "add_month_movie", "remove_month_movie", "set_month_closed", "set_month_movies",
     "set_user_kind", "stamp_refreshed", "user_records",
-    "walk_settled",
+    "walk_settled", "films_watched", "local_day", "viewer_tz",
 ]

@@ -407,12 +407,12 @@ hx-post="{{ url }}{{ month_query }}" hx-json-enc hx-vals='{{ vals | tojson }}'
         {{ abandon_room() }}
         {%- if film.key %}
         {%- call confirm.ask(slot='film-' ~ film.key,
-                             question='Forget watching ' ~ (film.title or 'this film')
-                                      ~ '? It comes off every month and out of Rankings imports.',
-                             label='✕', title='Remove this film',
+                             question='Take ' ~ (film.title or 'this film')
+                                      ~ ' off this month? The watch itself is kept.',
+                             label='✕', title='Take this film off this month',
                              danger=true, face='btn-ghost small danger') %}
         <button type="button" class="btn-primary small"
-                {{ month_post('/api/distrakt/remove-movie', {'key': film.key}) }}>Forget it</button>
+                {{ month_post('/api/distrakt/remove-movie', {'key': film.key}) }}>Take it off</button>
         {%- endcall %}
         {%- endif %}
     </span>

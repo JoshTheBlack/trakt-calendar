@@ -20,9 +20,10 @@ from zoneinfo import ZoneInfo
 
 from app import clock, db, metadata
 from app.distrakt import backup, lifecycle, store, watch_history
-from app.providers.base import ItemKey, LibraryEntry, LibraryRead, Media
+from app.metadata import plays
+from app.providers.base import ItemKey, Media
 from tests.distrakt.test_store import DistraktTestCase, a_record
-from tests.support import statements_per_transaction
+from tests.support import mark_swept, store_watches
 
 TRACKED = "show:tmdb:87012"
 
@@ -32,80 +33,49 @@ async def known_title():
     await metadata.ensure(Media.SHOW, {"tmdb": 900, "tvdb": 4321})
 
 
-def _state(*keys: str, simkl: int = 21506) -> dict:
-    """Watch state holding each of `keys` by the one Simkl id."""
-    return {"shows": {key: {"ids": {"simkl": simkl}, "seasons": {}} for key in keys},
-            "movies": {}}
-
-
-def _simkl_play(number: int = 5) -> dict:
-    """A Simkl play after Simkl moved its pointer: its own id is the tracked
-    title's, its tmdb id is the other TMDB title."""
-    return {"type": "episode", "watched_at": "2026-10-25T20:12:07Z",
-            "show": {"title": "The Great British Bake Off",
-                     "ids": {"simkl": 21506, "tmdb": 34549, "tvdb": 184871}},
-            "episode": {"season": 17, "number": number}}
-
-
 class PlaysAreKeyedByTheStoreTests(DistraktTestCase):
-    async def test_a_play_naming_a_show_by_tvdb_alone_keys_as_its_tmdb_row(self):
+    async def test_a_play_naming_a_show_by_tvdb_alone_lands_on_its_tmdb_title(self):
         await known_title()
-        events = [{"type": "episode", "show": {"title": "A Show", "ids": {"tvdb": 4321}},
-                   "episode": {"season": 1, "number": 2}}]
-        await watch_history._keyed_as_tracked(events, _state(), "simkl")
-        self.assertEqual(str(watch_history._event_key(events[0]["show"], Media.SHOW)),
-                         "show:tmdb:900")
-        self.assertEqual(events[0]["show"]["ids"]["tvdb"], 4321)
-
-    async def test_a_play_for_a_title_the_store_has_never_seen_is_left_alone(self):
-        events = [{"type": "episode", "show": {"ids": {"tvdb": 77}},
-                   "episode": {"season": 1, "number": 1}}]
-        await watch_history._keyed_as_tracked(events, _state(), "simkl")
-        self.assertEqual(events[0]["show"]["ids"], {"tvdb": 77})
-
-    async def test_a_library_entry_naming_a_show_by_tvdb_alone_keys_as_its_tmdb_row(self):
-        await known_title()
-        read = LibraryRead(entries={"show:tvdb:4321": LibraryEntry({"tvdb": 4321, "simkl": 5}, {}),
-                                    "show:tvdb:77": LibraryEntry({"tvdb": 77}, {})},
-                           events=[], complete=True)
-        keyed = await watch_history._keyed_as_tracked_library(read, {}, "simkl")
-        self.assertEqual(set(keyed.entries), {"show:tmdb:900", "show:tvdb:77"})
-        self.assertEqual(keyed.entries["show:tmdb:900"].ids["simkl"], 5)
+        await plays.upsert(self.user_id, "simkl", [plays.Play(
+            "5:S1E2", "show", 1_780_000_000, ids={"tvdb": 4321, "simkl": 5}, own_id="5",
+            season=1, number=2)], news=False)
+        await mark_swept(self.user_id, "simkl")
+        state = await watch_history.load_state(
+            self.user_id, [watch_history.Wanted("show:tmdb:900", {}, frozenset({1}))])
+        self.assertEqual(watch_history.watched_map(state), {("show:tmdb:900", 1): {"simkl": 1}})
 
 
 class AServicesOwnIdPlacesItsPlaysTests(DistraktTestCase):
+    """A play of Simkl's entry 21506 filed under TMDB's other title (34549) — as
+    after Simkl moved its pointer — reaches the season the tracker holds by
+    Simkl's own id."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        await store_watches(self.user_id, "show:tmdb:34549", {17: {5: "2026-10-25T20:12:07Z"}},
+                            "simkl", ids={"simkl": 21506}, news=True)
+
     async def test_a_play_keeps_to_the_title_the_tracker_holds_by_its_services_id(self):
-        events = [_simkl_play()]
-        await watch_history._keyed_as_tracked(events, _state(TRACKED), "simkl")
-        play = watch_history._episode_play(events[0])
+        fresh = await watch_history.fresh_plays(
+            self.user_id, [watch_history.Wanted(TRACKED, {"simkl": 21506})])
+        play, = fresh.plays
         self.assertEqual(str(play.key), TRACKED)
-        # What the service said is kept as it said it; only the filing moved.
-        self.assertEqual(play.ids["tmdb"], 34549)
+        state = await watch_history.load_state(
+            self.user_id, [watch_history.Wanted(TRACKED, {"simkl": 21506}, frozenset({17}))])
+        self.assertEqual(watch_history.watched_map(state), {(TRACKED, 17): {"simkl": 1}})
 
     async def test_only_the_reporting_services_own_id_places_it(self):
-        """A Trakt pass places by Trakt's id; a Simkl id on its payload is not
-        Trakt's statement about its own title."""
-        events = [_simkl_play()]
-        await watch_history._keyed_as_tracked(events, _state(TRACKED), "trakt")
-        self.assertEqual(str(watch_history._episode_play(events[0]).key), "show:tmdb:34549")
+        """A Simkl play is placed by Simkl's id; a tracked title holding some
+        other service's id of the same number is not Simkl's statement."""
+        fresh = await watch_history.fresh_plays(
+            self.user_id, [watch_history.Wanted(TRACKED, {"trakt": 21506})])
+        self.assertEqual(str(fresh.plays[0].key), "show:tmdb:34549")
 
     async def test_an_id_two_tracked_titles_hold_places_nothing(self):
-        events = [_simkl_play()]
-        await watch_history._keyed_as_tracked(
-            events, _state(TRACKED, "show:tmdb:34549000"), "simkl")
-        self.assertEqual(str(watch_history._episode_play(events[0]).key), "show:tmdb:34549")
-
-    async def test_a_library_entry_keeps_to_the_title_the_tracker_holds_by_its_services_id(self):
-        """And it wins the key over an entry whose shared ids merely land there."""
-        read = LibraryRead(entries={
-            "show:tmdb:34549": LibraryEntry({"simkl": 21506, "tmdb": 34549},
-                                            {17: {5: "2026-10-25T20:12:07Z"}}),
-            "show:tmdb:87012": LibraryEntry({"simkl": 999, "tmdb": 87012}, {}),
-        }, events=[], complete=True)
-        keyed = await watch_history._keyed_as_tracked_library(read, _state(TRACKED)["shows"],
-                                                              "simkl")
-        self.assertEqual(set(keyed.entries), {TRACKED})
-        self.assertEqual(keyed.entries[TRACKED].ids["simkl"], 21506)
+        fresh = await watch_history.fresh_plays(self.user_id, [
+            watch_history.Wanted(TRACKED, {"simkl": 21506}),
+            watch_history.Wanted("show:tmdb:34549000", {"simkl": 21506})])
+        self.assertEqual(str(fresh.plays[0].key), "show:tmdb:34549")
 
     async def test_a_question_stored_under_the_services_old_pointer_is_spent(self):
         """The season is on the list under the tracked key; the question about
@@ -114,10 +84,6 @@ class AServicesOwnIdPlacesItsPlaysTests(DistraktTestCase):
         await store.add_user_record(self.user_id, a_record(
             87012, season=17, kind=store.RecordKind.KEEPUP,
             ids={"tmdb": 87012, "simkl": 21506}, title="The Great British Bake Off"))
-        state = await watch_history.load_state(self.user_id)
-        watch_history._set_show_baseline(state, TRACKED, {"simkl": 21506},
-                                         {17: {1: "2026-09-23T01:29:27Z"}}, "simkl")
-        await watch_history._save(self.user_id, state)
         await store.open_prompt(self.user_id, ItemKey("show", "tmdb", "34549"), 17, 5,
                                 "The Great British Bake Off",
                                 {"simkl": 21506, "tmdb": 34549}, "2026-10-25T20:12:07Z")
@@ -136,41 +102,6 @@ async def _titles() -> dict[str, dict]:
 class WhatTheTrackerWritesIsRegisteredTests(DistraktTestCase):
     """Every title a history save or a month's film list names is registered as
     it is written — a show watched and never tracked included."""
-
-    async def test_a_history_save_registers_every_show_and_film_it_holds(self):
-        state = {"shows": {"show:tmdb:100757": {"ids": {"tmdb": 100757, "trakt": 42},
-                                                "seasons": {}}},
-                 "movies": {"movie:tmdb:550": {"ids": {"tmdb": 550, "trakt": 9},
-                                               "watched_at": "2026-10-01T20:00:00Z",
-                                               "source": "trakt"}}}
-        await watch_history._save(self.user_id, state)
-        titles = await _titles()
-        self.assertEqual(titles["show:tmdb:100757"], {"tmdb": 100757, "trakt": 42})
-        self.assertEqual(titles["movie:tmdb:550"], {"tmdb": 550, "trakt": 9})
-
-    async def test_a_saved_row_moves_with_a_title_that_answers_to_a_higher_key(self):
-        """The store knows tvdb 4321 as tmdb 900; progress saved under the tvdb
-        key lands on the title's key."""
-        await known_title()
-        await watch_history._save(self.user_id, {
-            "shows": {"show:tvdb:4321": {"ids": {"tvdb": 4321, "tmdb": 900}, "seasons": {}}},
-            "movies": {}})
-        keys = {tuple(row) for row in await db.fetch_all(
-            "SELECT match_source, match_id FROM distrakt_show_progress")}
-        self.assertEqual(keys, {("tmdb", "900")})
-
-    async def test_registering_a_history_costs_the_lock_no_more_for_more_titles(self):
-        """A save holds the one write lock for a fixed number of statements
-        however many titles it registers — ten shows or a hundred."""
-        counts = []
-        for many in (10, 100):
-            state = {"shows": {f"show:tmdb:{n}": {"ids": {"tmdb": n}, "seasons": {}}
-                               for n in range(1000 * many, 1000 * many + many)},
-                     "movies": {}}
-            with statements_per_transaction() as counted:
-                await watch_history._save(self.user_id, state)
-            counts.append(counted[-1])
-        self.assertEqual(counts[0], counts[1])
 
     async def test_a_months_films_are_registered_by_both_writers(self):
         film = {"key": "movie:tmdb:603", "ids": {"tmdb": 603, "imdb": "tt0133093"},

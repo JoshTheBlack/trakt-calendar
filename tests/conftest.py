@@ -315,15 +315,20 @@ def no_history_pass_started(monkeypatch):
     history_trigger.py) — so every test that draws a tracker month would read a
     whole history from a real service, and every page test would leave a pass
     running past its own end on a loop the test client stops. A test about the
-    passes takes the real `ensure_current` and `start_due` back
-    (tests/distrakt/test_history_passes.py)."""
+    passes takes the real `ensure_current`, `start_due` and `reread_title` back
+    (tests/distrakt/test_history_passes.py). A title's re-read, which an add and
+    "work this out again" ask for, is stood down the same way."""
     from app.distrakt import history_passes
 
     async def _nothing_owed(settings, user_id, *, force=False, wait=True):
         return []
 
+    async def _nothing_reread(settings, user_id, media, ids):
+        return []
+
     monkeypatch.setattr(history_passes, "ensure_current", _nothing_owed)
     monkeypatch.setattr(history_passes, "start_due", lambda user_id: False)
+    monkeypatch.setattr(history_passes, "reread_title", _nothing_reread)
 
 
 @pytest.fixture(autouse=True)

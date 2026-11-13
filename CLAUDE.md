@@ -625,9 +625,9 @@ SERVICE — an outbound button — reads EVERY id the store knows, the services'
 included (`identity.every_id`; a calendar listing's `Record.known_ids`), and those
 never enter the ids a card is keyed by: a service's own id is that service's to
 state. ONE THING OUTRANKS THAT for the
-watch tracker: a service's play or library entry lands on the tracked title
-holding THAT SERVICE'S OWN id, when exactly one does
-(`watch_history._tracked_by_own_id`), because a service re-points its shared ids
+watch tracker: a service's play lands on the tracked title holding THAT
+SERVICE'S OWN id, when exactly one of the titles a reader asks about does
+(`watch_history._owned_by`), because a service re-points its shared ids
 and never its own — Simkl moved The Great British Bake Off between TMDB's two
 titles, and its episodes stopped reaching the season the tracker held. THE STORE
 FOLLOWS THE SAME OWN ID, BY THE SERVICE'S OWN ANSWER: a description — the
@@ -759,10 +759,17 @@ title whose count moved has its own history REPLACE its plays (a removal, a
 backdated add); Simkl reads only the lists that moved, each from its own stamp,
 replaces every title they name whole, and finds removals with the ids-only
 listing. WHOLE ("Re-read my whole history" in the tracker's settings): read whole
-into memory, then stored as exactly that — cut short, nothing changed. ONE PASS AT
-A TIME PER (viewer, source) (`_running`) — the plays writer's no-turn-when-
-unchanged shortcut decides outside the writer queue and relies on it; a second
-visit joins a NEWS pass and never waits for a FIRST or WHOLE one. A PASS SPENDS AT
+into memory, then stored as exactly that — cut short, nothing changed. AND ONE
+TITLE (`HistoryPassPort.reread_title`, through `history_passes.reread_title`):
+what an add and "work this out again" wait for — Trakt's title history replacing
+its plays (which is how a date a bulk import stuck is put back), Simkl's NEWS
+pass made whatever the hour; news, and it moves no clock. ONE PASS AT
+A TIME PER (viewer, source) (`_running`), the title re-read included — the plays
+writer's no-turn-when-unchanged shortcut decides outside the writer queue and
+relies on it; a second visit joins a NEWS pass and never waits for a FIRST or
+WHOLE one. A LIBRARY READ IS WHERE REMOVAL MARKS LEARN WHAT A LIBRARY HOLDS
+(`HistorySink.listed` into app/distrakt/removals.py): titles a delta names clear
+their mark, and the ids-only listing of the whole library also marks. A PASS SPENDS AT
 MOST HALF A PERSON'S TRAKT READS (`trakt/history.py`'s pass pacer, half of
 `transport.GET_LIMIT` and of its burst); Simkl's calls are one at a time and its
 `400 max_items` a failed read (sync.read_whole_library). `fresh`: a NEWS pass
@@ -778,7 +785,41 @@ viewer's in-process quiet time says nothing is owed. MEASURED on a copy of dev,
 user 1: Trakt's first read 94 s at the half-budget pace, 122 requests (113 pages,
 26,357 plays); the next pass 1 request, 10 past the gate; cut inside a 38-play
 instant and resumed, nothing missed; Simkl's first pull 2 requests, 2.3 s, 19,354
-plays. Nothing reads the plays yet: the tracker counts from its own tables.
+plays.
+
+**The tracker reads the stored plays, for the titles a reader names, and acts on
+what is fresh once.** `app/distrakt/watch_history.py` owns the reading, and makes
+no call and writes no service's play. `load_state` takes the titles it is asked
+about — REQUIRED, never every play (26k for one viewer) — and builds the one
+in-memory shape every pure reader reads (watched_map, season_completed_map,
+movies_in_range, ...), on a worker thread (db.run). A SOURCE WHOSE FIRST READ HAS
+NOT FINISHED (`watch_sweeps.completed_at` NULL, or no row) is read from the
+tables the plays replaced, which nothing writes any more and which go in the
+deferred-drop release; the app's own plays (`LOCAL_HISTORY`), which no pass
+reads, are always read from their plays. A source read whole SPEAKS about a title
+it holds a play of — every season asked about gets its zero — and a play-log
+source about one whose record carries its own id too; a library-date source
+(Simkl) does not speak about a title it holds nothing of, and the module says
+the price. `current_state` is a page's read: `history_passes.ensure_current`
+first (waited for; `force` is Refresh and the freeze — a closed month's films are
+never recomputed, so the freeze owes a pass whatever the hour), then the state,
+the viewer's floors applied. `history_sources(settings, user)` is the per-account
+answer to which sources count: the linked services in the viewer's order, then
+the app's own where it holds a show's play. THE FRESH PLAYS (`watch_plays.fresh`)
+replace the in-memory plays a sync used to hand over: `fresh_plays` reads them,
+keyed as the tracker files their titles, and `lifecycle.reconcile_history`
+writes the questions they raise and clears them IN ONE TRANSACTION
+(`settle=`; `store.open_prompts_in`), so a failure before it commits raises them
+again — and raising one again changes nothing (an open question keeps its play, a
+refusal covers what it answered, an answered one is placed). A FILM ADDED BY HAND
+IS THE APP'S OWN PLAY (`record_film`, a new UUID, its words seeding the store);
+TAKING ONE OFF A MONTH DELETES NO PLAY OF ANY SOURCE: an open month hides the
+plays up to now (`distrakt_month_film_hides.covered_until`, `hide_film`) and a
+later play in the month shows it again; a frozen month edits its own list. A
+BACKUP (schema 6) carries the plays only this app holds (each source's
+`readable_back`) as a section restored by upsert — twice adds nothing — and the
+hides with the month rows; a service's plays are never in it and a restore leaves
+them alone.
 
 **The calendar cache stores the UNFILTERED window once per (endpoint, 7 days),
 holding EVERY source's records as ROWS.** There is no stored window object: a

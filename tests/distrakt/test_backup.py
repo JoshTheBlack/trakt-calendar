@@ -20,6 +20,7 @@ import json
 import os
 import unittest
 from unittest import mock
+from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
 
@@ -32,7 +33,7 @@ from app.config import Settings
 from tests.support import save_settings, settling
 from app.main import app
 from tests.distrakt.test_store import month_back
-from tests.support import ORIGIN, migrated_db, new_db_path, restore_backup
+from tests.support import ORIGIN, migrated_db, new_db_path, restore_backup, store_watches
 
 async def _seed_dataset(user_id: int, *, tag: str) -> None:
     """A dataset touching every exported table, so a round trip has something to
@@ -65,16 +66,13 @@ async def _seed_dataset(user_id: int, *, tag: str) -> None:
         "finale": "7/29", "started_airing": True, "finished_airing": False,
     })
     await distrakt.save_month(user_id, doc)
-    await wh._save(user_id, {
-        "cursors": {"trakt": "2026-07-20"},
-        "beacons": {"trakt": {"ep_watched": tag, "ep_removed": None,
-                              "mv_watched": tag, "mv_removed": None}},
-        "shows": {"show:tmdb:555": {"ids": {"trakt": 101},
-                                   "seasons": {"1": [1, 2, 3, 4]}}},
-        "movies": {"movie:tmdb:9": {"ids": {"trakt": 9},
-                                   "title": f"Film {tag}", "year": 2026,
-                                   "watched_at": "2026-07-04T00:00:00Z"}},
-    })
+    # A service's plays, which a backup leaves to be read from the service again,
+    # and the app's own — a film added by hand — which it carries; with a hide on
+    # an open month.
+    await store_watches(user_id, "show:tmdb:555", {1: [1, 2, 3, 4]}, ids={"trakt": 101})
+    await wh.record_film(user_id, "movie:tmdb:9", {"tmdb": 9},
+                         wh.watched_at_epoch("2026-07-04T12:00:00Z"))
+    await wh.hide_film(user_id, "movie:tmdb:9", "2026-08")
 
 class ExportTestCase(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -127,11 +125,46 @@ class RoundTripTests(ExportTestCase):
         self.assertEqual((listed["kind"], listed["watched"]), ("keepup", 2))
         self.assertEqual(set(await distrakt.dismissed_prompts(self.user_id)),
                          {("show:tmdb:808", 3)})
-        # and the watch-history side came back too
-        state = await wh._load(self.user_id)
-        self.assertEqual(wh.watched_map(state), {("show:tmdb:555", 1): {"trakt": 4}})
-        self.assertEqual(state["cursors"], {"trakt": "2026-07-20"})
-        self.assertIn("movie:tmdb:9", state["movies"])
+        # and the plays only this app holds came back, with the month's hide —
+        # while a service's plays did not: they are read from it again
+        self.assertEqual([film["key"] for film in await wh.films_in_month(
+            self.user_id, "2026-07", ZoneInfo("UTC"))], ["movie:tmdb:9"])
+        self.assertEqual(await db.fetch_value(
+            "SELECT COUNT(*) FROM distrakt_month_film_hides WHERE user_id = ?",
+            (self.user_id,)), 1)
+        self.assertEqual(await db.fetch_value(
+            "SELECT COUNT(*) FROM watch_plays WHERE user_id = ? AND source = 'trakt'",
+            (self.user_id,)), 0)
+
+    async def test_the_apps_own_plays_restored_twice_are_still_one_each(self):
+        await _seed_dataset(self.user_id, tag="mine")
+        doc = await distrakt.export_user_data(self.user_id)
+        self.assertEqual([(play["source"], play["title_key"]) for play in doc["plays"]],
+                         [("local", "movie:tmdb:9")])
+        await distrakt.restore_user_data(self.user_id, doc)
+        await distrakt.restore_user_data(self.user_id, doc)
+        self.assertEqual(await db.fetch_value(
+            "SELECT COUNT(*) FROM watch_plays WHERE user_id = ? AND source = 'local'",
+            (self.user_id,)), 1)
+
+    async def test_a_restore_leaves_a_services_stored_plays_alone(self):
+        await _seed_dataset(self.user_id, tag="mine")
+        doc = await distrakt.export_user_data(self.user_id)
+        self.assertNotIn("trakt", {play["source"] for play in doc["plays"]})
+        await distrakt.restore_user_data(self.user_id, doc)
+        self.assertEqual(await db.fetch_value(
+            "SELECT COUNT(*) FROM watch_plays WHERE user_id = ? AND source = 'trakt'",
+            (self.user_id,)), 4)
+
+    async def test_a_document_naming_a_services_plays_is_refused(self):
+        """A service's plays come from the service; a file claiming some would
+        be counted by that service's rules."""
+        doc = {"schema": backup.EXPORT_SCHEMA, "plays": [
+            {"source": "trakt", "play_id": "1", "media": "movie",
+             "title_key": "movie:tmdb:9", "season": None, "number": None,
+             "watched_at": 1}]}
+        with self.assertRaises(distrakt.RestoreError):
+            await distrakt.restore_user_data(self.user_id, doc)
 
     async def test_export_contains_only_the_requesting_users_data(self):
         await _seed_dataset(self.user_id, tag="mine")
@@ -395,16 +428,13 @@ class LegacyBackupTests(ExportTestCase):
         self.assertEqual(await distrakt.get_emoji_prefs(self.user_id),
                          ({"HBO": ":film:"}, ":tv:"))
 
-    async def test_the_caches_are_left_to_refetch_rather_than_guessed_at(self):
-        """Their rows named a title by Trakt's id and carry no shared id to re-key
-        from. They are a cache of the provider's own answers, so they are dropped
-        and `last_synced` cleared — the next sync re-seeds them, exactly as
-        MIGRATION_18 does to a live database."""
+    async def test_the_caches_are_dropped_rather_than_restored(self):
+        """A copy of what a service had said — the stored plays replaced them,
+        and a service's plays are read from it again."""
         await distrakt.restore_user_data(self.user_id, self._legacy_doc())
-        state = await wh._load(self.user_id)
-        self.assertEqual(state["shows"], {})
-        self.assertEqual(state["movies"], {})
-        self.assertEqual(state["cursors"], {})
+        for table in backup._CACHE_TABLES:
+            self.assertEqual(await db.fetch_value(
+                f"SELECT COUNT(*) FROM {table} WHERE user_id = ?", (self.user_id,)), 0, table)
 
     def _schema_4_doc(self) -> dict:
         """An export taken after the roster split but before the caches gained a
@@ -429,22 +459,21 @@ class LegacyBackupTests(ExportTestCase):
             ],
         }
 
-    async def test_a_schema_4_backup_keeps_its_caches_and_names_their_source(self):
-        """Unlike the pre-3 documents above, these rows ARE keyed on the shared
-        identity and there is nothing to guess: every one of them came from the
-        only service that has ever written them. So they restore intact, with that
-        service named, rather than being dropped to re-fetch."""
-        await distrakt.restore_user_data(self.user_id, self._schema_4_doc())
-        state = await wh._load(self.user_id)
-        self.assertEqual(wh.watched_map(state), {("show:tmdb:9001", 2): {"trakt": 1}})
-        self.assertIn("movie:tmdb:55", state["movies"])
-        self.assertEqual(state["cursors"], {"trakt": "2026-03-20"})
-        self.assertEqual(state["beacons"],
-                         {"trakt": {"ep_watched": "2026-03-20T00:00:00Z"}})
-        for table in ("distrakt_show_progress", "distrakt_movie_watches"):
-            row = await db.fetch_one(
-                f"SELECT source FROM {table} WHERE user_id = ?", (self.user_id,))
-            self.assertEqual(row["source"], "trakt", table)
+    async def test_a_schema_4_or_5_backups_caches_are_dropped_and_the_plays_left_alone(self):
+        """Its caches restore as nothing and the stored plays stand as they were:
+        a service's plays are read from the service, and a restore never touches
+        them."""
+        await store_watches(self.user_id, "show:tmdb:9001", {2: [1, 2, 3]}, ids={"trakt": 601})
+        for schema in (4, 5):
+            with self.subTest(schema=schema):
+                await distrakt.restore_user_data(self.user_id,
+                                                 {**self._schema_4_doc(), "schema": schema})
+                for table in backup._CACHE_TABLES:
+                    self.assertEqual(await db.fetch_value(
+                        f"SELECT COUNT(*) FROM {table} WHERE user_id = ?", (self.user_id,)),
+                        0, table)
+                self.assertEqual(await db.fetch_value(
+                    "SELECT COUNT(*) FROM watch_plays WHERE user_id = ?", (self.user_id,)), 3)
 
     async def test_a_schema_4_backup_keeps_its_month_records(self):
         """The roster split is not re-run on a document that already has its two
@@ -574,18 +603,21 @@ class MigrationEighteenTests(unittest.IsolatedAsyncioTestCase):
         one is the roster row for the same title."""
         await self._seed_v17()
         await self._to_current()
-        state = await wh._load(self.user_id)
-        self.assertEqual(wh.watched_map(state), {("show:tmdb:4242", 2): {"trakt": 1}})
+        rows = await db.fetch_all(
+            "SELECT match_source, match_id, season, watched_episodes_json "
+            "FROM distrakt_show_progress WHERE user_id = ?", (self.user_id,))
+        self.assertEqual([tuple(row) for row in rows], [("tmdb", "4242", 2, '{"1": ""}')])
 
     async def test_cached_film_watches_are_dropped_and_re_seeded(self):
         """Nothing in the database has ever recorded a shared id for a film, so
         there is nothing to re-key from. Clearing `last_synced` with them is what
-        makes the next sync fetch them again rather than start after them."""
+        made the next sync fetch them again rather than start after them."""
         await self._seed_v17()
         await self._to_current()
-        state = await wh._load(self.user_id)
-        self.assertEqual(state["movies"], {})
-        self.assertEqual(state["cursors"], {})
+        self.assertEqual(await db.fetch_all(
+            "SELECT * FROM distrakt_movie_watches WHERE user_id = ?", (self.user_id,)), [])
+        self.assertIsNone(await db.fetch_value(
+            "SELECT cursors_json FROM distrakt_watch_state WHERE user_id = ?", (self.user_id,)))
 
     async def test_a_row_with_no_shared_id_refuses_to_migrate(self):
         """Every read path keys on the triple afterwards, so a row that resolves
@@ -956,19 +988,9 @@ class BackupCoversTheWholeSchemaTests(unittest.IsolatedAsyncioTestCase):
         ("distrakt_user_seasons", "user_id"): "same",
         ("distrakt_prompt_dismissals", "user_id"): "same",
         ("distrakt_open_prompts", "user_id"): "same",
-        ("distrakt_watch_state", "user_id"): "same",
-        ("distrakt_show_progress", "user_id"): "same",
-        ("distrakt_movie_watches", "user_id"): "same",
+        ("distrakt_month_film_hides", "user_id"): "same",
         ("distrakt_prefs", "user_id"): "same",
         ("share_highlights", "user_id"): "same",
-        ("distrakt_watch_state", "play_counts_json"): (
-            "the play-count sweep is a COMPARISON BASELINE, not data. Restoring "
-            "one beside progress rows that may have moved would let it claim "
-            "nothing had changed when everything might have, so a restore "
-            "deliberately starts with no stored sweep and asks about every title "
-            "once. Costs one sweep to rebuild and is correct. Asserted from the "
-            "other side in tests/kernel/test_db.py, which is where the reasoning "
-            "was first written down"),
     }
 
     async def asyncSetUp(self):
@@ -1033,15 +1055,12 @@ class RestoreCarriesEveryExportedColumnTests(ExportTestCase):
         await db.execute(
             "UPDATE distrakt_user_seasons SET missing_sources_json = ? "
             "WHERE user_id = ?", ('["simkl"]', self.user_id))
-        await db.execute(
-            "UPDATE distrakt_watch_state SET play_counts_json = ? WHERE user_id = ?",
-            ('{"trakt": {"1": 3}}', self.user_id))
 
         doc = await distrakt.export_user_data(self.user_id)
         before = await _snapshot(self.user_id)
         await db.execute("DELETE FROM distrakt_user_seasons WHERE user_id = ?",
                          (self.user_id,))
-        await db.execute("DELETE FROM distrakt_watch_state WHERE user_id = ?",
+        await db.execute("DELETE FROM distrakt_month_film_hides WHERE user_id = ?",
                          (self.user_id,))
         await distrakt.restore_user_data(self.user_id, doc)
 

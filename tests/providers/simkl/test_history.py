@@ -206,6 +206,9 @@ class AnOrdinaryPassTests(SimklPassTestCase):
         self.assertEqual({pid for pid in sink.plays if pid.startswith("55:")},
                          {"55:S1E1", "55:S2E1", "55:S2E2"})
         self.assertEqual(kept["activities"]["lists"]["shows"]["watching"], "w2")
+        # The titles the moved lists named are ones the library holds — part of
+        # it, so they can clear a removal mark and never make one.
+        self.assertEqual(sink.listings[-1], ({"55"}, False))
 
     async def test_a_removal_is_found_by_the_ids_listing(self):
         simkl, sink, kept = await self._first(lists())
@@ -215,6 +218,12 @@ class AnOrdinaryPassTests(SimklPassTestCase):
         self.assertIn(("sync/all-items/", {"extended": "simkl_ids_only"}), simkl.asked)
         self.assertNotIn("77:S1E1", sink.plays)
         self.assertIn("55:S1E1", sink.plays)
+        # The ids-only listing is the whole library: what it no longer names is
+        # what a removal mark is made from.
+        held, whole = sink.listings[-1]
+        self.assertTrue(whole)
+        self.assertIn("55", held)
+        self.assertNotIn("77", held)
 
     async def test_every_call_is_made_one_at_a_time(self):
         simkl, sink, kept = await self._first(lists(tv_shows__watching="w1",

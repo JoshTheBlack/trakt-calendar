@@ -395,17 +395,11 @@ async def apply(user_id: int, settings, plan: dict | None = None) -> dict:
     if not months and not plan_movies:
         return {"months": [], "shows": 0, "movies": 0}
 
-    # Movies first, so each month's frozen **Movies** section can be built from
-    # the same state a genuinely frozen month would have snapshotted. Recorded
-    # even when no month has a finished season in it: they are watch history in
-    # their own right, nothing else is ever going to record them for these
-    # months, and the ranker reads them straight from that table.
-    # SWEPT, not folded: these plays come from a full history sweep the viewer
-    # has just confirmed, so they supersede a stored date rather than only
-    # advancing it — see record_movie_watches for the ratchet that caused.
-    movie_count = await watch_history.record_movie_watches(
-        user_id, plan_movies, swept=True)
-    state = await watch_history.load_state(user_id)
+    # THE FILMS ARE NOT WRITTEN: every film a service's history holds is already
+    # a stored play (app/distrakt/history_passes.py keeps them current), and each
+    # month's frozen **Movies** section is written from those plays as a
+    # genuinely frozen month's is.
+    movie_count = len(plan_movies)
 
     written: list[str] = []
     show_count = 0
@@ -415,7 +409,7 @@ async def apply(user_id: int, settings, plan: dict | None = None) -> dict:
             continue
         for record in rows:
             await distrakt.add_month_record(user_id, month_key, record)
-        await _record_films(user_id, month_key, state, tz)
+        await _record_films(user_id, month_key, tz)
         # Closed LAST and through its own verb, because closing is two columns on
         # the month row: handing save_month a doc to close the month with would
         # take the records just written back out again.
@@ -434,7 +428,7 @@ async def apply(user_id: int, settings, plan: dict | None = None) -> dict:
             doc = await distrakt.load_month(user_id, month_key)
             if doc is None or not doc.get("closed"):
                 continue  # an open month recomputes its films on every load
-            if await _record_films(user_id, month_key, state, tz):
+            if await _record_films(user_id, month_key, tz):
                 refreshed += 1
 
     await cache.set(_plan_key(user_id), None)
@@ -494,7 +488,7 @@ async def _replacements(user_id: int, months: dict[str, list[dict]]) -> dict[str
     return out
 
 
-async def _record_films(user_id: int, month_key: str, state: dict, tz) -> bool:
+async def _record_films(user_id: int, month_key: str, tz) -> bool:
     """Put the films watched during `month_key` onto its stored list, one at a
     time. True if it wrote any.
 
@@ -513,8 +507,7 @@ async def _record_films(user_id: int, month_key: str, state: dict, tz) -> bool:
     every film every time would make a re-run report that it refreshed six months
     it had not changed at all, in the one log line that says what it did.
     """
-    mstart, mend = watch_history.month_bounds(month_key)
-    films = watch_history.movies_in_range(state, mstart, mend, tz)
+    films = await watch_history.films_in_month(user_id, month_key, tz)
     if not films:
         return False
     doc = await distrakt.load_month(user_id, month_key) or {}
@@ -683,9 +676,11 @@ async def _split_films(user_id: int, plays: list[dict],
     unreachable from anywhere, and proof against every re-import. What the
     services say now is what happened; this is a cache.
     """
-    state = await watch_history.load_state(user_id)
-    known = {key: watch_history.local_day((m or {}).get("watched_at"), tz)
-             for key, m in (state.get("movies") or {}).items()}
+    known: dict[str, set[str]] = {}
+    for month_key in sorted(months):
+        for film in await watch_history.films_in_month(user_id, month_key, tz):
+            known.setdefault(str(film["key"]), set()).add(
+                watch_history.local_day(film.get("watched_at"), tz))
     fresh, seen = [], []
     for film in plays:
         # Films are not gated on a roster the way episodes are, and the routine
@@ -700,6 +695,6 @@ async def _split_films(user_id: int, plays: list[dict],
         # Compared as DAYS rather than as raw timestamps, because the two services
         # spell the same moment differently — "…:00Z" against "…:00.000Z" — and
         # comparing the strings reported an unchanged film as news on every run.
-        target = fresh if day != known.get(str(key), "") else seen
+        target = fresh if day not in known.get(str(key), set()) else seen
         target.append(film)
     return fresh, seen

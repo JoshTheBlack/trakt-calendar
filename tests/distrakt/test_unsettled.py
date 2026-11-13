@@ -81,7 +81,7 @@ def lookup(dates: dict[tuple[str, int], str | None], *, fail: bool = False,
 
     return _all_of(
         mock.patch.object(live, "fetch_season_details", fetch_season_details),
-        mock.patch.object(watch_history, "sync_and_baseline", sync_and_baseline),
+        mock.patch.object(watch_history, "current_state", sync_and_baseline),
         mock.patch.object(watch_history, "season_completed_map", season_completed_map),
     )
 

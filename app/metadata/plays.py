@@ -465,6 +465,117 @@ async def newest(user_id: int, source: str) -> int | None:
 
 
 # ---------------------------------------------------------------------------
+# what a reader asks of what is stored — inside the caller's read (db.run)
+# ---------------------------------------------------------------------------
+
+class Stored(NamedTuple):
+    """One stored play as a reader sees it: which row (for clearing its `fresh`
+    flag), whose, what title and episode, and when (None: day unknown)."""
+    rowid: int
+    source: str
+    media: str
+    title_key: str
+    own_id: str | None
+    season: int | None
+    number: int | None
+    watched_at: int | None
+
+
+_READ = ("json_group_array(json_array(p.rowid, p.source, p.media, p.title_key, p.own_id, "
+         "p.season, p.number, p.watched_at))")
+
+# A title's plays: those filed under its key, and those of a service's entry the
+# reader names by that service's own id (a service re-points its shared ids,
+# never its own, so a play the store files elsewhere can still be the title the
+# reader holds by that id). Each half a seek — (user_id, title_key, season), then
+# (user_id, source, own_id) — the payload driving (CROSS JOIN), the halves
+# de-duplicated by rowid, one row however many.
+_TITLES_READ_SQL = f"""
+SELECT {_READ} FROM watch_plays p WHERE p.rowid IN (
+    SELECT p.rowid FROM json_each(:keys) k CROSS JOIN watch_plays p
+    WHERE p.user_id = :user AND p.title_key = k.value
+    UNION
+    SELECT p.rowid FROM json_each(:owns) o CROSS JOIN watch_plays p
+    WHERE p.user_id = :user AND p.source = json_extract(o.value, '$[0]')
+      AND p.own_id = json_extract(o.value, '$[1]'))
+  AND p.source IN (SELECT value FROM json_each(:sources))
+"""
+
+_FILMS_READ_SQL = f"""
+SELECT {_READ} FROM watch_plays p
+WHERE p.user_id = :user AND p.media = 'movie' AND p.watched_at BETWEEN :start AND :end
+  AND p.source IN (SELECT value FROM json_each(:sources))
+"""
+
+# The handful waiting: the partial index on (user_id) WHERE fresh = 1 answers it.
+_FRESH_READ_SQL = f"SELECT {_READ} FROM watch_plays p WHERE p.user_id = ? AND p.fresh = 1"
+_CLEAR_FRESH_SQL = ("UPDATE watch_plays SET fresh = 0 "
+                    "WHERE rowid IN (SELECT value FROM json_each(?)) AND fresh = 1")
+_HOLDS_SQL = ("SELECT EXISTS (SELECT 1 FROM watch_plays "
+              "WHERE user_id = ? AND source = ? AND media = ?)")
+
+
+def _read(conn: db.Connection, sql: str, params) -> list[Stored]:
+    (found,) = conn.execute(sql, params).fetchone()
+    return [Stored(*row) for row in json.loads(found)]
+
+
+def read_titles(conn: db.Connection, user_id: int, sources: Iterable[str],
+                keys: Iterable[str], owns: Iterable[tuple[str, str]]) -> list[Stored]:
+    """Every play of `sources` filed under one of `keys`, or of an entry named
+    (source, its own id) in `owns` — one read."""
+    return _read(conn, _TITLES_READ_SQL, {
+        "user": int(user_id), "sources": json.dumps(sorted(set(map(str, sources)))),
+        "keys": json.dumps(sorted(set(map(str, keys)))),
+        "owns": json.dumps(sorted({(str(source), str(own)) for source, own in owns}))})
+
+
+def read_films(conn: db.Connection, user_id: int, sources: Iterable[str],
+               start: int, end: int) -> list[Stored]:
+    """Every film play of `sources` watched between `start` and `end` (epoch
+    seconds, inclusive) — one read. A film with no date is in no span."""
+    return _read(conn, _FILMS_READ_SQL, {
+        "user": int(user_id), "sources": json.dumps(sorted(set(map(str, sources)))),
+        "start": int(start), "end": int(end)})
+
+
+def read_fresh(conn: db.Connection, user_id: int) -> list[Stored]:
+    """Every play still marked fresh — news the tracker has not acted on."""
+    return _read(conn, _FRESH_READ_SQL, (int(user_id),))
+
+
+def clear_fresh(conn: db.Connection, rowids: Iterable[int]) -> None:
+    """The plays named acted on, inside the caller's transaction — the one that
+    writes what they raised, so a failure before it commits leaves them fresh and
+    the next read raises them again. One statement however many."""
+    wanted = sorted({int(rowid) for rowid in rowids})
+    if wanted:
+        conn.execute(_CLEAR_FRESH_SQL, (json.dumps(wanted),))
+
+
+_SOURCE_READ_SQL = ("SELECT json_group_array(json_object('play_id', play_id, 'media', media, "
+                    "'title_key', title_key, 'own_id', own_id, 'season', season, "
+                    "'number', number, 'watched_at', watched_at)) "
+                    "FROM watch_plays WHERE user_id = ? AND source = ?")
+
+
+async def of_source(user_id: int, source: str) -> list[dict]:
+    """Every play `source` holds for `user_id`, as plain fields — what a backup
+    carries of a source this app alone holds (a service's plays can be read from
+    the service again; the app's own cannot)."""
+    def read(conn: db.Connection) -> list[dict]:
+        (found,) = conn.execute(_SOURCE_READ_SQL, (int(user_id), str(source))).fetchone()
+        return json.loads(found)
+    return await db.run(read)
+
+
+def holds(conn: db.Connection, user_id: int, source: str, media: str) -> bool:
+    """Whether `source` has any play of a `media` title stored for `user_id`."""
+    (found,) = conn.execute(_HOLDS_SQL, (int(user_id), str(source), str(media))).fetchone()
+    return bool(found)
+
+
+# ---------------------------------------------------------------------------
 # a season the store learns
 # ---------------------------------------------------------------------------
 

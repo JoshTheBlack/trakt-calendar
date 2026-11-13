@@ -50,6 +50,10 @@ class _SimklSyncPort:
         """app/providers/base.py's HistoryPassPort — history.py's to run."""
         return await history.pass_history(settings, sink, kept, mode=mode)
 
+    async def reread_title(self, settings: Settings, sink, kept, *, media: str, own_id: str):
+        """app/providers/base.py's HistoryPassPort — history.py's to run."""
+        return await history.reread_title(settings, sink, kept, media=media, own_id=own_id)
+
     async def fetch_last_activities(self, settings: Settings) -> dict:
         return await sync.fetch_last_activities(settings)
 

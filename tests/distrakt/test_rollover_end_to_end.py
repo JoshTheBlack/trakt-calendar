@@ -149,12 +149,7 @@ def _watch_state(roster, plays=()) -> dict:
                 "ids": {"trakt": trakt_id, "tmdb": trakt_id, "slug": f"slug-{trakt_id}"},
                 "seasons": {"1": list(range(spec["watched"]))},
             }
-    return {"shows": shows, "movies": {}, "last_synced": "2026-01-01", "beacons": None,
-            watch_history._PLAYS: list(plays)}
-
-
-async def _fake_sync_and_baseline(settings, user_id, roster, force=False, today=None):
-    return _watch_state(roster)
+    return {"shows": shows, "movies": {}}
 
 
 async def _no_progress(settings, since_days=60):
@@ -206,27 +201,26 @@ class RolloverOverHttpTestCase(AppTestCase):
             self.season_calls.append((int(trakt_id), int(season)))
             return await _fake_season_detail(settings, trakt_id, season, fresh, client)
 
-        async def sync_and_baseline(settings, user_id, roster, force=False, today=None,
-                                    since_month=None):
+        async def current_state(settings, user_id, roster, **kwargs):
             return _watch_state(roster, plays)
 
-        async def baseline_show(settings, user_id, record):
+        async def fresh_plays(user_id, titles):
+            return watch_history.Fresh(list(plays), [])
+
+        async def refresh_title(settings, user_id, record):
             """The per-title history read that the re-watch question is asked OF.
 
             RECORDED RATHER THAN MERELY STUBBED, for the reason `title_facts`
             gives just below: it is an outbound call per CLICK, and a change that
-            starts making one per ROW should have to say so here. It arrived when
-            the re-watch question moved inside `_rewatch_question` — asking
-            whether a season is already finished is asking about stored watch
-            state, and a title being added for the first time has none until
-            something fetches it.
+            starts making one per ROW should have to say so here.
 
-            IT FILLS NOTHING IN, which is right for this file: `sync_and_baseline`
+            IT FILLS NOTHING IN, which is right for this file: `current_state`
             above already answers with the whole state these tests describe
             through `plays`, and the seasons here are single new episodes rather
             than finished runs, so there is no re-watch question to raise.
             """
             self.baseline_calls.append(str((record.get("ids") or {}).get("tmdb") or ""))
+            return []
 
         async def title_facts(settings, rec, *, service=None):
             """The show-level lookup every add makes to describe what it files —
@@ -241,8 +235,9 @@ class RolloverOverHttpTestCase(AppTestCase):
                 ("app.calendar.cache.read_month", read_month),
                 ("app.providers.trakt.sync.fetch_watched_progress", _no_progress),
                 ("app.providers.trakt.detail.fetch_season_detail", season_detail),
-                ("app.distrakt.watch_history.sync_and_baseline", sync_and_baseline),
-                ("app.distrakt.watch_history.baseline_show", baseline_show),
+                ("app.distrakt.watch_history.current_state", current_state),
+                ("app.distrakt.watch_history.fresh_plays", fresh_plays),
+                ("app.distrakt.watch_history.refresh_title", refresh_title),
                 ("app.distrakt.live.title_facts", title_facts),
             ):
                 stack.enter_context(mock.patch(target, side_effect=fake))

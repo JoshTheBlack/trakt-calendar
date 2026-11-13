@@ -132,6 +132,7 @@ class MemorySink:
     def __init__(self, plays=()):
         self.plays = {play.play_id: play for play in plays}
         self.checkpoints: list[dict] = []
+        self.listings: list[tuple[set, bool]] = []
         self.writes = 0
 
     async def upsert(self, plays):
@@ -155,6 +156,9 @@ class MemorySink:
 
     async def checkpoint(self, kept):
         self.checkpoints.append(dict(kept))
+
+    async def listed(self, held, *, whole):
+        self.listings.append((set(held), whole))
 
     def ids(self) -> set[str]:
         return set(self.plays)

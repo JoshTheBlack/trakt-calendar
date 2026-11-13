@@ -235,32 +235,27 @@ async def _rewatch_question(user_id, settings, record, key, season: int, total,
     the tracker had never heard of added it silently at its full episode count:
     the case the question exists for, arrived at by the other door.
 
-    THE HISTORY IS FETCHED HERE AND NOT BY THE CALLER, AND THAT PLACEMENT IS THE
-    WHOLE POINT OF THE ARGUMENT. This question is asked of STORED watch state, and
-    a title entering the roster for the first time has none — so a caller that
-    asks before baselining compares a finished season against a count of zero,
-    concludes nothing is finished, and adds it in silence. That is not a
-    hypothetical: it was fixed in the search route by moving the baseline above
-    the question, and then reproduced EXACTLY in the untracked-episode route,
-    which had never baselined at all. Twice is a design fault rather than an
-    oversight. Fetching inside the question makes the two inseparable, so a third
-    caller cannot get the order wrong because there is no order to get wrong.
+    THE TITLE IS RE-READ HERE AND NOT BY THE CALLER, AND THAT PLACEMENT IS THE
+    WHOLE POINT OF THE ARGUMENT. This question is asked of STORED plays, and the
+    question is about the history as each service holds it NOW — so a caller that
+    asks before re-reading can compare a finished season against plays the
+    service has since moved, and conclude wrongly. Asking before the read was
+    once fixed in the search route and then reproduced EXACTLY in the
+    untracked-episode route. Reading inside the question makes the two
+    inseparable, so a third caller cannot get the order wrong because there is no
+    order to get wrong.
 
     A FIRST ADD IS THE ONLY ADD THE QUESTION HAS. A season finished years ago is
-    by definition not on the list, so every add of one is a first add; asking
-    before fetching meant the question could not see the single case it exists
-    for, and appeared to work whenever it was tested twice.
+    by definition not on the list, so every add of one is a first add.
 
     THIS IS A WRITE BEFORE THE QUESTION AND IT IS ALLOWED. What the callers'
     "write nothing until it is answered" rule protects is the ROSTER ROW and the
     MONTH RECORD — the writes that put a season on the list and let the recompute
-    settle it where the answer can no longer reach. Watch state is neither: it
-    names no month, puts nothing on any list, and is re-derived from the services
-    on any later pass.
+    settle it where the answer can no longer reach. A title's plays are neither:
+    they name no month, put nothing on any list, and are the services' own.
 
-    AND IT COSTS THE ADD NOTHING. Both callers baseline this title anyway, one a
-    few lines further down and the other by way of the month recompute, so the
-    same one call per source is made either way.
+    IT COSTS ONE READ PER SERVICE: the title's own history where a service has
+    one, its ordinary pass made whatever the hour where it does not.
 
     THE ANSWER IS READ BACK FROM THE HISTORY, NEVER TAKEN FROM THE BODY. A floor
     in the request is the viewer saying "this pass starts here"; the absence of
@@ -271,14 +266,13 @@ async def _rewatch_question(user_id, settings, record, key, season: int, total,
     season with no history at all fails the count test on its first comparison.
     """
     try:
-        await watch_history.baseline_show(settings, user_id, record)
+        await watch_history.refresh_title(settings, user_id, record)
     # Deliberately broad: this is what the question is asked OF, not the add
     # itself. Whatever went wrong — a service refusing, a malformed history row,
-    # a database hiccup — the caller can still proceed, and the question then
-    # sees no history and does not fire, which is the answer that changes
-    # nothing.
+    # a database hiccup — the caller can still proceed, and the question is then
+    # asked of the history already stored.
     except Exception:
-        logger.warning("baseline_show failed for %s", key, exc_info=True)
+        logger.warning("refresh_title failed for %s", key, exc_info=True)
     if not data.get("decided"):
         finished, offered, restart = await _completed_before_add(
             user_id, key, season, total, watch_history.viewer_tz(settings))
@@ -596,7 +590,7 @@ def _rows_for(shape: lifecycle.MonthShape,
     """The rows the page's list draws from, in this month's standing.
 
     `tracked_by` names the services whose watch history this viewer's tracker
-    reads (watch_history.tracker_sources), for a month still being kept; a row
+    reads (watch_history.history_sources), for a month still being kept; a row
     holding an id for none of them is marked `untracked` — see
     `_untracked`. None for a frozen month, which reads no service.
 
@@ -724,15 +718,13 @@ async def _stale_month_payload(user_id: int, month_key: str, emojis: dict, defau
     doc = await distrakt_store.load_month(user_id, month_key)
     movies = (doc or {}).get("movies")
     if movies is None:
-        mstart, mend = watch_history.month_bounds(month_key)
-        movies = watch_history.movies_in_range(
-            await watch_history.load_state(user_id), mstart, mend,
-            watch_history.viewer_tz(settings))
+        movies = await watch_history.films_in_month(user_id, month_key,
+                                                    watch_history.viewer_tz(settings))
     listed = (await distrakt_store.user_records(user_id)
               if standing is distrakt_store.MonthStanding.CURRENT else [])
     shape = lifecycle.shape_of(distrakt_store.frozen_shows(doc) if doc else [],
                                live.stored_shows(listed, settings, await live.totals_order(user_id)))
-    trackers = [str(source) for source in await watch_history.tracker_sources(settings, user_id)]
+    trackers = [str(source) for source in await watch_history.history_sources(settings, user_id)]
     shows = _rows_for(shape, standing, trackers)
     # EVERY SERVICE THE TRACKER READS IS NAMED, because this page is only drawn
     # when none of them answered — naming Trakt alone told a Simkl account the
@@ -809,26 +801,33 @@ async def _sync_watch_history(settings, user_id: int, records: list[dict],
     the same object all four were derived from, already in memory, so handing it
     back costs nothing and re-reading it would be a second load of the same rows.
 
-    One sync for all four because they all read the same history: doing it per
-    answer would re-baseline the whole history four times. `force_fresh` is a full
-    re-baseline and belongs ONLY to an explicit Refresh — a routine load relies on
-    the /sync/last_activities gate plus deltas.
+    One read for all four because they all read the same history. `force_fresh`
+    is the viewer's Refresh: a pass owed whatever the hour — a routine load waits
+    only for a pass its hour has made due.
 
     THE PLAYS ARE THE ONE ANSWER THAT IS USUALLY EMPTY, and that is what makes the
-    reconciliation they drive free: when the activity beacon has not moved no
-    history is fetched at all, so there is nothing to reconcile and nothing gets
-    written on an ordinary load.
+    reconciliation they drive free: they are only the plays a pass wrote as news
+    and the tracker has not acted on yet, so an ordinary load reconciles nothing
+    and writes nothing.
     """
     # THE STORED HISTORY'S PASS FIRST, waited for when one is owed (an hour since
     # the last, or Refresh pressed) so what is drawn is current; a first read of a
     # source runs behind the page and is never waited for (history_passes says
     # why). Joins a pass a page load already started rather than making another.
-    with span("payload.history_passes", force=force_fresh):
-        await history_passes.ensure_current(settings, user_id, force=force_fresh)
     with span("payload.watch_history_sync", roster=len(records), force=force_fresh) as sp:
-        state = await watch_history.sync_and_baseline(
-            settings, user_id, records, force=force_fresh, today=today,
-        )
+        mstart, mend = watch_history.month_bounds(month_key)
+        # THE MONTH'S SETTLED RECORDS ARE READ TOO, though nothing recomputes
+        # them: whether each verdict is still backed is asked of the state
+        # (season_counts, below the live pass), and a title the state was not
+        # asked about answers nothing.
+        state = await watch_history.current_state(
+            settings, user_id, records, force=force_fresh, films_between=(mstart, mend),
+            also=await distrakt_store.month_records(user_id, month_key))
+        # THE PLAYS NOTHING HAS ACTED ON YET, every title's — a play of a season
+        # the tracker has never heard of is exactly the one to ask about — keyed
+        # by this roster's own ids where one holds the playing service's own id.
+        state["fresh"] = await watch_history.fresh_plays(user_id,
+                                                         watch_history.wanted(records))
         watched_lookup = watch_history.watched_map(state)
         # When each season was finished, for the "Completed means completed THIS
         # month" rule compute_live_shows applies.
@@ -839,7 +838,6 @@ async def _sync_watch_history(settings, user_id: int, records: list[dict],
         # is "what does each service say", which is what a tooltip naming
         # services needs. See watch_history.season_dates_by_source.
         dates_lookup = watch_history.season_dates_by_source(state)
-        mstart, mend = watch_history.month_bounds(month_key)
         movies = watch_history.movies_in_range(
             state, mstart, mend, watch_history.viewer_tz(settings))
         plays = watch_history.episode_plays(state)
@@ -1049,9 +1047,9 @@ async def _live_month_payload(user_id: int, doc: dict, month_key: str, settings,
         user_id, month_key, distrakt_store.PREMIERE_KINDS)
     under_way = standing is distrakt_store.MonthStanding.CURRENT
     listed = await distrakt_store.user_records(user_id) if under_way else []
-    # One live pass over both, because they share every provider read: the
-    # watch-history sync baselines against the whole set, and splitting them would
-    # fetch each season twice and baseline the history twice for no gain. The
+    # One live pass over both, because they share every read: the watch state is
+    # read for the whole set, and splitting them would fetch each season twice
+    # and read the history twice for no gain. The
     # month's SETTLED records are deliberately not in it — a verdict carries the
     # counts it was reached on, and re-deriving them from today's history would let
     # a rewatch months later rewrite what a month recorded.
@@ -1059,16 +1057,16 @@ async def _live_month_payload(user_id: int, doc: dict, month_key: str, settings,
     # WHETHER ANY SOURCE CAN BE ASKED AT ALL, rather than whether one named
     # service is configured. An account signed in with Simkl alone has a perfectly
     # readable history and used to be refused here for not having Trakt.
-    ports = await watch_history.tracker_ports(settings, user_id)
-    if everything and not ports:
+    sources = await watch_history.history_sources(settings, user_id)
+    if everything and not sources:
         return {"ok": False, "error": "Not configured"}, 400
 
     # Two INDEPENDENT freshness knobs (they were wrongly coupled, which made every
-    # stale load re-baseline the whole watch history):
+    # stale load re-read the whole watch history):
     #   season_fresh -> bypass the 24h season cache for `y`. Only on explicit
     #                   Refresh; routine loads let the 24h TTL refresh `y` daily.
-    #   force        -> full watch-history re-baseline. ONLY on explicit Refresh;
-    #                   normal loads rely on the last_activities gate + deltas.
+    #   force        -> a history pass owed whatever the hour. ONLY on explicit
+    #                   Refresh; normal loads wait only for a pass that is due.
     season_fresh = force_fresh
 
     state: dict = {}
@@ -1078,7 +1076,7 @@ async def _live_month_payload(user_id: int, doc: dict, month_key: str, settings,
     movies: list[dict] = []
     questions = lifecycle.HistoryQuestions([], [], [])
     unreadable: list[str] = []
-    if ports:
+    if sources:
         (state, watched_lookup, completed_lookup, dates_lookup, movies, plays,
          unreadable) = await _sync_watch_history(
             settings, user_id, everything, month_key, force_fresh, today)
@@ -1090,20 +1088,24 @@ async def _live_month_payload(user_id: int, doc: dict, month_key: str, settings,
             # way — a season coming back is a statement about what the viewer has
             # in hand, and only that month has a list to put it on.
             #
-            # ASKED EVEN WHEN THE SYNC REPORTED NOTHING, which is the difference
-            # between a question that survives and one that does not. The plays
-            # arrive once — the beacon moves and the next pull is empty — so a
-            # payload built after that (a reload, or the rebuild every answer
-            # route ends with) used to find no plays and therefore no questions,
-            # and dropped every prompt the viewer had not got to yet.
-            # `standing_questions` reads what is still outstanding from the
-            # store; `reconcile_history` is what puts it there, and is skipped
-            # when there is nothing new to fold in.
+            # ASKED EVEN WHEN NOTHING NEW ARRIVED, which is the difference between
+            # a question that survives and one that does not. A play is news
+            # once — acted on, it is no longer fresh — so a payload built after
+            # that (a reload, or the rebuild every answer route ends with) finds
+            # no plays and therefore no new questions. `standing_questions` reads
+            # what is still outstanding from the store; `reconcile_history` is
+            # what puts it there, and clears the plays it acted on in the same
+            # transaction, so a failure before then raises them again.
+            fresh = state.get("fresh")
             if plays:
                 questions = await lifecycle.reconcile_history(
                     user_id, plays, month=month_key, look_up=_season_lookup(settings, await live.totals_order(user_id)),
-                    tz=watch_history.viewer_tz(settings))
+                    tz=watch_history.viewer_tz(settings), settle=fresh)
             else:
+                if fresh is not None and fresh.rowids:
+                    # Only films, or plays still waiting for their season: the
+                    # films raise nothing and are acted on.
+                    await db.transaction(lambda conn: watch_history.settle_fresh(conn, fresh))
                 questions = await lifecycle.standing_questions(
                     user_id, month=month_key, tz=watch_history.viewer_tz(settings))
             # The viewer's list was read BEFORE the history was pulled, so a
@@ -1129,7 +1131,7 @@ async def _live_month_payload(user_id: int, doc: dict, month_key: str, settings,
             # only one of them knows about from one they agree on — and which of
             # them went quiet, which is what stops a row claiming its counts are
             # current when one service's history could not be read at all.
-            sources_read=[source for source, _port in ports],
+            sources_read=sources,
             sources_unread=unreadable) if everything else []
     # compute_live_shows answers in the order it was asked, so the split is where
     # the two inputs were joined.
@@ -1173,9 +1175,8 @@ async def _live_month_payload(user_id: int, doc: dict, month_key: str, settings,
     # AND ONLY THE SERVICES THAT ANSWERED THIS PASS. One that could not be read
     # said nothing, and silence is not a retraction — see counts.no_longer_finished.
     unbacked: list[lifecycle.UnbackedVerdict] = []
-    if under_way and ports:
-        answered = [str(source) for source, _port in ports
-                    if str(source) not in unreadable]
+    if under_way and sources:
+        answered = [str(source) for source in sources if str(source) not in unreadable]
         live_counts = (lambda record, season: watch_history.season_counts(
             state, record["key"], season, answered))
         # A SETTLED ROW MAY STILL LEARN A COUNT THAT WENT UP, while its month is
@@ -1201,13 +1202,13 @@ async def _live_month_payload(user_id: int, doc: dict, month_key: str, settings,
             # Which services this account trusts, most first — the same list the
             # rows' own numbers were picked with, so a verdict is only ever
             # questioned against the service the page is already showing.
-            order=[source for source, _port in ports])
+            order=list(sources))
 
-    shows = _rows_for(shape, standing, [str(source) for source, _port in ports])
+    shows = _rows_for(shape, standing, [str(source) for source in sources])
     if premieres and season_fresh:
         await distrakt_store.stamp_refreshed(user_id, month_key)
 
-    if ports and (shows or movies):
+    if sources and (shows or movies):
         # And every row's picture, the same way — the watched films' as well as
         # the shows': a title nothing has recorded a picture for gets its one
         # lookup here, ahead of the render, and the answer — or the fact that
@@ -1237,6 +1238,14 @@ async def _live_month_payload(user_id: int, doc: dict, month_key: str, settings,
         posts = _posts(discord_fmt.PostInputs(shape.series_premieres, shape.season_premieres,
                                               shows, movies, standing, link_url),
                        emojis, default_emoji)
+    rewatch_state: dict = {}
+    if questions.rewatched:
+        # A re-watch offer is about a season an EARLIER month settled, which the
+        # month's own state was not asked about — its sentence counts the
+        # episodes watched again from these titles' own.
+        rewatch_state = await watch_history.load_state(user_id, watch_history.wanted(
+            {"key": str(offer.play.key), "ids": offer.play.ids, "season": offer.play.season}
+            for offer in questions.rewatched))
     return {
         "ok": True,
         "month": month_key,
@@ -1253,7 +1262,7 @@ async def _live_month_payload(user_id: int, doc: dict, month_key: str, settings,
         "given_up_episodes": _unknown_episode_rows(questions.given_up),
         # A season an earlier month finished, watched again: one offer per season
         # however many episodes the pull carried, split by which offer it is.
-        **_rewatch_rows(questions.rewatched, state, watch_history.viewer_tz(settings)),
+        **_rewatch_rows(questions.rewatched, rewatch_state, watch_history.viewer_tz(settings)),
         # The third thing only the viewer can settle, and the only one of the
         # three that is about a row already on the page: a verdict this month
         # reached that the services have stopped backing. Present only on the
@@ -1361,9 +1370,9 @@ async def _distrakt_month_payload(user_id: int, year: int, month: int, settings,
             user_id, doc, month_key, settings, emojis, default_emoji, link_url,
             force_fresh, today)
     except SourceUnavailable as exc:
-        # THE CONTRACT, NOT ONE SERVICE'S ERROR. watch_history.sync raises when
-        # NO service it reads could answer, promising that this handler draws
-        # last-known totals at 200 — and this caught TraktError alone, so an
+        # THE CONTRACT, NOT ONE SERVICE'S ERROR. A read the month cannot do
+        # without that no service could answer raises, promising that this handler
+        # draws last-known totals at 200 — and this caught TraktError alone, so an
         # account whose first-read service is Simkl got a 500 and a page stuck on
         # "Loading…" whenever the network was down (measured with every outbound
         # connection refused). Any source's failure is degraded the same way.
@@ -2301,7 +2310,8 @@ async def _film_details(request: Request, user_id: int, key: ItemKey, settings) 
     The picture is the row's own, through the same `_row_pictures` that drew it.
     """
     year, month = _viewed_month(request)
-    film = await _watched_film(user_id, key, distrakt_store.month_key(year, month))
+    film = await _watched_film(user_id, key, distrakt_store.month_key(year, month),
+                               watch_history.viewer_tz(settings))
     if film is None:
         return details_panel.gap(request, "Not among your watched films")
     known = await title_identity.known(str(key))
@@ -2335,13 +2345,13 @@ async def _film_details(request: Request, user_id: int, key: ItemKey, settings) 
         carry=("key",))
 
 
-async def _watched_film(user_id: int, key: ItemKey, month_key: str) -> dict | None:
-    """The viewer's own record of watching `key`: the watch state a month draws
-    its Films from, else the month on screen's frozen snapshot of them — the two
-    places a film row on the page can have come from (_distrakt_month_payload).
-    None when the viewer has no such film."""
-    state = await watch_history.load_state(user_id)
-    film = (state.get("movies") or {}).get(str(key))
+async def _watched_film(user_id: int, key: ItemKey, month_key: str, tz) -> dict | None:
+    """The viewer's own record of watching `key`: the films the month on screen
+    draws from the plays, else its frozen snapshot of them — the two places a
+    film row on the page can have come from (_distrakt_month_payload). None when
+    the viewer has no such film."""
+    film = next((film for film in await watch_history.films_in_month(user_id, month_key, tz)
+                 if str(film.get("key")) == str(key)), None)
     if film is not None:
         return film
     doc = await distrakt_store.load_month(user_id, month_key)
@@ -3076,26 +3086,27 @@ async def api_distrakt_add_movie(request: Request):
     ids = {**(film.ids if film is not None else {}), **pick.ids}
     film_key = film.key if film is not None else str(resolve_key(Media.MOVIE, pick.ids) or "")
 
-    recorded = await watch_history.record_movie_watches(user_id, [{
-        "ids": ids,
-        "title": pick.title,
-        "year": pick.year,
-        "watched_at": f"{watched_on.isoformat()}T12:00:00Z",
-    }])
-    if not recorded:
+    if not film_key:
         # The film named no shared id, so there is no identity to file the play
         # under — see app/providers/base.py's MATCH_SOURCES.
         return _month_refusal(request, "That film has no id the tracker can file it under.")
+    # A PLAY OF THE APP'S OWN HISTORY, never a service's (watch_history.record_film
+    # says why). Midday UTC of the day chosen, so the day reads the same in every
+    # zone a viewer can be in.
+    noon = datetime(watched_on.year, watched_on.month, watched_on.day, 12, tzinfo=timezone.utc)
+    await watch_history.record_film(user_id, film_key, ids, int(noon.timestamp()),
+                                    title=pick.title, year=pick.year)
+    filed = distrakt_store.month_key(watched_on.year, watched_on.month)
+    # A FILM TAKEN OFF THAT MONTH AND ADDED BACK BY HAND IS BACK: the viewer has
+    # just said it was watched then, which is the opposite of the removal.
+    await watch_history.unhide_film(user_id, film_key, filed)
     # The film this call just recorded, put on that month if it is closed. The
     # entry has the shape a snapshot holds because it comes from the same reader.
     # ONE FILM, NOT THE WHOLE LIST: re-snapshotting a closed month rebuilt every
     # film on it from today's history, so one correction could rewrite rows the
     # viewer had already settled.
-    filed = distrakt_store.month_key(watched_on.year, watched_on.month)
-    state = await watch_history.load_state(user_id)
-    mstart, mend = watch_history.month_bounds(filed)
-    added = next((m for m in watch_history.movies_in_range(
-                      state, mstart, mend, watch_history.viewer_tz(settings))
+    added = next((m for m in await watch_history.films_in_month(
+                      user_id, filed, watch_history.viewer_tz(settings))
                   if str(m.get("key") or "") == film_key), None)
     if added is not None:
         await _amend_closed_month_films(user_id, filed, add=added)
@@ -3145,17 +3156,24 @@ async def _amend_closed_month_films(user_id: int, month_key: str, *,
 
 @guard.post("/api/distrakt/remove-movie", AuthLevel.DISTRAKT_APPROVED)
 async def api_distrakt_remove_movie(request: Request):
-    """Forget a watched film — from a past month as readily as the current one.
+    """Take a watched film off the month on screen — a past month as readily as
+    the current one.
 
-    Trakt's history is not always right about what was watched, and a film it
-    reports wrongly has nowhere else to be corrected: unlike a show there is no
-    roster row to take off, only the watch record itself. So this removes that,
-    and re-snapshots whichever CLOSED month had been carrying it.
+    A service's history is not always right about what was watched, and a film
+    it reports wrongly has nowhere else to be corrected: unlike a show there is
+    no roster row to take off. What comes off is the film's place on THIS MONTH,
+    and no play of it, of any source: the plays are the record of what was
+    watched, which the services are the place to correct, and a month's films are
+    what the month shows.
 
-    A film is held once per id with its latest play, so this forgets the watch
-    rather than one month's share of it. It does not remember the decision: a
-    later backfill sweep over the same range will see Trakt still reporting the
-    film and offer it back — in a plan that has to be confirmed, not silently.
+    AN OPEN MONTH draws its films from the plays, so the film is hidden from it
+    (watch_history.hide_film) for the plays made so far — a play made later in the
+    month, a real re-watch, shows it again. A FROZEN MONTH'S FILM LIST IS ITS OWN
+    RECORD and is edited as such (`_amend_closed_month_films`): a film can be on it
+    with no play behind it at all — filed before the tracker kept film history,
+    or no longer reported by any service (MEASURED: four February films on the
+    owner's account, refused here with "No such film on record" while the watch
+    was asked about and the month never was).
     """
     user_id = await _distrakt_user_id(request)
     data = await authz.json_body(request)
@@ -3163,28 +3181,22 @@ async def api_distrakt_remove_movie(request: Request):
         key = parse_item_key(data.get("key"))
     except ValueError as exc:
         return _month_refusal(request, str(exc))
-
-    watched_at = await watch_history.forget_movie_watch(user_id, key)
     year, month = _viewed_month(request)
+    settings = await viewer.settings_for_user(user_id)
+    month_key = distrakt_store.month_key(year, month)
 
-    # TWO MONTHS MAY HOLD IT, AND BOTH ARE AMENDED: the one the watch record
-    # names, and the one on screen — the film the viewer pressed the X on.
-    # A FROZEN MONTH'S FILM LIST IS ITS OWN RECORD, so a film can be on it with no
-    # watch record behind it at all: filed before the tracker kept film history,
-    # or no longer reported by any service. MEASURED: four February films on the
-    # owner's account, removable in the page and refused here with "No such
-    # film on record", because the watch was asked about and the month never was.
-    # And a play re-dated since leaves the month on screen holding the old copy.
-    months = {distrakt_store.month_key(year, month)}
-    if watched_at is not None:
-        months.add(watched_at[:7])
-    dropped = [await _amend_closed_month_films(user_id, month_key, drop=key)
-               for month_key in sorted(months)]
-    if watched_at is None and not any(dropped):
-        return _month_refusal(request, "No such film on record.")
+    doc = await distrakt_store.load_month(user_id, month_key)
+    if doc is not None and doc.get("closed"):
+        if not await _amend_closed_month_films(user_id, month_key, drop=key):
+            return _month_refusal(request, "No such film on record.")
+    else:
+        shown = await watch_history.films_in_month(user_id, month_key,
+                                                   watch_history.viewer_tz(settings))
+        if not any(str(film.get("key")) == str(key) for film in shown):
+            return _month_refusal(request, "No such film on record.")
+        await watch_history.hide_film(user_id, str(key), month_key)
 
-    return await _month_answer(request, user_id, year, month,
-                               await viewer.settings_for_user(user_id),
+    return await _month_answer(request, user_id, year, month, settings,
                                message="Film removed")
 
 
@@ -3285,7 +3297,7 @@ async def _outstanding_play(user_id: int, key: ItemKey, season: int) -> dict | N
 
 @guard.post("/api/distrakt/add", AuthLevel.DISTRAKT_APPROVED)
 async def api_distrakt_add(request: Request):
-    """Add a show+season by hand and baseline the viewer's watch history for it.
+    """Add a show+season by hand, the title re-read from the viewer's history first.
 
     WHICH RECORD IT BECOMES FOLLOWS FROM WHETHER IT HAS AIRED, and the season
     lookup that answers that is made here rather than guessed at. A season that
@@ -3544,7 +3556,8 @@ async def _completed_before_add(user_id: int, key, season: int,
     if needed <= 0:
         return "", "", {}
     row = await distrakt_store.find_user_record(user_id, key, season)
-    state = await watch_history.load_state(user_id)
+    state = await watch_history.load_state(user_id, [watch_history.Wanted(
+        str(key), (row or {}).get("ids") or {}, frozenset({int(season)}))])
     if row:
         state = watch_history.apply_history_floor(
             state, watch_history.history_floors([row]))
@@ -4039,12 +4052,12 @@ async def api_distrakt_verdict_readd(request: Request):
     from a fresh read on principle, rather than as a workaround for any one way of
     going stale.
 
-    ONE TITLE, ONE CALL PER SERVICE THAT CAN NAME IT. watch_history.baseline_show
-    asks each admitted source about this record alone; a service with no id for it
-    is not asked, and a service that cannot be read leaves its slot exactly as it
-    was rather than sinking the re-add. The whole-roster re-baseline is
-    deliberately not reached for — the viewer asked about one season, and asking
-    about everything is what the Refresh button is.
+    ONE TITLE, THE CHEAPEST READ EACH SERVICE HAS OF IT. watch_history.refresh_title
+    re-reads this title alone from each source the viewer's history holds; a
+    service with no id for it is not asked, and a service that cannot be read
+    leaves its plays exactly as they were rather than sinking the re-add. A pass
+    over the whole history is deliberately not reached for — the viewer asked
+    about one season, and asking about everything is what the Refresh button is.
     """
     user_id = await _distrakt_user_id(request)
     data = await authz.json_body(request)
@@ -4065,7 +4078,7 @@ async def api_distrakt_verdict_readd(request: Request):
         return _month_refusal(request, "That season isn't recorded as finished this month.")
     placed = lifecycle.Placement(record, month_key)
     settings = await viewer.settings_for_user(user_id)
-    await watch_history.baseline_show(settings, user_id, placed.record)
+    await watch_history.refresh_title(settings, user_id, placed.record)
     await lifecycle.reopen(user_id, placed, look_up=_season_lookup(
         settings, await live.totals_order(user_id)))
     # The month the VIEWER is looking at is what comes back, which need not be the

@@ -63,10 +63,10 @@ class _RosterAddCase(DistraktTestCase):
     were found in a browser instead. A double that is generous in one place is a
     hole in every test that reuses it, so there is now one and it is faithful.
 
-    FAITHFUL MEANS THE STATE IS EMPTY UNTIL `baseline_show` HAS BEEN CALLED,
-    which is what the real pair does: `distrakt_show_progress` holds nothing for
-    a title nobody has ever asked a service about. `self.baselines` counts the
-    calls, so a test can assert the fetch happened at all.
+    FAITHFUL MEANS THE STATE IS EMPTY UNTIL THE TITLE HAS BEEN RE-READ
+    (`refresh_title`): the question is asked of the history as the services hold
+    it now, which the add reads before asking. `self.baselines` counts the
+    re-reads, so a test can assert the read happened at all.
 
     BOTH ROUTES' LOOKUPS ARE PATCHED TOGETHER. Both reach `live.season_detail`
     and `live.title_facts` through arrival.describe. Patching a name the route
@@ -111,8 +111,9 @@ class _RosterAddCase(DistraktTestCase):
         async def _baseline(settings, user_id, record):
             self.baselines += 1
             seen["shows"] = dict(full["shows"])
+            return []
 
-        async def _load(_user_id):
+        async def _load(_user_id, _titles, **kw):
             return {"shows": dict(seen["shows"])}
 
         async def _sync(settings, user_id, roster, *a, **kw):
@@ -149,8 +150,8 @@ class _RosterAddCase(DistraktTestCase):
                    lambda settings: AsyncMock(return_value=season)), \
              patch("app.distrakt.live.title_facts",
                    AsyncMock(return_value=TitleFacts("", "AMC"))), \
-             patch("app.distrakt.watch_history.baseline_show", _baseline), \
-             patch("app.distrakt.watch_history.sync_and_baseline", _sync), \
+             patch("app.distrakt.watch_history.refresh_title", _baseline), \
+             patch("app.distrakt.watch_history.current_state", _sync), \
              patch("app.distrakt.watch_history.load_state", _load):
             yield
 
@@ -670,11 +671,10 @@ class TheHistoryIsFetchedBeforeTheQuestionTests(_RosterAddCase):
     definition not on your list, so every add of one is a first add; the question
     could not see the single case it exists for.
 
-    THE CLASS ABOVE CANNOT CATCH THIS AND THAT IS WORTH SAYING OUT LOUD. Its
-    double patches `baseline_show` to a no-op and hands `load_state` a fully
-    populated state, so it supplies for free the exact thing the route had failed
-    to fetch. The double here is the honest one: the state is EMPTY until
-    `baseline_show` has been called, which is what the real pair does.
+    A DOUBLE THAT PATCHED THE TITLE'S RE-READ TO A NO-OP AND HANDED `load_state`
+    A FULLY POPULATED STATE could not catch this: it supplied for free the exact
+    thing the route had failed to read. The double here is the honest one: the
+    state is EMPTY until `refresh_title` has been called.
     """
 
     USER = "first-adder"

@@ -24,7 +24,7 @@ import re
 import shutil
 import threading
 import unittest
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from html import unescape
 from pathlib import Path
 from typing import NamedTuple
@@ -1047,6 +1047,104 @@ class RewatchPrompt:
         route that asked IS the add, and it now has the answer it was missing."""
         found = self._POST.findall(self.html)
         return found[0] if found else ""
+
+
+def _epoch_of(watched_at) -> int | None:
+    """A test's watched_at — ISO text, "" for day unknown, or epoch seconds — as
+    the epoch a play stores."""
+    if watched_at in (None, ""):
+        return None
+    if isinstance(watched_at, (int, float)):
+        return int(watched_at)
+    text = str(watched_at)
+    if len(text) <= 10:
+        text += "T12:00:00"
+    moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return int(moment.timestamp())
+
+
+async def mark_swept(user_id: int, source: str, *, account: str = "account") -> None:
+    """`source`'s first read of `user_id`'s history as finished — from then on the
+    tracker reads that source from its stored plays (watch_history's module
+    docstring), as it does on any instance once its first pass has run."""
+    from app import db
+    await db.execute(
+        "INSERT INTO watch_sweeps (user_id, source, account_id, completed_at, passed_at) "
+        "VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id, source) DO UPDATE SET "
+        "completed_at = excluded.completed_at", (user_id, source, account, db.now(), db.now()))
+
+
+async def store_watches(user_id: int, key: str, seasons, source: str = "trakt", *,
+                        ids=None, news: bool = False) -> None:
+    """One title's history at one source made exactly `seasons` —
+    {season: {episode: watched_at}}, a season's flat {episode: watched_at}, or a
+    bare list of episode numbers for days unknown — as that source's stored
+    plays, the source marked as read whole. Each episode one play, its id spelled
+    from the title, so storing again restates rather than adds. `ids` names the
+    title beside its key (the source's own id among them, which the plays keep);
+    `news` writes them as a pass reading new plays would, fresh."""
+    from app import db, providers
+    from app.metadata import plays as stored_plays
+    media, match_source, match_id = str(key).split(":", 2)
+    ids = {match_source: match_id, **dict(ids or {})}
+    own = ids.get(source) if source != providers.LOCAL_HISTORY else None
+    await db.execute("DELETE FROM watch_plays WHERE user_id = ? AND source = ? AND title_key = ?",
+                     (user_id, source, str(key)))
+    plays = []
+    for season, episodes in (seasons or {}).items():
+        if not isinstance(episodes, dict):
+            episodes = {number: "" for number in episodes or ()}
+        for number, watched_at in episodes.items():
+            plays.append(stored_plays.Play(
+                f"{key}:S{int(season)}E{int(number)}", media, _epoch_of(watched_at), ids=ids,
+                own_id=None if own in (None, "") else str(own), season=int(season),
+                number=int(number), title_key=str(key)))
+    if plays:
+        await stored_plays.upsert(user_id, source, plays, news=news)
+    if source != providers.LOCAL_HISTORY:
+        await mark_swept(user_id, source)
+
+
+async def store_film_play(user_id: int, key: str, watched_at, source: str = "trakt", *,
+                          ids=None, play_id: str | None = None, news: bool = False,
+                          title: str = "", year=None) -> None:
+    """One film play at `source`, the source marked as read whole — `title` and
+    `year`, where given, the words the store has for the film (as a listing or a
+    description would have filed them)."""
+    from app import db, providers
+    from app.metadata import descriptions, plays as stored_plays
+    media, match_source, match_id = str(key).split(":", 2)
+    ids = {match_source: match_id, **dict(ids or {})}
+    own = ids.get(source) if source != providers.LOCAL_HISTORY else None
+    await stored_plays.upsert(user_id, source, [stored_plays.Play(
+        play_id or f"{key}:{watched_at}", media, _epoch_of(watched_at), ids=ids,
+        own_id=None if own in (None, "") else str(own), title_key=str(key))], news=news)
+    if title or year is not None:
+        await db.transaction(lambda conn: descriptions.seed_words(
+            conn, media, ids, title=title, year=year, now=db.now()))
+    if source != providers.LOCAL_HISTORY:
+        await mark_swept(user_id, source)
+
+
+async def store_state(user_id: int, state: dict) -> None:
+    """A whole watch state in the shape the tracker reads one
+    ({shows: {key: {ids, seasons: {season: {source: {episode: watched_at}}}}},
+    movies: {key: {ids, watched_at, source}}}) stored as plays."""
+    for key, entry in (state.get("shows") or {}).items():
+        by_source: dict[str, dict] = {}
+        for season, slots in (entry.get("seasons") or {}).items():
+            if slots and all(not str(name).lstrip("-").isdigit() for name in slots):
+                for source, episodes in slots.items():
+                    by_source.setdefault(source, {})[season] = episodes
+            else:
+                by_source.setdefault("trakt", {})[season] = slots
+        for source, seasons in by_source.items():
+            await store_watches(user_id, key, seasons, source, ids=entry.get("ids"))
+    for key, film in (state.get("movies") or {}).items():
+        await store_film_play(user_id, key, film.get("watched_at"), film.get("source") or "trakt",
+                              ids=film.get("ids"))
 
 
 def restore_backup(client, document: dict, ack: str = "REPLACE MY DATA"):

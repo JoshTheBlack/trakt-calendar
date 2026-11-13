@@ -42,6 +42,7 @@ from tests.support import DatabaseTestCase
 # stands them down for every other test.
 ENSURE_CURRENT = history_passes.ensure_current
 START_DUE = history_passes.start_due
+REREAD_TITLE = history_passes.reread_title
 
 T = 1_780_000_000
 SETTINGS = Settings()
@@ -84,6 +85,12 @@ class FakePort:
             await sink.upsert(self.plays)
         return {"after": mode.value}
 
+    async def reread_title(self, settings, sink, kept, *, media, own_id):
+        self.calls.append(("title", media, own_id))
+        await sink.replace_titles({(media, own_id): [
+            play for play in self.plays if (play.media, play.own_id) == (media, own_id)]})
+        return dict(kept or {})
+
 
 class PassesTestCase(DatabaseTestCase):
     async def asyncSetUp(self):
@@ -96,6 +103,7 @@ class PassesTestCase(DatabaseTestCase):
         self.port = FakePort()
         for patcher in (patch.object(history_passes, "ensure_current", ENSURE_CURRENT),
                         patch.object(history_passes, "start_due", START_DUE),
+                        patch.object(history_passes, "reread_title", REREAD_TITLE),
                         patch.object(providers, "remote_history",
                                      lambda settings: [("trakt", self.port)])):
             patcher.start()
@@ -269,6 +277,58 @@ class WhatAPassWritesAsNewsTests(PassesTestCase):
         self.port.plays = [trakt_play(1, 7, 1, T + 86_400)]
         await self.ensure(force=True)
         self.assertEqual(await self.fresh(), {"1": 1})
+
+
+class ATitlesRereadTests(PassesTestCase):
+    """One title re-read (an add, "work this out again"): its plays made what the
+    source holds now — which is how a stored date nothing else would move is
+    corrected — as news, through the one-at-a-time rule, moving no clock."""
+
+    async def stored(self, play_id: str):
+        return await db.fetch_one("SELECT watched_at, fresh FROM watch_plays "
+                                  "WHERE user_id = ? AND play_id = ?", (self.user_id, play_id))
+
+    async def test_a_stuck_date_is_replaced_by_the_titles_own_history(self):
+        """Two of one real account's rows were stuck on a bulk import's day that
+        the service had since undone; the title's own history says the real day."""
+        self.port.plays = [trakt_play(1, 330063, 1, at=T)]
+        await self.first_read()
+        passed = (await self.row()).passed_at
+        self.port.plays = [trakt_play(2, 330063, 1, at=T - 30 * 86_400)]
+        self.assertEqual(await history_passes.reread_title(
+            SETTINGS, self.user_id, "show", {"trakt": 330063}), [])
+        self.assertIsNone(await self.stored("1"))
+        self.assertEqual(tuple(await self.stored("2")), (T - 30 * 86_400, 1))
+        self.assertEqual(self.port.calls[-1], ("title", "show", "330063"))
+        self.assertEqual((await self.row()).passed_at, passed, "the hourly pass is still owed")
+
+    async def test_a_title_no_id_names_is_not_asked(self):
+        await self.first_read()
+        await history_passes.reread_title(SETTINGS, self.user_id, "show", {"tmdb": 5})
+        self.assertEqual(self.port.calls, [PassMode.FIRST])
+
+    async def test_a_first_read_still_running_is_left_to_restate_it(self):
+        self.port.hold = asyncio.Event()
+        await self.ensure()
+        await history_passes.reread_title(SETTINGS, self.user_id, "show", {"trakt": 7})
+        self.port.hold.set()
+        await self.settle()
+        self.assertEqual(self.port.calls, [PassMode.FIRST])
+
+    async def test_it_waits_for_an_ordinary_pass_running_and_then_reads(self):
+        await self.first_read()
+        self.port.hold = asyncio.Event()
+        running = asyncio.ensure_future(self.ensure(force=True))
+        await asyncio.sleep(0.05)
+        reread = asyncio.ensure_future(history_passes.reread_title(
+            SETTINGS, self.user_id, "show", {"trakt": 7}))
+        await asyncio.sleep(0.05)
+        self.assertFalse(reread.done())
+        self.port.hold.set()
+        await running
+        self.assertEqual(await reread, [])
+        self.assertEqual(self.port.calls,
+                         [PassMode.FIRST, PassMode.NEWS, ("title", "show", "7")])
 
 
 class AWholeReadsFloorTests(PassesTestCase):

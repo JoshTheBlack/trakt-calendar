@@ -1098,14 +1098,12 @@ class MigrationTests(DbTestCase):
             conn.close()
 
     async def test_migration_23_leaves_the_tracker_s_export_alone(self):
-        """The sweep is deliberately NOT exported. It costs one sweep to rebuild,
-        and a map restored beside older progress rows could only claim that
-        nothing had changed when everything might have — so a restore starts with
-        no stored sweep and asks about every title once, which is correct."""
+        """The sweep is deliberately NOT exported — and since the stored plays
+        replaced the tracker's record of a history, nor is the table it lived in:
+        a restore starts with no stored sweep, which is correct."""
         from app.distrakt import backup
 
-        columns = dict(backup._EXPORT_TABLES)["distrakt_watch_state"]
-        self.assertNotIn("play_counts_json", columns)
+        self.assertNotIn("distrakt_watch_state", dict(backup._EXPORT_TABLES))
 
 
     async def test_migration_28_readdresses_a_cached_answer_off_its_credential(self):

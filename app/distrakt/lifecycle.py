@@ -76,7 +76,8 @@ from typing import NamedTuple
 
 from . import counts, live, store, watch_history
 from .store import RecordKind
-from ..providers.base import ItemKey
+from .. import db
+from ..providers.base import ItemKey, parse_item_key
 
 # What a season lookup may correct on a PREMIERE record. `watched` is deliberately
 # not among them: a premiere record carries no viewer progress — it is a snapshot
@@ -599,8 +600,11 @@ async def plays_answered(user_id: int, key, season: int,
     THE QUESTION'S OWN PLAY IS ADDED rather than trusted to be in the watch
     state, because it is the one play the refusal is certainly about.
     """
-    covered = watch_history.latest_plays(await watch_history.load_state(user_id),
-                                         key, season)
+    record = await store.find_user_record(user_id, parse_item_key(str(key)), int(season))
+    state = await watch_history.load_state(user_id, [watch_history.Wanted(
+        str(key), (record or {}).get("ids") or (asked or {}).get("ids") or {},
+        frozenset({int(season)}))])
+    covered = watch_history.latest_plays(state, key, season)
     if asked is not None and asked.get("number") is not None:
         when = watch_history.watched_at_epoch(asked.get("watched_at") or "")
         if when is not None:
@@ -630,7 +634,8 @@ def _watched_after(play: watch_history.EpisodePlay, month: str, tz) -> bool:
 async def reconcile_history(user_id: int,
                             plays: Sequence[watch_history.EpisodePlay], *,
                             month: str,
-                            look_up: SeasonLookup, tz) -> HistoryQuestions:
+                            look_up: SeasonLookup, tz,
+                            settle: watch_history.Fresh | None = None) -> HistoryQuestions:
     """Fold what the watch history has just reported back into the records, and
     hand back the plays only the viewer can settle.
 
@@ -686,8 +691,19 @@ async def reconcile_history(user_id: int,
     because declining to ADD a season says nothing about what should happen if the
     tracker later comes to hold it anyway. Filtering earlier would also mean a
     declined season that has since been recorded could never reopen.
+
+    RAISING A QUESTION AGAIN CHANGES NOTHING, and it has to be so: a play is news
+    until the questions it raised are written (`settle`, the fresh plays these
+    are, marked acted on in the same transaction as the questions), so a load
+    that failed between the two raises them again — and the first history read of
+    a source marks as news a day the tracker's old record may already have acted
+    on. A question still open keeps the play it was asked with (store.open_prompt:
+    the first writer wins), a refusal covers every play it answered, and a season
+    answered by being placed or settled is no longer asked about.
     """
     if not plays:
+        if settle is not None:
+            await db.transaction(lambda conn: watch_history.settle_fresh(conn, settle))
         return HistoryQuestions([], [], [])
     # Every play per season, in the order the history reported them. The whole
     # batch is kept rather than its first play because two answers read more of it
@@ -715,6 +731,7 @@ async def reconcile_history(user_id: int,
     # hand, and a query for a set nothing will be tested against is a query for
     # nothing.
     declined: dict[tuple[str, int], tuple[str, int]] | None = None
+    opening: list[store.Prompt] = []
     for address, batch in seasons.items():
         if address in finished_here:
             continue
@@ -762,15 +779,21 @@ async def reconcile_history(user_id: int,
         # THE FINALE WINS, because it changes which offer this is — see Rewatch.
         # Otherwise the first play, which is where a re-watch would begin.
         play = next((p for p in fresh if finale and p.number == finale), fresh[0])
-        # WRITTEN DOWN RATHER THAN RETURNED, and that is the whole of the fix
-        # this call used to need. The plays behind these questions do not
-        # outlive the request that reported them, and the next sync reports
-        # nothing new — so a question nobody had answered yet vanished from
-        # the very next payload, and all three answer routes end by building
-        # one. Answering one question threw every other question away.
-        await store.open_prompt(user_id, play.key, play.season, play.number,
-                                play.title, play.ids, play.watched_at,
-                                supersede=bool(finale) and play.number == finale)
+        # WRITTEN DOWN RATHER THAN RETURNED. A play is news once, so a question
+        # nobody had answered yet would vanish from the very next payload, and
+        # all three answer routes end by building one — answering one question
+        # would throw every other question away.
+        opening.append(store.Prompt(play.key, play.season, play.number, play.title,
+                                    play.ids, play.watched_at,
+                                    supersede=bool(finale) and play.number == finale))
+
+    def write(conn) -> None:
+        store.open_prompts_in(conn, user_id, opening)
+        if settle is not None:
+            watch_history.settle_fresh(conn, settle)
+
+    if opening or settle is not None:
+        await db.transaction(write)
     return await standing_questions(user_id, month=month, tz=tz)
 
 
@@ -823,7 +846,7 @@ async def standing_questions(user_id: int, *, month: str, tz) -> HistoryQuestion
         if placed is None:
             # A QUESTION FILED UNDER A TITLE THE TRACKER HOLDS BY ANOTHER KEY.
             # A play is placed by its service's own id first (watch_history's
-            # `_tracked_by_own_id` says why); one stored before that rule, or
+            # module docstring says why); one stored before that rule, or
             # under a key the service has since moved its pointer away from, is
             # moved onto the title the tracker holds it by and judged there — so
             # a season already on the page stops being asked about.
@@ -955,7 +978,7 @@ async def unbacked_verdicts(user_id: int, month: str, settled: Sequence[dict],
     lookup per settled row and a month with one costs the same.
 
     `order` IS WHICH SERVICES THIS ACCOUNT TRUSTS, MOST FIRST — the same order the
-    row's own number was picked with (watch_history.tracker_sources). It is what
+    row's own number was picked with (watch_history.history_sources). It is what
     makes the second shape answerable at all: "does the decider back this" cannot
     be read off the numbers, because which service decides is the account's
     statement rather than a property of what came back. Empty means nothing

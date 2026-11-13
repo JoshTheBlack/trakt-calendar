@@ -38,7 +38,7 @@ from app.media import posters, user_images
 from app.config import Settings
 from app.main import app
 from app.ranker.sources import Media, TitleRef
-from tests.support import AppTestCase, STATIC_DIR, migrated_db, new_db_path
+from tests.support import AppTestCase, STATIC_DIR, migrated_db, new_db_path, store_film_play
 
 
 def patched(module, name, replacement):
@@ -1115,14 +1115,12 @@ class TrackerImportTests(RankerTestCase):
 
     def movie(self, trakt_id: int, watched_at: str, title: str = "A Film",
               tmdb: int | None = None) -> None:
-        """A watched-film row. Its shared id is whatever the play named — often
-        only the provider's own, which is why the import still looks a film up."""
-        asyncio.run(db.execute(
-            "INSERT INTO distrakt_movie_watches (user_id, media, match_source, match_id, "
-            "trakt_id, watched_at, title, year) "
-            "VALUES (?, 'movie', 'tmdb', ?, ?, ?, ?, 2026)",
-            (self.user_id, str(tmdb or trakt_id), trakt_id, watched_at, title),
-        ))
+        """A Trakt play of a film, stored as its history pass stores one. Its
+        shared id is whatever the play named — often only the provider's own,
+        which is why the import still looks a film up."""
+        asyncio.run(store_film_play(self.user_id, f"movie:tmdb:{tmdb or trakt_id}",
+                                    watched_at, ids={"trakt": trakt_id}, title=title,
+                                    year=2026))
 
     def finished(self, media=Media.SHOW, year=None):
         source = ranker_import.finished_titles_source()
@@ -1196,6 +1194,24 @@ class TrackerImportTests(RankerTestCase):
         self.assertEqual(
             asyncio.run(ranker_import.available_years(self.user_id, Media.SHOW)), [2026, 2025])
 
+    def test_the_films_are_every_counted_sources_plays(self):
+        """Read from the stored plays: a service's, another service's, and one
+        the viewer added by hand — and one taken off a month is still a film they
+        watched."""
+        from app.distrakt import watch_history
+        self.movie(77, "2026-03-04T00:00:00.000Z", tmdb=550)
+        asyncio.run(store_film_play(self.user_id, "movie:tmdb:551", "2026-03-05T00:00:00Z",
+                                    "simkl", ids={"simkl": 9}, title="Simkl's", year=2026))
+        asyncio.run(watch_history.record_film(self.user_id, "movie:tmdb:552", {"tmdb": 552},
+                                              1_772_000_000, title="By Hand", year=2026))
+        asyncio.run(watch_history.hide_film(self.user_id, "movie:tmdb:550", "2026-03"))
+        with patched(trakt_detail, "fetch_movie_summary", async_result(None)):
+            refs = self.finished(Media.MOVIE)
+        self.assertEqual({ref.identity() for ref in refs},
+                         {("tmdb", "550"), ("tmdb", "551"), ("tmdb", "552")})
+        self.assertEqual(asyncio.run(ranker_import.available_years(self.user_id, Media.MOVIE)),
+                         [2026])
+
     def test_a_movie_is_resolved_to_a_real_id_map(self):
         """Those records carry no runtime and often no artwork id, so each needs
         one summary lookup — and the poster URL that comes back with it is kept
@@ -1223,10 +1239,10 @@ class TrackerImportTests(RankerTestCase):
             ref, = self.finished(Media.MOVIE)
         # It keeps the id it had and simply has no artwork key, which the
         # renderer answers with a placeholder rather than a missing title.
-        # It keeps exactly what the row was filed under, plus the id a lookup
-        # would have been placed with — so it still ranks, and still resolves to
-        # the same identity it was stored under.
-        self.assertEqual(ref.ids, {"tmdb": "550", "trakt": 77})
+        # It keeps the ids the title store knows the film by — the one it is
+        # filed under, and the one a lookup would have been placed with — so it
+        # still ranks, and still resolves to the same identity it was stored under.
+        self.assertEqual(ref.ids, {"tmdb": 550, "trakt": 77})
         self.assertEqual(ref.identity(), ("tmdb", "550"))
 
     def test_the_import_route_adds_to_the_pool(self):

@@ -186,6 +186,21 @@ async def pass_history(settings: Settings, sink: HistorySink,
         return await _whole(settings, sink, mode)
 
 
+async def reread_title(settings: Settings, sink: HistorySink, kept: Mapping[str, Any] | None,
+                       *, media: str, own_id: str) -> dict:
+    """ONE TITLE MADE CURRENT, which for Simkl is its ordinary delta pass made
+    whatever the hour: Simkl answers no per-title history worth the call (one
+    library date per episode, and its per-title read speaks for one entry of a
+    title Simkl may file as several), while the delta names every title whose list
+    moved — this one among them if anything about it changed. A source with no
+    delta yet to carry on from has nothing to re-read: its first pull is the read."""
+    kept = dict(kept or {})
+    if kept.get("activities") is None:
+        return kept
+    with span("simkl.history_reread", media=media):
+        return await _news(settings, sink, kept)
+
+
 async def _whole(settings: Settings, sink: HistorySink, mode: PassMode) -> dict:
     """The documented first pull: the activities snapshot FIRST — the point the
     next delta starts from, so a change landing during the pull is in that delta —
@@ -200,6 +215,9 @@ async def _whole(settings: Settings, sink: HistorySink, mode: PassMode) -> dict:
     else:
         await sink.replace_titles(_replacing(titles))
     await sink.retire_absent(_held(titles))
+    # Every title this read names is one the library holds; it reads only the
+    # lists that hold watches, so a title it does not name says nothing.
+    await sink.listed({own for _media, own in (title.key for title in titles)}, whole=False)
     logger.info("simkl history: the whole library read (%s), %d title(s), %d play(s)",
                 mode, len(titles), sum(len(title.plays) for title in titles))
     return {"activities": activities}
@@ -224,6 +242,13 @@ async def _news(settings: Settings, sink: HistorySink, kept: dict) -> dict:
         held = {(_MEDIA[catalogue], str(simkl_id))
                 for catalogue, simkl_id, _slug in await sync.read_library_ids(settings)}
         await sink.retire_absent(held)
+        # The ids-only listing is the whole library, every list a title can sit
+        # in — the one read that can say a title has gone from it.
+        await sink.listed({own for _media, own in held}, whole=True)
+    elif titles:
+        # The lists that moved name titles the library holds; a title they do
+        # not name says nothing.
+        await sink.listed({own for _media, own in (title.key for title in titles)}, whole=False)
     logger.info("simkl history: %d list(s) moved, %d title(s) read again%s", len(wanted),
                 len(replaced), "; the library's ids listed for removals" if removed else "")
     return {"activities": activities}

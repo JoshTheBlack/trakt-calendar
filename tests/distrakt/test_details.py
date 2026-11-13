@@ -31,11 +31,10 @@ from unittest.mock import AsyncMock, patch
 from app import db, distrakt as distrakt_store, metadata
 from app.clock import today
 from app.config import Settings
-from app.distrakt import watch_history
 from app.metadata import refresh as metadata_refresh
 from app.providers.base import Media
 from app.providers.trakt import transport
-from tests.support import AppTestCase, DetailsPanel, ORIGIN
+from tests.support import AppTestCase, DetailsPanel, ORIGIN, store_film_play
 
 
 class _CatalogueClient:
@@ -724,10 +723,11 @@ class AWatchedFilmOpensItsPanelTests(_DetailsRouteTestCase):
     no opener, and the route answered only for a roster show and its season."""
 
     def _watch(self, ids=None) -> None:
-        day = today()
-        asyncio.run(watch_history.record_movie_watches(self.user_id, [{
-            "ids": ids or {"tmdb": 5, "trakt": 9}, "title": "Coyote vs. Acme",
-            "year": 2026, "watched_at": f"{day:%Y-%m}-01T12:00:00Z"}]))
+        """A play of the film this month, from the service whose id it carries."""
+        ids = ids or {"tmdb": 5, "trakt": 9}
+        source = "simkl" if "simkl" in ids else "trakt"
+        asyncio.run(store_film_play(self.user_id, "movie:tmdb:5",
+                                    f"{today():%Y-%m}-01T12:00:00Z", source, ids=ids))
 
     def _film(self, key: str = "movie:tmdb:5", month: str = ""):
         client = _CatalogueClient({"movies/9": FILM, "movies/9/people": PEOPLE})

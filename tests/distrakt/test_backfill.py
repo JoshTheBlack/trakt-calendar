@@ -26,7 +26,7 @@ from app.providers.base import ItemKey, Media, PlayCounts
 from app.config import Settings
 from tests.support import save_settings, settling
 from app.main import app
-from tests.support import ORIGIN, migrated_db, tracker_month
+from tests.support import ORIGIN, migrated_db, store_film_play, tracker_month
 
 # The two credential flags the tracker's source selection reads. A fake
 # settings object has to answer both, because the selector asks every
@@ -334,35 +334,54 @@ class ApplyTests(BackfillTestCase):
         with self.assertRaises(backfill.BackfillExpired):
             await backfill.apply(self.user_id, SETTINGS)
 
-    async def test_the_movies_from_the_same_sweep_are_recorded(self):
-        """The routine sync only looks back to the start of the current month, so
-        for these months movies are recorded nowhere — and the ranker wants them."""
-        events = [_ep_event(204, 1, 1, "2026-02-10T00:00:00Z"),
-                  _mv_event(50, "A Film", 2026, "2026-02-14T00:00:00Z"),
-                  _mv_event(51, "Out Of Range", 2025, "2025-11-01T00:00:00Z")]
+    async def test_a_written_month_carries_the_films_its_plays_hold(self):
+        """A film is already a stored play — a service's pass keeps them — so the
+        backfill writes none: the month it closes carries its own **Movies**
+        section, written from the plays, as a month tracked and frozen would."""
+        await store_film_play(self.user_id, "movie:tmdb:50", "2026-02-14T00:00:00Z",
+                              ids={"trakt": 50}, title="A Film", year=2026)
+        await store_film_play(self.user_id, "movie:tmdb:51", "2025-11-01T00:00:00Z",
+                              ids={"trakt": 51}, title="Out Of Range", year=2025)
+        events = [_ep_event(204, 1, 1, "2026-02-10T00:00:00Z")]
         progress = {204: {1: {1: "2026-02-10T00:00:00Z"}}}
         await self._survey(events, progress, {(204, 1): {"total": 1}})
+        plays_before = await db.fetch_value("SELECT COUNT(*) FROM watch_plays")
         await backfill.apply(self.user_id, SETTINGS)
-
-        state = await watch_history.load_state(self.user_id)
-        self.assertEqual(list(state["movies"]), ["movie:tmdb:50"])
-        # and the frozen month carries its own **Movies** section, as a month
-        # that had been tracked and frozen would
         doc = await distrakt.load_month(self.user_id, "2026-02")
         self.assertEqual([m["title"] for m in doc["movies"]], ["A Film"])
+        self.assertEqual(await db.fetch_value("SELECT COUNT(*) FROM watch_plays"),
+                         plays_before, "a backfill writes no plays")
 
-    async def test_films_are_recorded_even_when_no_season_was_finished(self):
-        """They are watch history in their own right, and nothing else will ever
-        record them for these months — dropping them because no SHOW finished
-        that month loses data the ranker asks for by name."""
-        events = [_mv_event(60, "Only A Film", 2026, "2026-02-14T00:00:00Z")]
-        plan = await self._survey(events, {}, {})
-        self.assertEqual(plan["months"], {})
+    async def test_a_film_the_plays_already_hold_is_not_offered_again(self):
+        """A run offers what is missing, not everything it can see."""
+        await store_film_play(self.user_id, "movie:tmdb:71", "2026-02-14T00:00:00Z",
+                              ids={"trakt": 71})
+        plan = await self._survey([_mv_event(71, "Seen It", 2026, "2026-02-14T00:00:00Z")],
+                                  {}, {})
+        self.assertEqual(plan["movies"], [])
 
-        written = await backfill.apply(self.user_id, SETTINGS)
-        self.assertEqual(written["movies"], 1)
-        state = await watch_history.load_state(self.user_id)
-        self.assertEqual(list(state["movies"]), ["movie:tmdb:60"])
+    async def test_a_closed_month_that_gains_films_has_its_own_list_topped_up(self):
+        """Otherwise the plan says "February: 1 film" and February goes on
+        showing none — its verdicts stay settled, its record of what was
+        watched does not."""
+        events = [_ep_event(211, 1, 1, "2026-02-10T00:00:00Z")]
+        progress = {211: {1: {1: "2026-02-10T00:00:00Z"}}}
+        await self._survey(events, progress, {(211, 1): {"total": 1}})
+        await backfill.apply(self.user_id, SETTINGS)
+        before = await distrakt.load_month(self.user_id, "2026-02")
+        self.assertEqual(before.get("movies") or [], [])
+
+        await store_film_play(self.user_id, "movie:tmdb:72", "2026-02-20T00:00:00Z",
+                              ids={"trakt": 72}, title="Topped Up", year=2026)
+        events.append(_mv_event(72, "Topped Up", 2026, "2026-02-21T00:00:00Z"))
+        await self._survey(events, progress, {(211, 1): {"total": 1}})
+        await backfill.apply(self.user_id, SETTINGS)
+
+        after = await distrakt.load_month(self.user_id, "2026-02")
+        self.assertEqual([m["title"] for m in after["movies"]], ["Topped Up"])
+        self.assertTrue(after["closed"])
+        # its roster is untouched
+        self.assertEqual([s["ids"]["trakt"] for s in after["shows"]], [211])
 
     async def test_the_plan_lists_films_month_by_month(self):
         """A count with nothing behind it is not something to confirm."""
@@ -380,94 +399,6 @@ class ApplyTests(BackfillTestCase):
         # would be written without ever having been shown.
         self.assertEqual(by_month["2026-05"]["count"], 0)
         self.assertEqual(by_month["2026-05"]["movie_titles"], ["May Film (2025)"])
-
-    async def test_films_can_still_be_picked_up_after_the_seasons_are_written(self):
-        """THE RE-RUN CASE. Scoping films to the months being WRITTEN made them
-        unreachable the moment the seasons had been: the range had no writable
-        months left, so a second run reported nothing to do and the films in
-        those months could never be collected."""
-        events = [_ep_event(210, 1, 1, "2026-02-10T00:00:00Z", title="Feb Show")]
-        progress = {210: {1: {1: "2026-02-10T00:00:00Z"}}}
-        await self._survey(events, progress, {(210, 1): {"total": 1}})
-        await backfill.apply(self.user_id, SETTINGS)
-        self.assertEqual(await distrakt.list_months(self.user_id), ["2026-02"])
-
-        # Same months, now all written. A film in one of them must still be seen.
-        events.append(_mv_event(70, "Late Film", 2026, "2026-02-14T00:00:00Z"))
-        plan = await self._survey(events, progress, {(210, 1): {"total": 1}})
-        # The month is surveyed again and its one season re-offered — landing on
-        # the record already there rather than beside it.
-        self.assertEqual(plan["replacing"], {"2026-02": 1})
-        self.assertEqual([f["title"] for f in plan["movies"]], ["Late Film"])
-
-        written = await backfill.apply(self.user_id, SETTINGS)
-        self.assertEqual(written["movies"], 1)
-        state = await watch_history.load_state(self.user_id)
-        self.assertEqual(list(state["movies"]), ["movie:tmdb:70"])
-
-    async def test_a_film_already_recorded_is_not_offered_again(self):
-        """A second run offers what is missing, not everything it can see."""
-        events = [_mv_event(71, "Seen It", 2026, "2026-02-14T00:00:00Z")]
-        await self._survey(events, {}, {})
-        await backfill.apply(self.user_id, SETTINGS)
-
-        plan = await self._survey(events, {}, {})
-        self.assertEqual(plan["movies"], [])
-
-    async def test_a_film_re_dated_at_the_source_moves_to_the_month_it_belongs_on(self):
-        """THE WHOLE JOURNEY OF THE BUG THIS WAS FOUND BY. A film watched in
-        February was dragged to April by a bad bulk import; the import was undone
-        at the source, which now reports February again. Re-importing has to put
-        it back on February — "earlier is not news" left it stranded on April,
-        where the month it belonged to could never see it and no re-run could
-        reach it."""
-        utc = ZoneInfo("UTC")
-        wrong = [_mv_event(72, "Dragged", 2026, "2026-04-30T00:00:00Z")]
-        await self._survey(wrong, {}, {})
-        await backfill.apply(self.user_id, SETTINGS)
-        state = await watch_history.load_state(self.user_id)
-        self.assertEqual(state["movies"]["movie:tmdb:72"]["watched_at"],
-                         "2026-04-30T00:00:00Z")
-
-        # The source is corrected and now reports the real day.
-        right = [_mv_event(72, "Dragged", 2026, "2026-02-14T00:00:00Z")]
-        plan = await self._survey(right, {}, {})
-        self.assertEqual([f["title"] for f in plan["movies"]], ["Dragged"],
-                         "a corrected date was not offered, so it could never be fixed")
-
-        await backfill.apply(self.user_id, SETTINGS)
-        state = await watch_history.load_state(self.user_id)
-        self.assertEqual(state["movies"]["movie:tmdb:72"]["watched_at"],
-                         "2026-02-14T00:00:00Z")
-        # And so it is February's film now, and April's no longer — which is the
-        # whole of what the viewer sees.
-        self.assertEqual(
-            [m["title"] for m in watch_history.movies_in_range(
-                state, *watch_history.month_bounds("2026-02"), utc)], ["Dragged"])
-        self.assertEqual(
-            watch_history.movies_in_range(
-                state, *watch_history.month_bounds("2026-04"), utc), [])
-
-    async def test_a_closed_month_that_gains_films_has_its_own_list_topped_up(self):
-        """Otherwise the plan says "February: 1 film" and February goes on
-        showing none — its verdicts stay settled, its record of what was
-        watched does not."""
-        events = [_ep_event(211, 1, 1, "2026-02-10T00:00:00Z")]
-        progress = {211: {1: {1: "2026-02-10T00:00:00Z"}}}
-        await self._survey(events, progress, {(211, 1): {"total": 1}})
-        await backfill.apply(self.user_id, SETTINGS)
-        before = await distrakt.load_month(self.user_id, "2026-02")
-        self.assertEqual(before.get("movies") or [], [])
-
-        events.append(_mv_event(72, "Topped Up", 2026, "2026-02-20T00:00:00Z"))
-        await self._survey(events, progress, {(211, 1): {"total": 1}})
-        await backfill.apply(self.user_id, SETTINGS)
-
-        after = await distrakt.load_month(self.user_id, "2026-02")
-        self.assertEqual([m["title"] for m in after["movies"]], ["Topped Up"])
-        self.assertTrue(after["closed"])
-        # its roster is untouched
-        self.assertEqual([s["ids"]["trakt"] for s in after["shows"]], [211])
 
     async def test_a_month_emptied_by_hand_can_be_built_again(self):
         """Taking the last row off a month leaves the MONTH behind, so judging
@@ -857,22 +788,25 @@ class AddingAFilmByHandTests(unittest.TestCase):
             return self.client.post("/api/distrakt/add-movie?year=2026&month=7",
                                     json={"q": title, "i": 0, "watched_on": watched_on})
 
-    def test_it_is_recorded_on_the_day_given(self):
+    def _plays(self):
+        return asyncio.run(db.fetch_all(
+            "SELECT source, watched_at FROM watch_plays WHERE user_id = ?", (self.user_id,)))
+
+    def test_it_is_recorded_on_the_day_given_as_the_apps_own_play(self):
+        """Not Trakt's: a play made here, which no service holds."""
         resp = self._add("2026-03-09")
         self.assertEqual(resp.status_code, 200, resp.text)
-        rows = asyncio.run(db.fetch_all(
-            "SELECT title, watched_at FROM distrakt_movie_watches WHERE user_id = ?",
-            (self.user_id,)))
-        self.assertEqual(len(rows), 1)
-        self.assertTrue(rows[0]["watched_at"].startswith("2026-03-09"))
+        row, = self._plays()
+        self.assertEqual(row["source"], "local")
+        self.assertEqual(watch_history.local_day(watch_history._stamp(row["watched_at"]),
+                                                 ZoneInfo("UTC")), "2026-03-09")
 
     def test_the_month_it_lands_in_follows_the_date_not_the_page(self):
         """Added while looking at July, watched in March: it is March's."""
         self._add("2026-03-09")
-        rows = asyncio.run(db.fetch_all(
-            "SELECT substr(watched_at, 1, 7) m FROM distrakt_movie_watches WHERE user_id = ?",
-            (self.user_id,)))
-        self.assertEqual(rows[0]["m"], "2026-03")
+        self.assertEqual([film["title"] for film in asyncio.run(
+            watch_history.films_in_month(self.user_id, "2026-03", ZoneInfo("UTC")))],
+                         ["Hand Added"])
 
     def test_a_closed_month_is_told_about_it(self):
         """A frozen month renders films from its own snapshot, so a film added
@@ -897,15 +831,13 @@ class AddingAFilmByHandTests(unittest.TestCase):
                 resp = self._add(day)
                 self.assertEqual(resp.status_code, 200)
                 self.assertIn("toast err", resp.text)
-        self.assertEqual(asyncio.run(db.fetch_all(
-            "SELECT 1 FROM distrakt_movie_watches WHERE user_id = ?", (self.user_id,))), [])
+        self.assertEqual(self._plays(), [])
 
 
 class RemovingAFilmTests(unittest.TestCase):
-    """Forgetting a film Trakt reported wrongly.
-
-    Unlike a show there is no roster row to take off — the watch record IS the
-    film — so this is the only way to correct one.
+    """Taking a film off the month on screen — a film a service reported wrongly
+    has no roster row to take off. No play is deleted, of any source: an open
+    month hides it, a frozen month edits its own list.
     """
     def setUp(self):
         migrated_db("backfill-rmfilm")
@@ -917,18 +849,20 @@ class RemovingAFilmTests(unittest.TestCase):
             access_token="user-token")))
         session = asyncio.run(auth.create_session(self.user_id))
         self.client.cookies.set(auth.COOKIE_NAME_SECURE, session)
-        asyncio.run(watch_history.record_movie_watches(self.user_id, [
-            {"ids": {"trakt": 91, "tmdb": 91}, "title": "Never Watched This", "year": 2011,
-             "watched_at": "2026-03-09T12:00:00Z"},
-            {"ids": {"trakt": 92, "tmdb": 92}, "title": "Did Watch This", "year": 2012,
-             "watched_at": "2026-03-11T12:00:00Z"},
-        ]))
+        asyncio.run(store_film_play(self.user_id, "movie:tmdb:91", "2026-03-09T12:00:00Z",
+                                    ids={"trakt": 91}, title="Never Watched This", year=2011))
+        asyncio.run(store_film_play(self.user_id, "movie:tmdb:92", "2026-03-11T12:00:00Z",
+                                    ids={"trakt": 92}, title="Did Watch This", year=2012))
 
     def tearDown(self):
         self.client.close()
         db.close_thread_connection()
 
-    def _remove(self, tmdb=91, month=7):
+    def _march(self) -> list[str]:
+        return [film["title"] for film in asyncio.run(
+            watch_history.films_in_month(self.user_id, "2026-03", ZoneInfo("UTC")))]
+
+    def _remove(self, tmdb=91, month=3):
         with patch("app.distrakt.routes._month_answer",
                    new=AsyncMock(return_value=Response(status_code=200))):
             return self.client.post(f"/api/distrakt/remove-movie?year=2026&month={month}",
@@ -952,16 +886,18 @@ class RemovingAFilmTests(unittest.TestCase):
         self.assertEqual([m["title"] for m in after["movies"]], ["Did Watch This"])
 
     def test_a_film_nothing_holds_is_still_refused(self):
+        self._closed_march([])
         with patch("app.distrakt.routes._month_answer", new=AsyncMock()) as answered:
             resp = self.client.post("/api/distrakt/remove-movie?year=2026&month=3",
                                     json={"key": "movie:tmdb:555"})
         self.assertIn("No such film on record", resp.text)
         answered.assert_not_awaited()
 
-    def test_it_forgets_only_that_film(self):
+    def test_it_takes_only_that_film_off_its_open_month_and_deletes_no_play(self):
         self.assertEqual(self._remove().status_code, 200)
-        state = asyncio.run(watch_history.load_state(self.user_id))
-        self.assertEqual([m["title"] for m in state["movies"].values()], ["Did Watch This"])
+        self.assertEqual(self._march(), ["Did Watch This"])
+        self.assertEqual(asyncio.run(db.fetch_value(
+            "SELECT COUNT(*) FROM watch_plays WHERE user_id = ?", (self.user_id,))), 2)
 
     def _closed_march(self, movies):
         asyncio.run(distrakt.add_month_record(self.user_id, "2026-03", {
@@ -1026,25 +962,14 @@ class RemovingAFilmTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertIn("No such film on record.", resp.text)
 
-    def test_the_removal_survives_an_ordinary_sync(self):
-        """The routine sweep only reaches back to where it last synced, so a film
-        forgotten from an earlier month is not quietly handed back on next load.
-        (An explicit backfill over that range WILL offer it again — Trakt still
-        reports it — but only in a plan that has to be confirmed.)"""
+    def test_the_removal_survives_a_pass_restating_the_play(self):
+        """The service still reports the film, and a pass restating that play
+        changes nothing about the month's hide: only a LATER play in the month
+        shows it again."""
         self._remove()
-
-        async def no_events(settings, start_at=None, limit=100, max_pages=50):
-            return []
-
-        with patch("app.providers.trakt.sync.fetch_last_activities", return_value={}), \
-             patch("app.providers.trakt.sync.fetch_history", side_effect=no_events), \
-             patch("app.providers.trakt.sync.fetch_play_counts",
-                   return_value=PlayCounts({}, False)), \
-             patch("app.providers.trakt.sync.fetch_progress_details", return_value={}):
-            asyncio.run(watch_history.sync(SETTINGS, self.user_id, today=date(2026, 7, 28)))
-
-        state = asyncio.run(watch_history.load_state(self.user_id))
-        self.assertNotIn("movie:tmdb:91", state["movies"])
+        asyncio.run(store_film_play(self.user_id, "movie:tmdb:91", "2026-03-09T12:00:00Z",
+                                    ids={"trakt": 91}))
+        self.assertEqual(self._march(), ["Did Watch This"])
 
 
 class BackfillRouteTests(unittest.TestCase):
@@ -1118,12 +1043,11 @@ class BackfillRouteTests(unittest.TestCase):
         asyncio.run(distrakt.add_month_record(self.user_id, "2026-02", {
             "ids": {"trakt": 900, "tmdb": 900}, "season": 1,
             "title": "Decided By Hand", "kind": distrakt.RecordKind.ABANDONED}))
-        # A film the sweep sees in that month and this account already has —
-        # which is what puts the month on the list at all. Written by a first
-        # run, so the second one finds it already recorded.
+        # A film the sweep sees in that month and this account already has as a
+        # stored play — which is what puts the month on the list at all.
+        asyncio.run(store_film_play(self.user_id, "movie:tmdb:71", "2026-02-14T00:00:00Z",
+                                    ids={"trakt": 71}))
         seen = [_mv_event(71, "Seen It", 2026, "2026-02-14T00:00:00Z")]
-        self._survey(seen)
-        self.client.post("/api/distrakt/backfill/apply", json={})
         html = self._survey(seen).text
 
         self.assertIn("<strong>2026-02</strong>", html)

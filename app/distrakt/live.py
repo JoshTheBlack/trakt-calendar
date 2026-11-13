@@ -692,7 +692,7 @@ def _apply_counts(show: dict, rec: dict, watched: dict[str, int], settings,
     it is one answer for the whole pass, not one per row.
 
     IT IS ALSO THE ORDER THE PRIMARY IS PICKED IN, and those are one fact rather
-    than two: `asked` arrives most-trusted first (watch_history.tracker_sources),
+    than two: `asked` arrives most-trusted first (watch_history.history_sources),
     so the service that decides is the first one this ACCOUNT trusts that has a
     number for this season. The registry's order is the fallback for a caller
     that did not say what it asked — a frozen month re-rendered, a test — and
@@ -850,13 +850,13 @@ async def compute_live_shows(user_id: int, records: list[dict], settings, fresh:
     if watched_lookup is None:
         with span("cls.sync+seasons", n=len(records), fresh=fresh):
             state, details = await asyncio.gather(
-                watch_history.sync_and_baseline(settings, user_id, records, force=fresh),
+                watch_history.current_state(settings, user_id, records, force=fresh),
                 fetch_season_details(settings, records, fresh=fresh,
                                      allow_degrade=allow_degrade, sources=sources,
                                      order=order),
             )
         # The floor a viewer set on a season they are re-watching is already
-        # applied: sync_and_baseline takes the roster and filters the state it
+        # applied: current_state takes the roster and filters the state it
         # returns, so every reader of it agrees. See its own note for why that
         # is there and not here.
         watched_lookup = watch_history.watched_map(state)
@@ -871,7 +871,7 @@ async def compute_live_shows(user_id: int, records: list[dict], settings, fresh:
         # already gone to the database. The other branch is handed it by the
         # caller that did the sync (`sources_read`), which keeps a pre-synced
         # call free of storage entirely.
-        sources_read = sources_read or await watch_history.tracker_sources(settings, user_id)
+        sources_read = sources_read or await watch_history.history_sources(settings, user_id)
     else:
         with span("cls.season_gather", n=len(records), fresh=fresh):
             details = await fetch_season_details(

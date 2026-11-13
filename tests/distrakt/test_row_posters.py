@@ -22,6 +22,7 @@ import re
 from html import unescape
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
+from zoneinfo import ZoneInfo
 
 from app import db
 from app import distrakt as distrakt_store
@@ -211,11 +212,8 @@ class RowPosterTests(MonthFragmentTestCase):
 class FilmRowPosterTests(MonthFragmentTestCase):
     """A watched film's row draws a picture by the same rules as a show's.
 
-    WHAT A FILM ROW HOLDS: the ids the reporting service gave, which the watch
-    store keeps only as that service's own id — the tmdb id lives in the KEY
-    (`movie:tmdb:N`), the identity the watch was filed under. So these films are
-    recorded with a tmdb id that comes back from the store without one, which is
-    the shape every real film row has."""
+    WHAT A FILM ROW HOLDS: the film's key (`movie:tmdb:N`, the identity its play
+    is filed under) and every id the title store knows it by."""
 
     drawn = RowPosterTests.drawn
     pictures = RowPosterTests.pictures
@@ -223,10 +221,13 @@ class FilmRowPosterTests(MonthFragmentTestCase):
     lookups = RowPosterTests.lookups
 
     def watch_one(self):
+        """The Matrix added by hand on the 1st, as the add-film route records it —
+        the words it was found by seeding the store."""
         year, month = self.current
-        asyncio.run(watch_history.record_movie_watches(self.user_id, [{
-            "ids": {"tmdb": 603, "trakt": 481}, "title": "The Matrix", "year": 1999,
-            "watched_at": f"{year:04d}-{month:02d}-01T12:00:00Z"}]))
+        asyncio.run(watch_history.record_film(
+            self.user_id, "movie:tmdb:603", {"tmdb": 603, "trakt": 481},
+            watch_history.watched_at_epoch(f"{year:04d}-{month:02d}-01T12:00:00Z"),
+            title="The Matrix", year=1999))
 
     def film_row(self, year=None, month=None) -> str:
         year, month = (year, month) if year else self.current
@@ -236,14 +237,13 @@ class FilmRowPosterTests(MonthFragmentTestCase):
         return re.search(r'<div class="distrakt-show-row distrakt-film-row.*?</div>',
                          html, re.S).group(0)
 
-    def test_a_film_row_keeps_no_tmdb_id_of_its_own(self):
-        # The premise the rest of this class stands on, measured rather than
-        # assumed: if the store starts keeping a film's tmdb id, the key fallback
-        # in routes._row_tmdb is no longer what these tests exercise.
+    def test_a_film_row_carries_the_ids_the_store_knows(self):
         self.watch_one()
-        state = asyncio.run(watch_history._load(self.user_id))
-        self.assertEqual(list(state["movies"]), ["movie:tmdb:603"])
-        self.assertNotIn("tmdb", state["movies"]["movie:tmdb:603"]["ids"])
+        film, = asyncio.run(watch_history.films_in_month(
+            self.user_id, "%04d-%02d" % self.current, ZoneInfo("UTC")))
+        self.assertEqual(film["key"], "movie:tmdb:603")
+        self.assertEqual((str(film["ids"].get("tmdb")), str(film["ids"].get("trakt"))),
+                         ("603", "481"))
 
     def test_the_calendars_own_picture_is_drawn_with_no_lookup(self):
         store(a_record("The Matrix", 603, Media.MOVIE, poster="https://media.trakt.tv/m.jpg"),
@@ -341,7 +341,7 @@ class FilmRowPosterTests(MonthFragmentTestCase):
         from app.providers.base import SourceUnavailable
         asyncio.run(artwork.record_poster_url("movie", 603, "trakt", "https://x/reg.jpg"))
         self.watch_one()
-        down = patch.object(watch_history, "sync_and_baseline",
+        down = patch.object(watch_history, "current_state",
                             AsyncMock(side_effect=SourceUnavailable("Could not reach Trakt")))
         calls, patched = self.lookups("https://x/found.jpg")
         with down, patched:

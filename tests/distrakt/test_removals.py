@@ -11,11 +11,9 @@ including the refusal (None) that a partially-read library produces.
 """
 from __future__ import annotations
 
-import inspect
 import unittest
 
 from app import distrakt
-from app.distrakt import watch_history
 from app.distrakt import lifecycle, removals, store
 from app.distrakt import routes as distrakt_routes
 from app.providers.base import ItemKey, Source
@@ -34,6 +32,16 @@ class _Port:
     async def fetch_library_ids(self, _settings):
         self.calls += 1
         return self.listing
+
+
+async def _check(user_id: int, port: _Port) -> int:
+    """One whole-library listing from `port`, recorded as a history pass records
+    it (removals.listed) — and a listing that could not be read whole (None)
+    recorded not at all, which is what the pass's raised read amounts to."""
+    held = await port.fetch_library_ids(SETTINGS)
+    if held is None:
+        return 0
+    return await removals.listed(user_id, Source.SIMKL, held, whole=True)
 
 
 async def once_listed(user_id: int, *ids: int, source: str = "simkl") -> None:
@@ -68,7 +76,7 @@ class MarkingWhatAServiceNoLongerListsTests(DistraktTestCase):
             ids={"tmdb": 901, "simkl": 999}))
         await once_listed(self.user_id, 222, 999)
 
-        self.assertEqual(await removals.check(SETTINGS, self.user_id, Source.SIMKL, port), 1)
+        self.assertEqual(await _check(self.user_id, port), 1)
         record = await self._record()
         self.assertEqual(record["missing_sources"], ["simkl"])
         self.assertEqual(record["season"], 1)
@@ -82,7 +90,7 @@ class MarkingWhatAServiceNoLongerListsTests(DistraktTestCase):
         await store.set_missing_sources(self.user_id, self.key, ["simkl"])
         self.assertEqual((await self._record())["missing_sources"], ["simkl"])
 
-        await removals.check(SETTINGS, self.user_id, Source.SIMKL, _Port({222: "s"}))
+        await _check(self.user_id, _Port({222: "s"}))
         self.assertEqual((await self._record())["missing_sources"], [])
 
     async def test_a_title_put_back_is_cleared_by_an_ordinary_read(self):
@@ -102,6 +110,20 @@ class MarkingWhatAServiceNoLongerListsTests(DistraktTestCase):
         cleared = await removals.clear_named(self.user_id, Source.SIMKL,
                                              [str(self.key)])
         self.assertEqual(cleared, 1)
+        self.assertEqual((await self._record())["missing_sources"], [])
+
+    async def test_a_partial_listing_from_a_pass_clears_by_the_services_own_id(self):
+        """What a history pass reports of a delta read: the service's own ids for
+        the titles its moved lists name. One the row carries clears its mark; a
+        listing of part of the library marks nothing."""
+        await self._listed(simkl=222)
+        await store.set_missing_sources(self.user_id, self.key, ["simkl"])
+        await once_listed(self.user_id, 222, 333)
+        self.assertEqual(await removals.listed(self.user_id, Source.SIMKL, ["222"],
+                                               whole=False), 1)
+        self.assertEqual((await self._record())["missing_sources"], [])
+        self.assertEqual(await removals.listed(self.user_id, Source.SIMKL, ["333"],
+                                               whole=False), 0)
         self.assertEqual((await self._record())["missing_sources"], [])
 
     async def test_clearing_leaves_another_services_mark_alone(self):
@@ -136,11 +158,11 @@ class MarkingWhatAServiceNoLongerListsTests(DistraktTestCase):
         await store.set_missing_sources(self.user_id, self.key, ["simkl"])
         port = _Port(None)
 
-        self.assertEqual(await removals.check(SETTINGS, self.user_id, Source.SIMKL, port), 0)
+        self.assertEqual(await _check(self.user_id, port), 0)
         self.assertEqual((await self._record())["missing_sources"], ["simkl"])
 
     async def test_a_listing_naming_none_of_our_titles_is_refused(self):
-        """The same shape as watch_history._may_retire_rows: a read that names not
+        """The same shape as the floor under a history pass's removals: a read that names not
         one held title has demonstrated nothing about the library it claims to
         describe. Believing it would mark an entire tracker as gone at a stroke."""
         await self._listed(simkl=222)
@@ -149,7 +171,7 @@ class MarkingWhatAServiceNoLongerListsTests(DistraktTestCase):
             ids={"tmdb": 901, "simkl": 333}))
 
         port = _Port({777: "a", 888: "b"})
-        self.assertEqual(await removals.check(SETTINGS, self.user_id, Source.SIMKL, port), 0)
+        self.assertEqual(await _check(self.user_id, port), 0)
         self.assertEqual((await self._record())["missing_sources"], [])
 
     async def test_an_empty_listing_is_refused_for_the_same_reason(self):
@@ -159,7 +181,7 @@ class MarkingWhatAServiceNoLongerListsTests(DistraktTestCase):
         that may simply be broken."""
         await self._listed(simkl=222)
         self.assertEqual(
-            await removals.check(SETTINGS, self.user_id, Source.SIMKL, _Port({})), 0)
+            await _check(self.user_id, _Port({})), 0)
         self.assertEqual((await self._record())["missing_sources"], [])
 
     async def test_one_services_answer_leaves_the_others_mark_alone(self):
@@ -172,7 +194,7 @@ class MarkingWhatAServiceNoLongerListsTests(DistraktTestCase):
             ids={"tmdb": 901, "simkl": 999}))
         await once_listed(self.user_id, 222, 999)
 
-        await removals.check(SETTINGS, self.user_id, Source.SIMKL,
+        await _check(self.user_id,
                              _Port({999: "other"}))
         self.assertEqual(sorted((await self._record())["missing_sources"]),
                          ["simkl", "trakt"])
@@ -186,7 +208,7 @@ class MarkingWhatAServiceNoLongerListsTests(DistraktTestCase):
             tmdb=901, season=1, kind=distrakt.RecordKind.KEEPUP,
             ids={"tmdb": 901, "simkl": 999}))
 
-        await removals.check(SETTINGS, self.user_id, Source.SIMKL, _Port({999: "x"}))
+        await _check(self.user_id, _Port({999: "x"}))
         self.assertEqual((await self._record())["missing_sources"], [])
 
     async def test_every_season_of_one_title_is_marked_together(self):
@@ -202,7 +224,7 @@ class MarkingWhatAServiceNoLongerListsTests(DistraktTestCase):
             ids={"tmdb": 901, "simkl": 999}))
         await once_listed(self.user_id, 222, 999)
 
-        await removals.check(SETTINGS, self.user_id, Source.SIMKL, _Port({999: "x"}))
+        await _check(self.user_id, _Port({999: "x"}))
         marked = [r for r in await store.user_records(self.user_id)
                   if r["missing_sources"]]
         self.assertEqual(sorted(r["season"] for r in marked), [1, 2, 3])
@@ -218,8 +240,8 @@ class MarkingWhatAServiceNoLongerListsTests(DistraktTestCase):
         port = _Port({999: "x"})
         await once_listed(self.user_id, 222, 999)
 
-        self.assertEqual(await removals.check(SETTINGS, self.user_id, Source.SIMKL, port), 1)
-        self.assertEqual(await removals.check(SETTINGS, self.user_id, Source.SIMKL, port), 0)
+        self.assertEqual(await _check(self.user_id, port), 1)
+        self.assertEqual(await _check(self.user_id, port), 0)
 
     async def test_a_title_no_listing_ever_named_is_never_marked(self):
         """THE BUG, MEASURED ON THE OWNER'S ACCOUNT. A row carries a service's id
@@ -232,7 +254,7 @@ class MarkingWhatAServiceNoLongerListsTests(DistraktTestCase):
         await distrakt.add_user_record(self.user_id, a_record(
             tmdb=901, season=1, kind=distrakt.RecordKind.KEEPUP,
             ids={"tmdb": 901, "simkl": 999}))
-        await removals.check(SETTINGS, self.user_id, Source.SIMKL, _Port({999: "x"}))
+        await _check(self.user_id, _Port({999: "x"}))
         self.assertEqual((await self._record())["missing_sources"], [])
 
     async def test_a_mark_on_a_title_no_listing_ever_named_is_cleared(self):
@@ -242,7 +264,7 @@ class MarkingWhatAServiceNoLongerListsTests(DistraktTestCase):
         await distrakt.add_user_record(self.user_id, a_record(
             tmdb=901, season=1, kind=distrakt.RecordKind.KEEPUP,
             ids={"tmdb": 901, "simkl": 999}))
-        await removals.check(SETTINGS, self.user_id, Source.SIMKL, _Port({999: "x"}))
+        await _check(self.user_id, _Port({999: "x"}))
         self.assertEqual((await self._record())["missing_sources"], [])
 
     async def test_a_title_listed_once_and_then_gone_stays_marked(self):
@@ -253,9 +275,9 @@ class MarkingWhatAServiceNoLongerListsTests(DistraktTestCase):
         await distrakt.add_user_record(self.user_id, a_record(
             tmdb=901, season=1, kind=distrakt.RecordKind.KEEPUP,
             ids={"tmdb": 901, "simkl": 999}))
-        await removals.check(SETTINGS, self.user_id, Source.SIMKL, _Port({222: "a", 999: "x"}))
+        await _check(self.user_id, _Port({222: "a", 999: "x"}))
         for _pass in range(2):
-            await removals.check(SETTINGS, self.user_id, Source.SIMKL, _Port({999: "x"}))
+            await _check(self.user_id, _Port({999: "x"}))
             self.assertEqual((await self._record())["missing_sources"], ["simkl"])
 
 
@@ -271,7 +293,7 @@ class WhatEveryListingNamedIsKeptTests(DistraktTestCase):
             ids={"tmdb": 901, "simkl": 999}))
         await once_listed(self.user_id, 222)
 
-        await removals.check(SETTINGS, self.user_id, Source.SIMKL, _Port({999: "x", 333: "y"}))
+        await _check(self.user_id, _Port({999: "x", 333: "y"}))
 
         self.assertEqual(await removals._ever_listed(self.user_id, "simkl"), {222, 333, 999})
 
@@ -290,10 +312,10 @@ class WhatEveryListingNamedIsKeptTests(DistraktTestCase):
         await distrakt.add_user_record(self.user_id, a_record(
             tmdb=901, season=1, kind=distrakt.RecordKind.KEEPUP,
             ids={"tmdb": 901, "simkl": 999}))
-        await removals.check(SETTINGS, self.user_id, Source.SIMKL, _Port({222: "a", 999: "x"}))
+        await _check(self.user_id, _Port({222: "a", 999: "x"}))
         await db.execute("DELETE FROM api_cache")
 
-        await removals.check(SETTINGS, self.user_id, Source.SIMKL, _Port({999: "x"}))
+        await _check(self.user_id, _Port({999: "x"}))
 
         record = next(r for r in await store.user_records(self.user_id)
                       if str(store.record_key(r)) == "show:tmdb:900")
@@ -324,7 +346,7 @@ class APassThatMarksMostOfATrackerSaysSoTests(DistraktTestCase):
         # One of the four is still listed, so the answer is believable.
         port = _Port({500: "still-here"})
         with self.assertLogs("app.distrakt.removals", level="WARNING") as caught:
-            changed = await removals.check(SETTINGS, self.user_id, Source.SIMKL, port)
+            changed = await _check(self.user_id, port)
         self.assertEqual(changed, 3)
         said = " ".join(caught.output)
         self.assertIn("names only 1 of the 4", said)
@@ -338,56 +360,7 @@ class APassThatMarksMostOfATrackerSaysSoTests(DistraktTestCase):
         port = _Port({500: "a", 501: "b", 502: "c"})
         with self.assertNoLogs("app.distrakt.removals", level="WARNING"):
             self.assertEqual(
-                await removals.check(SETTINGS, self.user_id, Source.SIMKL, port), 1)
-
-
-class RefreshAsksWhatEachServiceStillHoldsTests(unittest.IsolatedAsyncioTestCase):
-    """PRESSING REFRESH RE-RUNS THE REMOVAL CHECK, and it used to be the one thing
-    refresh specifically did not do.
-
-    The check is expensive — a whole library listing — so ordinary passes are
-    gated on the service saying outright that something was removed. `force` was
-    excluded from that on the reasoning that pressing refresh says nothing about a
-    title having left. True of the beacon, wrong about the button: a mark is not a
-    control, it clears only when a service names the title again, and a bounded
-    read never names a title that has not moved. So a mark made wrongly outlived
-    every ordinary pass, and the control that says "look again" was the one
-    control that did not.
-    """
-
-    def _decide(self, *, force, removed_moved, can_list):
-        """The condition itself, which is where the decision lives. Driving the
-        whole sync would need a source whose port offers a cheap listing, and
-        Trakt's does not — so the test would be about Simkl's wiring rather than
-        about when a refresh asks."""
-        stored = {"ep_removed": "A", "mv_removed": "A"}
-        beacons = {"ep_removed": "B" if removed_moved else "A", "mv_removed": "A"}
-        port = object()
-        if can_list:
-            port = type("P", (), {"fetch_library_ids": lambda self, s: None})()
-        return ((force or watch_history._removed_changed(stored, beacons))
-                and getattr(port, "fetch_library_ids", None) is not None)
-
-    async def test_a_refresh_asks_even_though_no_beacon_moved(self):
-        self.assertTrue(self._decide(force=True, removed_moved=False, can_list=True))
-
-    async def test_an_ordinary_pass_still_waits_for_the_beacon(self):
-        """The gate has to keep doing its job or every page load pays for a whole
-        library listing."""
-        self.assertFalse(self._decide(force=False, removed_moved=False, can_list=True))
-        self.assertTrue(self._decide(force=False, removed_moved=True, can_list=True))
-
-    async def test_a_source_that_cannot_list_cheaply_is_never_asked(self):
-        """Including on a refresh: there is nothing to ask it FOR. The full
-        re-baseline is what covers such a source."""
-        self.assertFalse(self._decide(force=True, removed_moved=True, can_list=False))
-
-    def test_the_condition_under_test_is_the_one_that_ships(self):
-        """A hand-built copy of a condition is a test of the copy. This reads the
-        source and fails if the shipped line stops matching the shape above."""
-        source = inspect.getsource(watch_history._sync_one)
-        self.assertIn("(force or _removed_changed(stored, beacons))", source)
-        self.assertIn('getattr(port, "fetch_library_ids", None) is not None', source)
+                await _check(self.user_id, port), 1)
 
 
 class TheMarkSurvivesAnOrdinaryWriteTests(DistraktTestCase):

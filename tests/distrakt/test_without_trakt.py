@@ -511,7 +511,7 @@ class ADegradedRefreshKeepsTheListOnTheScreenTests(AppTestCase):
         # whichever of its calls was the one to raise.
         with patch("app.calendar.cache.read_month", new=AsyncMock(return_value=([], None))), \
              patch("app.distrakt.rollover.history_records", AsyncMock(return_value=[])), \
-             patch("app.distrakt.watch_history.sync_and_baseline", _boom):
+             patch("app.distrakt.watch_history.current_state", _boom):
             return tracker_month(self.user_id, today.year, today.month, fresh=True)
 
     def test_the_row_is_still_there(self):
@@ -1074,7 +1074,7 @@ class AddRoutesAskWhoeverKnowsTheTitleTests(AppTestCase):
         with _quiet_sources(), self._network() as network, \
              patch("app.providers.simkl.detail.fetch_season_detail", simkl_call), \
              patch("app.providers.trakt.detail.fetch_season_detail", trakt_call), \
-             patch("app.distrakt.watch_history.baseline_show", AsyncMock(return_value=None)),              self._picked(self.SIMKL_ONLY_IDS, "Shingeki no Kyojin Season 3"):
+             patch("app.distrakt.watch_history.refresh_title", AsyncMock(return_value=[])),              self._picked(self.SIMKL_ONLY_IDS, "Shingeki no Kyojin Season 3"):
             self.client.post("/api/distrakt/add?year=2026&month=8",
                              json={"q": "aot", "key": "show:tmdb:1429", "season": 3})
         trakt_call.assert_not_awaited()
@@ -1105,7 +1105,7 @@ class AddRoutesAskWhoeverKnowsTheTitleTests(AppTestCase):
         with _quiet_sources(), \
              patch("app.providers.simkl.detail.fetch_season_detail", simkl_call), \
              patch("app.providers.trakt.detail.fetch_season_detail", trakt_call), \
-             patch("app.distrakt.watch_history.baseline_show", AsyncMock(return_value=None)),              self._picked({"trakt": 1388, "tmdb": 1396}, "Breaking Bad", "AMC"):
+             patch("app.distrakt.watch_history.refresh_title", AsyncMock(return_value=[])),              self._picked({"trakt": 1388, "tmdb": 1396}, "Breaking Bad", "AMC"):
             self.client.post("/api/distrakt/add?year=2026&month=8",
                              json={"q": "bb", "key": "show:tmdb:1396", "season": 3})
         simkl_call.assert_not_awaited()
