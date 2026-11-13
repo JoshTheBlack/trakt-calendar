@@ -411,15 +411,34 @@ class AnOrdinaryPassTests(TraktPassTestCase):
         self.assertEqual(len([ask for ask in trakt.asked if "/shows/400" in ask]), 4)
         self.assertIn("5", sink.ids())
 
-    async def test_a_title_the_log_touched_keeps_no_count(self):
+    async def test_a_title_the_log_touched_keeps_an_unsettled_count(self):
         """Trakt's counter can lag its log by seconds, and a count stored mid-lag
         could equal the count after the plays were taken away again."""
         trakt, sink, kept = await self._filled(_log(10))
         trakt.events.append(episode(88, 103, 3, 1, T0 + 20 * 3600))
         trakt.gate["episodes"]["watched_at"] = "b"
         kept = await self.run_pass(sink, kept, PassMode.NEWS)
-        self.assertNotIn("103", kept["counts"]["show"])
-        self.assertIn("104", kept["counts"]["show"])
+        self.assertEqual(kept["counts"]["show"]["103"], history._UNSETTLED)
+        self.assertEqual(kept["counts"]["show"]["104"], 2)
+
+    async def test_a_new_titles_plays_all_removed_before_the_next_pass_go(self):
+        """A title new to the log, its count not trusted yet, then every play of
+        it removed at Trakt before the next pass: it is in neither the counts that
+        pass compares with nor its sweep — unless the count it was kept with says
+        it is unsettled, which the vanished title still differs from."""
+        trakt, sink, kept = await self._filled(_log(10))
+        new = episode(88, 555, 1, 1, T0 + 20 * 3600)
+        trakt.events.append(new)
+        trakt.gate["episodes"]["watched_at"] = "b"
+        kept = await self.run_pass(sink, kept, PassMode.NEWS)
+        self.assertIn("88", sink.ids())
+        trakt.events.remove(new)
+        trakt.gate["episodes"]["watched_at"] = "c"
+        trakt.asked.clear()
+        kept = await self.run_pass(sink, kept, PassMode.NEWS)
+        self.assertNotIn("88", sink.ids())
+        self.assertTrue([ask for ask in trakt.asked if ask.startswith("users/me/history/shows/555")])
+        self.assertNotIn("555", kept["counts"]["show"])
 
     async def test_a_sweep_that_lost_a_page_keeps_the_previous_gate_and_counts(self):
         trakt, sink, kept = await self._filled(_log(10))

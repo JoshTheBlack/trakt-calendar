@@ -85,6 +85,13 @@ PASS_GET_BURST = transport.GET_BURST // 2
 # missed. What it reads again is stored as itself, which writes nothing.
 _OVERLAP_SECONDS = 86_400
 
+# The count a NEWS pass keeps for a title whose count it could not trust (a new
+# play the counter may not show yet, or a re-read that failed): one no sweep
+# reports, so the next sweep finds it moved whatever it says — and finds it moved
+# too when the title is gone from the sweep, which a title with no count kept at
+# all would not be (`_news`).
+_UNSETTLED = -1
+
 # One pacer per person, keyed by a digest of their token like transport's own
 # buckets, and dropped once full for the same reason (a token rotates; the
 # process runs for weeks).
@@ -365,15 +372,18 @@ async def _news(settings: Settings, sink: HistorySink, kept: dict) -> dict:
     # began with: Trakt's counter can lag its log by seconds (MEASURED, a season
     # marked watched appeared in the log at once and in the count some seconds
     # later), and a count stored mid-lag could equal the count after the plays
-    # were taken away again, so that change would never be seen. With no count
-    # kept, the next sweep re-reads the title. The day read again is not new: its
-    # titles' counts were settled by the pass that first saw it, and dropping them
-    # would re-read every title watched in the last day on every pass.
+    # were taken away again, so that change would never be seen. Such a title
+    # keeps `_UNSETTLED` rather than no count: dropped, a title whose every play
+    # was then removed before the next pass would be in neither that pass's
+    # previous counts nor its sweep, `_moved` would never name it, and its plays
+    # would stand until a whole re-read. The day read again is not new: its
+    # titles' counts were settled by the pass that first saw it, and re-reading
+    # them would re-read every title watched in the last day on every pass.
     if not all(sweep.complete for sweep in counts.values()):
         return {**kept, "counts": before}
     touched = {(play.media, play.own_id) for play in found
                if newest is None or (play.watched_at or 0) > newest} | unread
     return {"gate": gate,
-            "counts": {media: {own: plays for own, plays in sweep.counts.items()
-                               if (media, own) not in touched}
+            "counts": {media: {**{own: plays for own, plays in sweep.counts.items()},
+                               **{own: _UNSETTLED for kind, own in touched if kind == media}}
                        for media, sweep in counts.items()}}
