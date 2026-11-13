@@ -134,6 +134,21 @@ class HistorySourcesTests(PlaysTestCase):
         with self.assertRaises(providers.UnknownHistorySource):
             providers.history_source("tmdb")
 
+    async def test_the_apps_own_plays_are_stored(self):
+        """A source no catalogue's group stands for — the app's own plays, of a
+        show as of a film — is stored by the same writer, its title named by the
+        key it was made on and its episode as stated (it names no season of any
+        title, so nothing re-files it)."""
+        written = await plays.upsert(self.user_id, providers.LOCAL_HISTORY, [
+            plays.Play("a", "show", T, ids={"tmdb": 70}, title_key="show:tmdb:70",
+                       season=2, number=3),
+            plays.Play("b", "movie", T, ids={"tmdb": 603}, title_key="movie:tmdb:603")],
+            news=False)
+        self.assertEqual(written.inserted, 2)
+        self.assertEqual({(row["title_key"], row["season"], row["number"])
+                          for row in await self.stored()},
+                         {("show:tmdb:70", 2, 3), ("movie:tmdb:603", None, None)})
+
     async def test_the_writers_refuse_an_unknown_source(self):
         with self.assertRaises(providers.UnknownHistorySource):
             await plays.upsert(self.user_id, "plex", [trakt_play(1, 7, 1, 1)], news=False)

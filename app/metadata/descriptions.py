@@ -1405,7 +1405,9 @@ def listed_seasons(conn: db.Connection, source: str, media: str, own_id: Any, *,
 # season it is. A service declares the columns or never says (`names_seasons`).
 
 def names_seasons(source: str) -> bool:
-    return groups.has(tables.SEASONS, str(source), "named")
+    # A history source with no group in the store — the app's own plays — is no
+    # catalogue and names no season of anything.
+    return str(source) in groups.sources() and groups.has(tables.SEASONS, str(source), "named")
 
 
 def write_named(conn: db.Connection, source: str,
