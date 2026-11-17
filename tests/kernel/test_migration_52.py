@@ -62,5 +62,13 @@ class Migration52Tests(unittest.TestCase):
         self.assertEqual(found["ix_watch_plays_fresh"], 1)
         self.assertEqual({"ix_watch_plays_title", "ix_watch_plays_own"} - set(found), set())
 
+    def test_a_sweep_names_the_account_it_read(self):
+        """The account's id and, beside it, what it was called — the second is
+        what a viewer is asked about when a different account is linked, and
+        nothing else keeps it once the identity row is replaced."""
+        columns = {row["name"]: row["notnull"] for row in
+                   self.conn.execute("PRAGMA table_info(watch_sweeps)")}
+        self.assertEqual((columns["account_id"], columns["account_label"]), (1, 0))
+
     def test_running_again_changes_nothing(self):
         self.assertEqual(self.migrate(), 52)

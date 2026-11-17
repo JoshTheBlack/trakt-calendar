@@ -4925,7 +4925,12 @@ CREATE INDEX ix_login_attempts_lookup ON login_attempts(key_type, key_value, att
 # reads: which service account was swept (a different one is a question for
 # the viewer, never a silent replace), whether the first fill has completed
 # (until it has, that source is read from the tables it replaces), and when the
-# last pass ran. What only one service's pass keeps between passes is
+# last pass ran. `account_label` is what that account was called when a pass
+# last read it (the linked identity's display name, NULL where it had none): the
+# identity row is the only other place the name lives, and linking a different
+# account replaces that row, so the question "replace <old>'s plays with
+# <new>'s?" could otherwise name the old account only by its id — a Trakt UUID
+# means nothing to the person asked. What only one service's pass keeps between passes is
 # `port_json`, which the generic pass never reads — the split Capabilities
 # makes elsewhere between what the app asks of every service and what a service
 # keeps to itself. Keyed by an account, not a title: no holder.
@@ -4959,6 +4964,7 @@ CREATE TABLE watch_sweeps (
     user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     source       TEXT    NOT NULL,
     account_id   TEXT    NOT NULL,
+    account_label TEXT,
     completed_at INTEGER,
     passed_at    INTEGER,
     port_json    TEXT,

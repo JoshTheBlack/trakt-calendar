@@ -852,6 +852,39 @@ BACKUP (schema 6) carries the plays only this app holds (each source's
 hides with the month rows; a service's plays are never in it and a restore leaves
 them alone.
 
+**Deleting a stored history is only ever the viewer's own act, pressed twice;
+unlinking stops every call and deletes nothing unless asked.** Three ways in, one
+delete (`app/distrakt/history_forgetting.py`'s `forget`): the account page's unlink
+with "also delete my <service> watch history here" ticked; the tracker's Replace
+question; and "Forget <service>'s history" in its settings for an unlinked
+service. EACH IS TWO PRESSES (`app/auth/second_press.py`): the first writes
+nothing and is answered with `_second_press.html`'s dialog carrying a token sealed
+for exactly that question — viewer, act, service, its accounts and the count shown
+— and only a request carrying the token acts, read against what is true NOW (a
+count that moved is asked again). The unlink route reads any request carrying a
+`forget:` box as a first press, whatever else it carries, so no one request both
+asks and deletes (tests/auth/test_unlink_and_forget.py, mutation-checked). AUTH
+NAMES NO FEATURE: what an unlink leaves is DECLARED INTO
+`app/auth/unlink_consequences.py` (held / stop / forget) and app/main.py registers
+the tracker's; `identities.unlink_identity` — every unlink, the admin's too —
+calls each declaration's `stop`, which stops a running pass
+(`history_passes.stop`). The delete runs in bounded turns of ONE statement
+(`metadata.plays.forget`, rows read before the lock), then one last fixed turn
+taking the source's pass row, its old cursor and its old record
+(`history_passes.drop_sweep`, `watch_history.forget_old_record`) — the old record
+too, or a source with no pass row would be read from it again; it holds the source
+(`history_passes.forgetting`) so no pass writes meanwhile, and cut short it leaves
+the rest for the next press. MEASURED on a copy of dev: 26,362 plays in 0.39 s,
+27 turns, median 6.8 ms and at most 92 ms each. A DIFFERENT ACCOUNT linked at a
+service than its history was read from (`watch_sweeps.account_id`, its name kept
+in `account_label`) is WITHHELD (`history_passes.withheld`): no pass, no title
+re-read, no tracker port (`watch_history.tracker_ports`), so its old plays read as
+an unlinked source's, until the Replace question — drawn on every month, and as
+the month itself when no source is left to read — is answered. Relinking the SAME
+account is the ordinary news pass. Trakt's terms ask that access stops when
+authorization is withdrawn; it does, and keeping what was already read is the
+viewer's choice, with Forget beside it.
+
 **The calendar cache stores the UNFILTERED window once per (endpoint, 7 days),
 holding EVERY source's records as ROWS.** There is no stored window object: a
 versioned compressed envelope with a `PAYLOAD_VERSION` used to live here, and it

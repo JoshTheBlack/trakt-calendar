@@ -319,6 +319,17 @@ def _old_rows(conn: db.Connection, user_id: int, sources: list[str], keys: set[s
         entry["seasons"].setdefault(str(season), {})[source] = episodes
 
 
+def forget_old_record(conn: db.Connection, user_id: int, source: str) -> None:
+    """Inside a forget's transaction: the tracker's old record of `source` for
+    `user_id` deleted with its plays. It is the same history, an older copy, and
+    a source with no finished first read is read FROM it — so a forgotten source
+    whose old rows stayed would come straight back the moment its plays were
+    gone. Two statements, however many rows."""
+    for table in ("distrakt_show_progress", "distrakt_movie_watches"):
+        conn.execute(f"DELETE FROM {table} WHERE user_id = ? AND COALESCE(source, ?) = ?",
+                     (user_id, _OLD_DEFAULT_SOURCE, str(source)))
+
+
 def _old_films(conn: db.Connection, user_id: int, sources: list[str], movies: dict) -> None:
     if not sources:
         return
@@ -1394,10 +1405,17 @@ async def tracker_ports(settings, user_id: int) -> list:
     USABLE CREDENTIAL FOR: `auth.viewer.settings_for_user` builds it by replacing
     every source's token with THIS account's own, so a source configured on it is
     one this account has an identity for.
+
+    LESS A SOURCE LINKED TO ANOTHER ACCOUNT THAN ITS HISTORY WAS READ FROM
+    (history_passes.withheld): nothing is asked of the new account until the
+    viewer has answered whether its history replaces the old one, and meanwhile
+    the old account's plays read as an unlinked source's — counted, and marked
+    as nobody asked.
     """
     prefs = await source_prefs.load(user_id)
+    withheld = await history_passes.withheld(user_id)
     linked = frozenset(str(source) for source, provider in providers.registered().items()
-                       if provider.is_configured(settings))
+                       if provider.is_configured(settings) and str(source) not in withheld)
     ports = providers.for_tracker_ports(prefs, linked, settings)
     order = prefs.tracker_order([source for source, _port in ports])
     return sorted(ports, key=lambda pair: order.index(str(pair[0])))

@@ -1048,11 +1048,20 @@ def _epoch_of(watched_at) -> int | None:
     return int(moment.timestamp())
 
 
-async def mark_swept(user_id: int, source: str, *, account: str = "account") -> None:
+async def mark_swept(user_id: int, source: str, *, account: str | None = None) -> None:
     """`source`'s first read of `user_id`'s history as finished — from then on the
     tracker reads that source from its stored plays (watch_history's module
-    docstring), as it does on any instance once its first pass has run."""
+    docstring), as it does on any instance once its first pass has run.
+
+    Read from the account linked at `source` now, as a real pass is (`account`
+    names another): a row naming a different account than the one linked is the
+    tracker's Replace question, and the source is asked nothing until it is
+    answered (history_passes.withheld)."""
     from app import db
+    if account is None:
+        account = await db.fetch_value(
+            "SELECT provider_user_id FROM linked_identities WHERE user_id = ? AND provider = ?",
+            (user_id, source)) or "account"
     await db.execute(
         "INSERT INTO watch_sweeps (user_id, source, account_id, completed_at, passed_at) "
         "VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id, source) DO UPDATE SET "

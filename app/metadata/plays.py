@@ -465,6 +465,56 @@ async def newest(user_id: int, source: str) -> int | None:
 
 
 # ---------------------------------------------------------------------------
+# a source's plays forgotten — only ever the viewer's own, confirmed act
+# ---------------------------------------------------------------------------
+
+# Both answered by the (user_id, source, own_id) index's leading columns.
+_COUNT_SQL = "SELECT COUNT(*) FROM watch_plays WHERE user_id = ? AND source = ?"
+_NEXT_ROWIDS_SQL = ("SELECT json_group_array(rowid) FROM (SELECT rowid FROM watch_plays "
+                    "WHERE user_id = ? AND source = ? LIMIT ?)")
+_FORGET_SQL = ("DELETE FROM watch_plays WHERE user_id = ? AND source = ? "
+               "AND rowid IN (SELECT value FROM json_each(?))")
+
+
+async def count(user_id: int, source: str) -> int:
+    """How many plays `source` has stored for `user_id`."""
+    def read(conn: db.Connection) -> int:
+        (found,) = conn.execute(_COUNT_SQL, (int(user_id), str(source))).fetchone()
+        return int(found)
+    return await db.run(read)
+
+
+async def forget(user_id: int, source: str) -> int:
+    """Every play `source` has stored for `user_id` deleted, and how many went.
+
+    IN BOUNDED TURNS, like every write here: which rows go is read BEFORE the
+    lock — the next `TURN_PLAYS` of them — and a turn is a transaction of ONE
+    statement deleting exactly those, through the writer queue, so a whole history
+    (26k plays for one real viewer) never holds the write lock for more than a
+    turn and the count of statements never grows with it. The rows a turn names
+    are re-checked against the viewer and the source as it deletes them, so a
+    row gone or re-filed meanwhile is simply not there to delete.
+
+    CUT SHORT, IT LEAVES WHAT IT HAD NOT REACHED and calling it again finishes:
+    nothing here is undone by stopping half way, and nothing is half-written.
+    Who may call it is the caller's question — deleting a history is only ever
+    the viewer's own, twice-confirmed act (app/auth/second_press.py)."""
+    def next_rows(conn: db.Connection) -> list[int]:
+        (found,) = conn.execute(_NEXT_ROWIDS_SQL,
+                                (int(user_id), str(source), TURN_PLAYS)).fetchone()
+        return json.loads(found)
+
+    def delete(rows: list[int]):
+        return lambda conn: conn.execute(
+            _FORGET_SQL, (int(user_id), str(source), json.dumps(rows))).rowcount
+
+    gone = 0
+    while rows := await db.run(next_rows):
+        gone += await db.transaction(delete(rows))
+    return gone
+
+
+# ---------------------------------------------------------------------------
 # what a reader asks of what is stored — inside the caller's read (db.run)
 # ---------------------------------------------------------------------------
 

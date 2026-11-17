@@ -419,6 +419,26 @@ hx-post="{{ url }}{{ month_query }}" hx-json-enc hx-vals='{{ vals | tojson }}'
 </div>
 {% endmacro %}
 
+{# A SERVICE LINKED TO ANOTHER ACCOUNT THAN ITS HISTORY WAS READ FROM. Nothing is
+   read from the new account until this is answered, and it has one answer,
+   Replace, so it has no ✗: it stands, above every other question, until pressed.
+   Replace deletes the old account's plays, so it is pressed twice — this press
+   only asks (its answer is the "are you sure?" dialog, into the row's own slot),
+   and only that dialog's button deletes (_distrakt_history_step.html). The
+   sentence is the server's (history_forgetting.replacing). #}
+{% macro replace_row(question) %}
+<div class="distrakt-unknown-row">
+    <span class="distrakt-unknown-text">{{ question.sentence }}</span>
+    <span class="distrakt-row-actions">
+        <button type="button" class="btn-ghost small"
+                hx-post="/api/distrakt/history/replace{{ month_query }}" hx-json-enc
+                hx-vals='{{ {"source": question.source} | tojson }}'
+                hx-target="#replaceStep-{{ question.source }}" hx-swap="innerHTML">Replace</button>
+        <span id="replaceStep-{{ question.source }}"></span>
+    </span>
+</div>
+{% endmacro %}
+
 {# A question the history pull raised that only the viewer can settle. Thin on
    purpose: it says only what the history event itself said, because the season
    lookup that would fill in counts and dates is exactly the cost this row exists

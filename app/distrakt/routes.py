@@ -30,8 +30,8 @@ from urllib.parse import quote
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
-from . import (arrival, backfill, counts, discord_fmt, episode_progress, history_passes,
-               lifecycle, live, post_memo, prefs, rollover, slug_repair, tracker_settings,
+from . import (arrival, backfill, counts, discord_fmt, episode_progress, history_forgetting,
+               history_passes, lifecycle, live, post_memo, prefs, rollover, slug_repair, tracker_settings,
                unsettled, watch_history, watchlist_writes)
 # The data layer is reached through this package's own public surface, the same
 # names an outside caller uses, rather than through the six modules those names
@@ -39,7 +39,7 @@ from . import (arrival, backfill, counts, discord_fmt, episode_progress, history
 # tracker `load_month` or `compute_live_shows` lives in.
 from .. import distrakt as distrakt_store
 from .. import auth, authz, chrome, clock, db, details_panel, metadata, providers, route_params
-from ..auth import AuthLevel, viewer
+from ..auth import AuthLevel, second_press, viewer
 from ..calendar import share_highlights, share_links
 from ..config import load_settings
 from ..metadata import identity as title_identity
@@ -1765,7 +1765,20 @@ async def _month_answer(request: Request, user_id: int, year: int, month: int,
                                                      force_fresh=force_fresh)
     if point_at is not None and payload.get("ok"):
         _point_at(payload, *point_at)
+    # A service linked to another account than its history was read from: asked on
+    # every month, since it is about the history every month reads, and until the
+    # viewer answers (history_forgetting.replacing).
+    replacing = await history_forgetting.replacing(user_id)
     if not payload.get("ok"):
+        if replacing:
+            # NO SOURCE CAN BE ASKED BECAUSE EVERY ONE WAITS ON THIS QUESTION — a
+            # viewer whose one service is now another account. The question is
+            # then all the month can draw, and answering it is what lets the
+            # month be read; refusing with "not configured" would leave them no
+            # way to answer it at all.
+            return templates.TemplateResponse(request, "_distrakt_replacing.html", {
+                "request": request, "replacing": replacing,
+                "month_query": f"?year={year}&month={month}"})
         # The one payload shape that is not a month: no source can be asked at
         # all. There is nothing to draw, so it is said and the list is left alone.
         return _month_refusal(request, payload.get("error") or "Not configured")
@@ -1790,6 +1803,7 @@ async def _month_answer(request: Request, user_id: int, year: int, month: int,
         {**_month_context(request, payload, year, month, emojis, default_emoji, settings,
                           message=message, ok=ok, pictures=pictures, is_admin=user.is_admin,
                           network_logos=network_logos, featured=featured),
+         "replacing": replacing,
          "overlays": overlays})
 
 
@@ -2534,6 +2548,120 @@ async def api_distrakt_history_reread(request: Request):
     message = tracker_settings.reread_sentence(started, busy)
     return await _settings_answer(request, user_id, settings, "history", message,
                                   history_message=message)
+
+
+# ---------------------------------------------------------------------------
+# deleting a source's history: Replace and Forget, each pressed twice
+# ---------------------------------------------------------------------------
+# THE FIRST PRESS ONLY ASKS. It names the source and nothing else, writes
+# nothing, and is answered with the second-press dialog (_second_press.html)
+# carrying a token sealed for exactly what it asked about (app/auth/second_press.py).
+# THE SECOND PRESS carries that token, and the token is the only thing that lets a
+# request delete: it must still name this viewer, this act, this source, the same
+# accounts and the same number of plays, read again now. Anything else is asked
+# again or refused, and deletes nothing.
+
+_WATCH_HISTORY = history_forgetting.CONSEQUENCE.name
+
+
+def _plays(count: int) -> str:
+    return f"{count:,} play{'' if count == 1 else 's'}"
+
+
+def _second_step(request: Request, year: int, month: int, step: dict) -> Response:
+    """The "are you sure?" a first press is answered with, and nothing else."""
+    return templates.TemplateResponse(request, "_distrakt_history_step.html", {
+        "request": request, "step": step, "month_query": f"?year={year}&month={month}"})
+
+
+@guard.post("/api/distrakt/history/replace", AuthLevel.DISTRAKT_APPROVED)
+async def api_distrakt_history_replace(request: Request):
+    """The answer to "your account at <service> changed — replace its history?".
+
+    First press (`source` alone): the question again, as "are you sure?", into
+    the row's own slot. Second press (`source` and the token, `confirm`): the
+    old account's plays deleted in bounded turns, its first read of the new
+    account started behind the answer, and the month drawn again."""
+    user_id = await _distrakt_user_id(request)
+    data = await authz.json_body(request)
+    source = str(data.get("source") or "")
+    asked = next((question for question in await history_forgetting.replacing(user_id)
+                  if question.source == source), None)
+    year, month = _viewed_month(request)
+    settings = await viewer.settings_for_user(user_id)
+    if asked is None:
+        # Answered already, in another tab, or the link changed again.
+        return await _month_answer(request, user_id, year, month, settings,
+                                   message="There is nothing to replace any more.", ok=False)
+    press = second_press.Press(user_id, "replace", source, asked.accounts,
+                               {_WATCH_HISTORY: asked.count})
+    token = str(data.get("confirm") or "")
+    if not token or not second_press.holds(token, press):
+        label = providers.history_sources()[source].label
+        return _second_step(request, year, month, step={
+            "id": f"replaceAsk-{source}", "kind": "replace", "source": source,
+            "token": second_press.mint(press),
+            "heading": f"Replace your {label} history?",
+            "sentence": (("That question has expired or changed; here it is as it stands. "
+                          if token else "")
+                         + f"{_plays(asked.count)} read from your previous {label} account "
+                         f"will be deleted here, and your {label} account's whole history "
+                         "read in their place. This can't be undone."),
+            "detail": (f"{label} keeps the old account's own copy. The new history takes a "
+                       "minute or two to read, and the page carries on meanwhile."),
+            "confirm": "Replace"})
+    gone = await history_forgetting.replace(settings, user_id, source)
+    label = providers.history_sources()[source].label
+    return await _month_answer(
+        request, user_id, year, month, settings,
+        message=f"Deleted {_plays(gone)}; reading your {label} history now.")
+
+
+@guard.post("/api/distrakt/history/forget", AuthLevel.DISTRAKT_APPROVED)
+async def api_distrakt_history_forget(request: Request):
+    """"Forget <service>'s history" from the settings dialog, for a service the
+    viewer has unlinked and is done with: every play it left here deleted, and no
+    other source's touched — the app's own plays and every other service's stay.
+
+    First press (`source` alone): "are you sure?", into the history section's
+    slot. Second press (with the token, `confirm`): deleted in bounded turns, and
+    the section and the month drawn again. Retire is the other answer to a
+    service left behind, and it deletes nothing."""
+    user_id = await _distrakt_user_id(request)
+    data = await authz.json_body(request)
+    source = str(data.get("source") or "")
+    settings = await viewer.settings_for_user(user_id)
+    linked = {str(row["provider"]) for row in await auth.list_identities(user_id)}
+    held = dict(await history_forgetting.forgettable(user_id, linked))
+    if source not in held:
+        message = "There is nothing of that service's to forget."
+        return await _settings_answer(request, user_id, settings, "history", message,
+                                      history_message=message)
+    sweep = (await history_passes.sweeps(user_id)).get(source)
+    press = second_press.Press(user_id, "forget", source,
+                               (sweep.account_id if sweep else "",), {_WATCH_HISTORY: held[source]})
+    token = str(data.get("confirm") or "")
+    if not token or not second_press.holds(token, press):
+        year, month = _viewed_month(request)
+        label = providers.history_sources()[source].label
+        return _second_step(request, year, month, step={
+            "id": f"forgetAsk-{source}", "kind": "forget", "source": source,
+            "token": second_press.mint(press),
+            "heading": f"Forget your {label} history?",
+            "sentence": (("That question has expired or changed; here it is as it stands. "
+                          if token else "")
+                         + f"{_plays(held[source])} read from {label} will be deleted here. "
+                         "This can't be undone."),
+            "detail": (f"{label} keeps its own copy; getting it back means linking it again "
+                       "and reading it all again. Nothing from any other service is touched."),
+            "confirm": "Forget"})
+    gone = await history_forgetting.forget(user_id, source)
+    label = providers.history_sources()[source].label
+    message = f"Deleted {_plays(gone)} of your {label} history."
+    # A section answered with no refusal also asks the page for its month again
+    # (`_settings_answer`): the rows that counted these plays count them no more.
+    return await _settings_answer(request, user_id, settings, "history", "",
+                                  history_message=message, history_ok=True)
 
 
 async def _watchlists_answer(request: Request, user_id: int, settings, *,
@@ -3759,7 +3887,7 @@ async def api_distrakt_abandon(request: Request):
         # drops the show there only if this was its last season on the tracker.
         # Taking it back needs nothing here: that is an arrival like any other.
         _departing(request, user_id, key, watchlist_writes.Departure.ABANDON)
-        show = await _live_form_source(settings, placed.record, season,
+        show = await _live_form_source(settings, user_id, placed.record, season,
                                        await live.totals_order(user_id))
         rec = await lifecycle.give_up(
             user_id, show, month=acted_month,
@@ -4217,7 +4345,8 @@ async def api_distrakt_rewatch_complete(request: Request):
                                point_at=(key, season), message="Recorded as completed")
 
 
-async def _live_form_source(settings, record: dict, season: int, order=None) -> dict:
+async def _live_form_source(settings, user_id: int, record: dict, season: int,
+                            order=None) -> dict:
     """`record` merged with what the provider says about it right now, for the
     abandoned form that is about to be frozen.
 
@@ -4245,6 +4374,10 @@ async def _live_form_source(settings, record: dict, season: int, order=None) -> 
     form = {**record, **detail, "season": season}
     source_id = (record.get("ids") or {}).get("trakt")
     if not (settings and getattr(settings, "trakt_configured", False)) or source_id is None:
+        return form
+    # A Trakt linked to another account than the history was read from is asked
+    # nothing until the viewer answers the Replace question (history_passes.withheld).
+    if "trakt" in await history_passes.withheld(user_id):
         return form
     try:
         watched = await trakt_sync.fetch_watched_map(settings, [source_id])

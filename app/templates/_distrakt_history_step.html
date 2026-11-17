@@ -1,0 +1,22 @@
+{% import '_second_press.html' as second %}
+{% import '_distrakt_rows.html' as row with context %}
+{# "ARE YOU SURE?" FOR DELETING ONE SOURCE'S HISTORY — the answer to the first
+   press of the tracker's Replace (`step.kind` "replace") or of Forget in its
+   settings ("forget"), drawn into that control's own slot. Nothing has been
+   deleted; only this dialog's button, carrying the token the server sealed for
+   exactly this question, can (routes: api_distrakt_history_replace, _forget).
+
+   ITS ANSWER REPLACES WHAT HOLDS THE SLOT — the month list for a Replace, the
+   history section for a Forget — which takes the dialog with it. #}
+{% call second.dialog(step.id, step.heading, step.sentence, step.detail) %}
+{%- set vals = {'source': step.source, 'confirm': step.token} %}
+{%- if step.kind == 'replace' %}
+<button type="button" class="btn-primary danger"
+        {{ row.month_post('/api/distrakt/history/replace', vals) }}>{{ step.confirm }}</button>
+{%- else %}
+<button type="button" class="btn-primary danger"
+        hx-post="/api/distrakt/history/forget" hx-json-enc
+        hx-vals='{{ vals | tojson }}'
+        hx-target="#settingsHistory" hx-swap="outerHTML">{{ step.confirm }}</button>
+{%- endif %}
+{% endcall %}

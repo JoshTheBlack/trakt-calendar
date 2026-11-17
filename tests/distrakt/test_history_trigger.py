@@ -79,6 +79,20 @@ class APageLoadStartsTheViewersPassesTests(AppTestCase):
         self.assertEqual(self.client.get("/me").status_code, 200)
         self.assertEqual(self.started, [])
 
+    def test_a_viewer_whose_tracker_access_was_withdrawn_starts_nothing_and_keeps_plays(self):
+        import asyncio
+
+        from app import db
+        from app.metadata import plays
+        from tests.distrakt.test_history_passes import trakt_play
+        asyncio.run(plays.upsert(self.viewer, "trakt", [trakt_play(1, 7, 1)], news=False))
+        asyncio.run(db.execute("UPDATE users SET distrakt_approved = 0 WHERE id = ?",
+                               (self.viewer,)))
+        self.sign_in_as(self.viewer)
+        self.assertEqual(self.client.get("/me").status_code, 200)
+        self.assertEqual(self.started, [])
+        self.assertEqual(asyncio.run(plays.count(self.viewer, "trakt")), 1)
+
     def test_a_page_nobody_signed_in_to_starts_nothing(self):
         self.client.get("/login")
         self.assertEqual(self.started, [])

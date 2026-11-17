@@ -1153,7 +1153,7 @@ class TheLastTwoTraktOnlySeasonLookupsTests(unittest.IsolatedAsyncioTestCase):
         simkl_call = AsyncMock(return_value=dict(self.SEASON))
         with patch("app.providers.simkl.detail.fetch_season_detail", simkl_call):
             form = await distrakt_routes._live_form_source(
-                SIMKL_CATALOGUE_ONLY, dict(self.SIMKL_RECORD), 3)
+                SIMKL_CATALOGUE_ONLY, 1, dict(self.SIMKL_RECORD), 3)
         self.assertEqual(form["total"], 12)
         self.assertEqual(form["premiere"], "7/23")
         self.assertEqual(form["watched"], 4)
@@ -1168,5 +1168,22 @@ class TheLastTwoTraktOnlySeasonLookupsTests(unittest.IsolatedAsyncioTestCase):
                    AsyncMock(return_value=dict(self.SEASON, season=3))), \
              patch("app.providers.trakt.sync.fetch_watched_map",
                    AsyncMock(return_value={(7, 3): 9})):
-            form = await distrakt_routes._live_form_source(settings, record, 3)
+            form = await distrakt_routes._live_form_source(settings, 1, record, 3)
         self.assertEqual(form["watched"], 9)
+
+    async def test_a_trakt_linked_to_another_account_is_not_asked(self):
+        """Linked to a different account than its history was read from, Trakt
+        is asked nothing until the viewer answers the Replace question: the
+        record's own number stands."""
+        settings = Settings(trakt_client_id="cid", trakt_access_token="tok")
+        record = {"media": "show", "ids": {"trakt": 7, "tmdb": 1}, "season": 3,
+                  "title": "Silo", "watched": 4, "total": 8}
+        watched = AsyncMock(return_value={(7, 3): 9})
+        with patch("app.providers.trakt.detail.fetch_season_detail",
+                   AsyncMock(return_value=dict(self.SEASON, season=3))), \
+             patch("app.providers.trakt.sync.fetch_watched_map", watched), \
+             patch("app.distrakt.history_passes.withheld",
+                   AsyncMock(return_value=frozenset({"trakt"}))):
+            form = await distrakt_routes._live_form_source(settings, 1, record, 3)
+        self.assertEqual(form["watched"], 4)
+        watched.assert_not_awaited()

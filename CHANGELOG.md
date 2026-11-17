@@ -4,6 +4,9 @@ All notable changes to this project are documented here. Format loosely follows 
 
 ## 🏷️ [1.3.1] - UNRELEASED
 
+### Added
+- 🔗 **Unlinking a service can also delete the watch history read from it**, after a second "are you sure?". Left unticked, the history stays — and unlinking stops every call to the service either way.
+
 ### Fixed
 - 🐢 **The app no longer stalls for a third of a second every minute** — 1.3.0 missed one cause.
 - 🔧 **Smaller fixes:**
@@ -13,7 +16,7 @@ All notable changes to this project are documented here. Format loosely follows 
 ### 🥚
 - Letting something go no longer has it ask, on a fresh look, about what you'd watched before you did.
 - When a list elsewhere is full, what didn't fit is tried again each day, so making room is enough.
-- Everything you've watched is now kept close at hand, caught up as you wander about, and is what it counts from — readable again from scratch whenever you like. A film you add yourself is yours rather than borrowed from elsewhere, taking one off a month only takes it off that month, and a backup carries just what nothing else could give back. Any title you've watched now shows it when you look closer — how many times, and on which days — while a calendar you share still shows only which episodes.
+- Everything you've watched is now kept close at hand, caught up as you wander about, and is what it counts from — readable again from scratch whenever you like. A film you add yourself is yours rather than borrowed from elsewhere, taking one off a month only takes it off that month, and a backup carries just what nothing else could give back. Any title you've watched now shows it when you look closer — how many times, and on which days — while a calendar you share still shows only which episodes. A history from a service you've left can be let go of, and one from a newly linked account waits for you to say it replaces the old.
 - An evening's watching is dated that evening everywhere, rather than the next morning in some places.
 - Something is finished the day you'd seen all of it — watching a bit again later no longer moves it — and when you pick it up again you're shown each time through to choose from, rather than a date to type. One evening noted twice now counts once.
 

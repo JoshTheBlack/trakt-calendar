@@ -277,7 +277,12 @@ DECLARED_EDGES: dict[tuple[str, str], Edge] = {
         "layer every feature may depend on rather than in the tracker"),
     (DISTRAKT, AUTH): Edge(
         "a tracker month belongs to one signed-in person, and every read of their "
-        "viewing authenticates as them through auth/viewer.py's settings_for_user"),
+        "viewing authenticates as them through auth/viewer.py's settings_for_user. "
+        "What an unlink leaves of their watch history is DECLARED INTO auth "
+        "(auth/unlink_consequences.py, registered by main.py) rather than reached "
+        "from it, because auth may name no feature; and deleting a source's history "
+        "takes the second press auth/second_press.py seals, the one implementation "
+        "the account page's unlink also uses"),
     (RANKER, AUTH): Edge(
         "a board belongs to one signed-in person, and the board's search asks the "
         "services with that person's settings through auth/viewer.py — the one "

@@ -42,17 +42,26 @@ seen by the tracker, and are news. So a play made between the release and the
 first read finishing still raises its question.
 
 A NEW SERVICE ACCOUNT IS NOT READ OVER AN OLD ONE. A row records the account it
-read (the linked identity's own id); a viewer who links a different account at a
-service is asked before that account's history replaces the other, and nothing is
-read from it until they answer.
+read (the linked identity's own id, and what it was called); a viewer who links
+a different account at a service is asked before that account's history
+replaces the other (`changed_accounts`, the tracker's Replace question), and
+nothing is read from it until they answer — no pass, no title re-read, and no
+other reach the tracker makes through that source (`withheld`).
+
+FORGETTING A SOURCE'S HISTORY HOLDS THE SOURCE (`forgetting`): any pass running
+is stopped and waited out, and none starts until the delete is done, because a
+pass writing plays while they are being deleted would leave half of a history
+nobody asked for. Unlinking stops a running pass too (`stop`) — the link is
+withdrawn, and a pass holding the token in memory would otherwise read on.
 """
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from datetime import date, datetime, timezone
 from typing import Any, NamedTuple
 
@@ -75,21 +84,24 @@ RETRY_SECONDS = 300
 
 class Sweep(NamedTuple):
     """A viewer's row for one source: the service account read, when its first
-    read finished (None while it runs), when the last pass ran, and what the port
-    keeps between passes — which nothing here reads."""
+    read finished (None while it runs), when the last pass ran, what the port
+    keeps between passes — which nothing here reads — and what the account was
+    called when it was last read (None where it had no name)."""
     account_id: str
     completed_at: int | None
     passed_at: int | None
     kept: dict | None
+    account_label: str | None = None
 
 
 async def sweeps(user_id: int) -> dict[str, Sweep]:
     """Every row of `user_id`'s, by source."""
     rows = await db.fetch_all(
-        "SELECT source, account_id, completed_at, passed_at, port_json FROM watch_sweeps "
-        "WHERE user_id = ?", (user_id,))
+        "SELECT source, account_id, account_label, completed_at, passed_at, port_json "
+        "FROM watch_sweeps WHERE user_id = ?", (user_id,))
     return {str(row["source"]): Sweep(str(row["account_id"]), row["completed_at"],
-                                      row["passed_at"], _kept(row["port_json"]))
+                                      row["passed_at"], _kept(row["port_json"]),
+                                      row["account_label"])
             for row in rows}
 
 
@@ -105,10 +117,49 @@ def _kept(document: str | None) -> dict | None:
     return parsed if isinstance(parsed, dict) else None
 
 
-async def _accounts(user_id: int) -> dict[str, str]:
+class Account(NamedTuple):
+    """A linked service account: its own id, and what it is called."""
+    id: str
+    label: str | None
+
+
+async def _accounts(user_id: int) -> dict[str, Account]:
     """The service account each linked service is, by service."""
-    return {str(row["provider"]): str(row["provider_user_id"])
+    return {str(row["provider"]): Account(str(row["provider_user_id"]),
+                                          row["display_name"] or None)
             for row in await auth.list_identities(user_id)}
+
+
+class Changed(NamedTuple):
+    """A source whose stored history is another account's than the one linked
+    now: the account read (id, name) and the one linked (id, name)."""
+    source: str
+    read: Account
+    linked: Account
+
+
+async def changed_accounts(user_id: int) -> list[Changed]:
+    """Every source whose stored history was read from a different account at
+    the service than the one `user_id` has linked there now, in declared order —
+    the tracker asks the viewer about each before anything is read from the new
+    account. A source not linked at all is not here: its history is simply an
+    unlinked source's."""
+    held, accounts = await sweeps(user_id), await _accounts(user_id)
+    out = []
+    for source in providers.history_sources():
+        sweep, account = held.get(source), accounts.get(source)
+        if sweep is not None and account is not None and sweep.account_id != account.id:
+            out.append(Changed(source, Account(sweep.account_id, sweep.account_label), account))
+    return out
+
+
+async def withheld(user_id: int) -> frozenset[str]:
+    """The sources nothing may be asked of for `user_id` until they answer the
+    question `changed_accounts` raises: linked, but to another account than the
+    one their history was read from. Every reach the tracker makes into a
+    service's record of the viewer asks this (watch_history.tracker_ports), so
+    linking a different account calls nothing until the viewer has chosen."""
+    return frozenset(changed.source for changed in await changed_accounts(user_id))
 
 
 async def _handed_until(user_id: int, source: str) -> int | None:
@@ -206,7 +257,7 @@ class _Sink:
 # ---------------------------------------------------------------------------
 
 async def _run(settings, user_id: int, source: str, port, mode: PassMode,
-               sweep: Sweep | None, account: str,
+               sweep: Sweep | None, account: Account,
                title: tuple[str, str] | None = None) -> bool:
     """One pass, its row written after it — or, with `title` (media, the
     source's own id), that one title's re-read, which is news like a NEWS pass
@@ -215,8 +266,9 @@ async def _run(settings, user_id: int, source: str, port, mode: PassMode,
     read is logged and False, its row as the pass last confirmed."""
     if sweep is None:
         await db.execute(
-            "INSERT INTO watch_sweeps (user_id, source, account_id) VALUES (?, ?, ?) "
-            "ON CONFLICT(user_id, source) DO NOTHING", (user_id, source, account))
+            "INSERT INTO watch_sweeps (user_id, source, account_id, account_label) "
+            "VALUES (?, ?, ?, ?) ON CONFLICT(user_id, source) DO NOTHING",
+            (user_id, source, account.id, account.label))
     sink = _Sink(user_id, source, mode,
                  await _handed_until(user_id, source) if mode is PassMode.FIRST else None)
     kept = sweep.kept if sweep else None
@@ -239,9 +291,9 @@ async def _run(settings, user_id: int, source: str, port, mode: PassMode,
         now = db.now()
         completed = now if mode is PassMode.FIRST else sweep.completed_at
         await db.execute(
-            "UPDATE watch_sweeps SET account_id = ?, completed_at = ?, passed_at = ?, "
-            "port_json = ? WHERE user_id = ? AND source = ?",
-            (account, completed, now, json.dumps(kept), user_id, source))
+            "UPDATE watch_sweeps SET account_id = ?, account_label = ?, completed_at = ?, "
+            "passed_at = ?, port_json = ? WHERE user_id = ? AND source = ?",
+            (account.id, account.label, completed, now, json.dumps(kept), user_id, source))
     else:
         await sink.checkpoint(kept)
     written = sink.written
@@ -275,6 +327,9 @@ class _State:
         # A viewer whose check is under way — None between a page asking for one
         # and its answer having gone, when the check's task starts.
         self.checking: dict[int, asyncio.Task | None] = {}
+        # The (viewer, source) pairs whose history is being deleted: no pass
+        # starts for one until the delete is done (`forgetting`).
+        self.forgetting: set[tuple[int, str]] = set()
 
     def prune(self, now: float) -> None:
         for key in [key for key, at in self.failed.items() if at + RETRY_SECONDS <= now]:
@@ -297,7 +352,7 @@ def _state() -> _State:
 
 
 def _start(settings, user_id: int, source: str, port, mode: PassMode,
-           sweep: Sweep | None, account: str,
+           sweep: Sweep | None, account: Account,
            title: tuple[str, str] | None = None) -> asyncio.Task:
     state = _state()
     task = asyncio.ensure_future(_run(settings, user_id, source, port, mode, sweep, account,
@@ -321,6 +376,66 @@ def _start(settings, user_id: int, source: str, port, mode: PassMode,
 
     task.add_done_callback(ended)
     return task
+
+
+async def _awaited(task: asyncio.Task) -> bool:
+    """A pass's task waited for: True when it finished, False when it could not
+    read, raised (logged where it ended) or was stopped (`stop`). Only a stop of
+    THE PASS reads as False — the waiter's own cancellation still cancels it."""
+    try:
+        return bool(await asyncio.shield(task))
+    except asyncio.CancelledError:
+        current = asyncio.current_task()
+        if not task.cancelled() or (current is not None and current.cancelling()):
+            raise
+        return False
+    except Exception:  # logged where the pass ended; a waiting page reads the rest
+        return False
+
+
+async def stop(user_id: int, source: str) -> None:
+    """Stop the pass running for `user_id`'s `source`, if one is, and wait for it
+    to have stopped — the link it reads through has been withdrawn. A first read
+    cut here resumes from what it kept, should the same account be linked
+    again; a whole re-read cut here changed what its finished turns wrote."""
+    running = _state().running.get((user_id, source))
+    if running is None:
+        return
+    running.task.cancel()
+    await _awaited(running.task)
+    logger.info("history pass: %s %s for user %s stopped — the link was withdrawn",
+                source, running.mode, user_id)
+
+
+@contextlib.asynccontextmanager
+async def forgetting(user_id: int, source: str) -> AsyncIterator[None]:
+    """Hold `user_id`'s `source` for a delete of its history: any pass running is
+    stopped first, and none starts — no page's, no Refresh's, no title re-read —
+    until the block is done. In process, like every pass's own lock."""
+    state = _state()
+    key = (user_id, source)
+    state.forgetting.add(key)
+    try:
+        await stop(user_id, source)
+        yield
+    finally:
+        state.forgetting.discard(key)
+        state.failed.pop(key, None)
+        # The viewer's quiet time assumed this source's clock; it has none now.
+        state.quiet_until.pop(user_id, None)
+
+
+def drop_sweep(conn: db.Connection, user_id: int, source: str) -> None:
+    """Inside a forget's last turn: `source`'s row for `user_id` gone, and the
+    tracker's old cursor for it — so the next account linked there is read from
+    the start, as a first read, and nothing it reads is mistaken for news the old
+    record had already handed over (`_handed_until`)."""
+    conn.execute("DELETE FROM watch_sweeps WHERE user_id = ? AND source = ?",
+                 (user_id, source))
+    conn.execute(
+        "UPDATE distrakt_watch_state SET cursors_json = json_remove(cursors_json, ?) "
+        "WHERE user_id = ? AND json_valid(cursors_json)",
+        (f'$."{source}"', user_id))
 
 
 def _due_at(sweep: Sweep | None, failed_at: float | None) -> float:
@@ -356,12 +471,13 @@ async def ensure_current(settings, user_id: int, *, force: bool = False,
     for source, port in remote:
         key = (user_id, source)
         account, sweep = accounts.get(source), held.get(source)
-        if account is None:
+        if account is None or key in state.forgetting:
             continue
-        if sweep is not None and sweep.account_id != account:
+        if sweep is not None and sweep.account_id != account.id:
             # The viewer has linked a different account at this service. Its
-            # history replaces the stored one only when they say so, and nothing
-            # is read from it until then — said once, not on every page.
+            # history replaces the stored one only when they say so (the
+            # tracker's Replace question, `changed_accounts`), and nothing is
+            # read from it until then — said once, not on every page.
             logging_setup.once(logger, logging.WARNING,
                                "history pass: user %s's %s account is not the one its "
                                "history was read from — nothing read until they choose",
@@ -388,11 +504,7 @@ async def ensure_current(settings, user_id: int, *, force: bool = False,
     unreadable: list[str] = []
     if wait:
         for source, task in waiting:
-            try:
-                finished = await asyncio.shield(task)
-            except Exception:  # logged where the pass ended; a waiting page reads the rest
-                finished = False
-            if not finished:
+            if not await _awaited(task):
                 unreadable.append(source)
     return unreadable
 
@@ -407,9 +519,10 @@ async def reread_whole(settings, user_id: int) -> tuple[list[str], list[str]]:
     held, accounts = await sweeps(user_id), await _accounts(user_id)
     for source, port in providers.remote_history(settings):
         account, sweep = accounts.get(source), held.get(source)
-        if account is None or sweep is None or sweep.account_id != account:
+        if account is None or sweep is None or sweep.account_id != account.id:
             continue
-        if (user_id, source) in state.running or sweep.completed_at is None:
+        if ((user_id, source) in state.running or (user_id, source) in state.forgetting
+                or sweep.completed_at is None):
             busy.append(source)
             continue
         _start(settings, user_id, source, port, PassMode.WHOLE, sweep, account)
@@ -435,29 +548,24 @@ async def reread_title(settings, user_id: int, media: str, ids: Mapping[str, Any
     for source, port in providers.remote_history(settings):
         own = (ids or {}).get(source)
         account, sweep = accounts.get(source), held.get(source)
-        if (own in (None, "") or account is None or sweep is None
-                or sweep.completed_at is None or sweep.account_id != account):
-            continue
         key = (user_id, source)
+        if (own in (None, "") or account is None or sweep is None or key in state.forgetting
+                or sweep.completed_at is None or sweep.account_id != account.id):
+            continue
         while (running := state.running.get(key)) is not None and running.mode is PassMode.NEWS:
-            try:
-                await asyncio.shield(running.task)
-            except Exception:  # logged where that pass ended; this re-read still runs
-                pass
+            await _awaited(running.task)
             # What the pass just kept is what the re-read carries on from — and
-            # reading it is a wait, during which another pass may have started.
-            sweep = (await sweeps(user_id)).get(source) or sweep
-        if key in state.running:
+            # reading it is a wait, during which another pass may have started,
+            # or the source been unlinked or forgotten.
+            sweep = (await sweeps(user_id)).get(source)
+        if (key in state.running or key in state.forgetting or sweep is None
+                or sweep.account_id != account.id):
             continue
         waiting.append((source, _start(settings, user_id, source, port, PassMode.NEWS, sweep,
                                        account, (str(media), str(own)))))
     unreadable: list[str] = []
     for source, task in waiting:
-        try:
-            finished = await asyncio.shield(task)
-        except Exception:  # logged where the re-read ended
-            finished = False
-        if not finished:
+        if not await _awaited(task):
             unreadable.append(source)
     return unreadable
 

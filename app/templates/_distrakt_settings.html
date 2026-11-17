@@ -141,24 +141,47 @@
    hourly, which reads what CHANGED; this reads everything each linked service
    holds and stores exactly that, so a play deleted there goes here too. It runs
    behind the page — a large history is minutes of a service's allowance — and
-   the answer says whether it started or what it is waiting for. #}
+   the answer says whether it started or what it is waiting for.
+
+   FORGETTING A SERVICE YOU HAVE UNLINKED, beside "Count history from" above it:
+   retiring a service stops its plays counting and keeps them; forgetting deletes
+   them here, for good, and is offered only for a service no longer linked (a
+   linked one is forgotten by unlinking it, where the account page asks). It is
+   pressed twice — this button only asks, answered with the "are you sure?"
+   dialog into its own slot (_distrakt_history_step.html), whose button deletes. #}
 {% macro history(panel) %}
-{% if panel.rereadable %}
-<div class="auth-list" id="settingsHistory">
+{#- ALWAYS DRAWN, hidden when it has nothing to offer or say: a press here is
+    answered with this section, and the press that forgets the last service in it
+    would otherwise answer with nothing — no section left for its sentence, or for
+    the next answer to land in. -#}
+<div class="auth-list" id="settingsHistory"
+     {%- if not (panel.rereadable or panel.forgettable or history_message) %} hidden{% endif %}>
   <div class="row source-row">
     <span class="label">Watch history</span>
     <div class="row-main">
+      {% if panel.rereadable %}
       <button type="button" class="btn-ghost" hx-post="/api/distrakt/history/reread" hx-json-enc
               hx-target="#settingsHistory" hx-swap="outerHTML">Re-read my whole history</button>
       <p class="auth-sub">Reads everything {{ panel.rereadable | map(attribute='label') | join(' and ') }}
         {{ 'holds' if panel.rereadable | length == 1 else 'hold' }} again and replaces what is
         stored here, so plays you deleted there go here too. It takes a minute or two, and
         the page carries on meanwhile.</p>
-      <span class="auth-error" role="status">{{ history_message }}</span>
+      {% endif %}
+      {% for entry in panel.forgettable %}
+      <div class="settings-forget">
+        <button type="button" class="btn-ghost danger" hx-post="/api/distrakt/history/forget"
+                hx-json-enc hx-vals='{{ {"source": entry.source} | tojson }}'
+                hx-target="#forgetStep-{{ entry.source }}" hx-swap="innerHTML">Forget {{ entry.label }}'s history</button>
+        <span id="forgetStep-{{ entry.source }}"></span>
+        <p class="auth-sub">{{ '{:,}'.format(entry.count) }} play{{ '' if entry.count == 1 else 's' }}
+          from {{ entry.label }}, which is no longer linked, are still stored here. Forgetting
+          deletes them; nothing from any other service is touched.</p>
+      </div>
+      {% endfor %}
+      <span class="auth-error{{ ' is-ok' if history_ok }}" role="status">{{ history_message }}</span>
     </div>
   </div>
 </div>
-{% endif %}
 {% endmacro %}
 
 {# THE DEFAULT EMOJI, the code a network with none of its own posts as. The

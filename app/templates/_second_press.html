@@ -1,0 +1,37 @@
+{# THE SECOND PRESS OF A DELETE NOBODY CAN TAKE BACK — the account page's
+   "unlink and delete my watch history", the tracker's Replace and its Forget all
+   ask it here, in one dialog.
+
+   IT IS THE ANSWER TO THE FIRST PRESS, AND THE FIRST PRESS DID NOTHING ELSE. The
+   server draws it with the token the confirming button carries
+   (app/auth/second_press.py) — the one thing that lets a request delete — so
+   the delete is unreachable from any page that was not first answered with
+   this question.
+
+   ESCAPE, THE BACKDROP AND CANCEL ALL CLOSE IT AND SEND NOTHING: a modal
+   `<dialog closedby="any">` delivered `data-open-modal` (only script can put a
+   dialog nobody pressed into the top layer — static/js/ui.js) and removed when it
+   closes (`data-modal-discard`), so a question left unanswered is not lying in
+   the page to be answered later.
+
+   The caller supplies the button that deletes — where it posts and what its
+   answer replaces are the surface's; a surface's answer replaces the slot this
+   dialog was drawn into, which takes the dialog with it. #}
+{% macro dialog(id, heading, sentence, detail='') %}
+<dialog id="{{ id }}" class="modal-overlay" closedby="any" data-open-modal data-modal-discard>
+<div class="modal narrow">
+<div class="modal-head">
+<h2>{{ heading }}</h2>
+<button type="button" class="modal-close" command="close" commandfor="{{ id }}" aria-label="Cancel">&times;</button>
+</div>
+<div class="modal-body">
+<p>{{ sentence }}</p>
+{%- if detail %}<p class="auth-sub">{{ detail }}</p>{% endif %}
+</div>
+<div class="modal-foot">
+<button type="button" class="btn-ghost" command="close" commandfor="{{ id }}" autofocus>Cancel</button>
+{{ caller() }}
+</div>
+</div>
+</dialog>
+{% endmacro %}

@@ -49,6 +49,7 @@ from .auth import secrets_backfill
 from .auth import simkl_routes
 from .auth import tmdb_routes
 from .auth import trakt_routes
+from .auth import unlink_consequences
 from .calendar import cache as calendar_cache
 from .calendar import enrich as calendar_enrich
 from .calendar import entries as calendar_entries
@@ -57,6 +58,7 @@ from .calendar import query as calendar_query
 from .calendar import routes as calendar_routes
 from .calendar import share_card_cache
 from .calendar import share_routes
+from .distrakt import history_forgetting as distrakt_history_forgetting
 from .distrakt import history_trigger as distrakt_history_trigger
 from .distrakt import routes as distrakt_routes
 from .integrations import routes as integrations_routes
@@ -345,6 +347,12 @@ app.include_router(ranker_routes.router)
 app.include_router(calendar_routes.router)
 app.include_router(distrakt_routes.router)
 app.include_router(settings_routes.router)
+
+# WHAT AN UNLINK LEAVES BEHIND, declared by each feature that holds something for
+# a linked service and registered here, because auth may not name a feature: the
+# account page's unlink offers to delete it, and every unlink stops the feature
+# asking the service (app/auth/unlink_consequences.py).
+unlink_consequences.register(distrakt_history_forgetting.CONSEQUENCE)
 
 # The two routes below are registered through this, which requires an access
 # level and refuses to register one without it.

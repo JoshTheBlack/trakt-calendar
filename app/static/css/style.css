@@ -2543,6 +2543,21 @@ body.auth-page.has-nav .auth-shell { max-width: 680px; }
 .confirm-ask .hint { display: block; margin-bottom: 8px; color: var(--text-dim); }
 .confirm-ask-actions { display: flex; gap: 8px; justify-content: flex-end; }
 .confirm-ask label { cursor: pointer; }
+/* AN UNLINK THAT MAY ALSO DELETE: the "also delete" box takes a line of its own
+   above Cancel and Unlink. The form only gathers its fields — `display: contents`
+   makes its box, sentence and button items of the actions row itself — so the
+   two buttons still sit side by side, Cancel first, as in every confirmation. */
+.confirm-ask-actions:has(.unlink-form) { flex-wrap: wrap; }
+.unlink-form { display: contents; }
+.unlink-forget {
+    order: -1; flex: 1 1 100%; display: flex; gap: 6px; align-items: flex-start;
+    color: var(--text);
+}
+.unlink-forget input { margin-top: 3px; flex: none; }
+/* THE SECOND PRESS OF A DELETE (_second_press.html) wears the confirmation's own
+   crimson, so the one button in the app that deletes a history never looks like
+   an ordinary "go ahead". */
+.modal-foot .btn-primary.danger { background: linear-gradient(90deg, var(--crimson), #8a2331); }
 .confirm.danger .confirm-ask .btn-primary {
     background: linear-gradient(90deg, var(--crimson), #8a2331);
 }

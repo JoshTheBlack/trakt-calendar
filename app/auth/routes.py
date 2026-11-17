@@ -52,7 +52,7 @@ from ..media import user_images
 from ..templating import templates
 # Bound as `trakt_auth` because inside app/auth/ a bare `trakt` would read as the
 # Trakt SOURCE (app/providers/trakt/); this is the login flow.
-from . import passkeys, provider_avatars, revocation
+from . import passkeys, provider_avatars, revocation, second_press, unlink_consequences
 from . import trakt as trakt_auth
 from .levels import AuthLevel
 
@@ -786,7 +786,16 @@ async def _account_context(request: Request, session_id: str, **notes) -> dict:
         # than showing none. A link nobody signs in with (TMDB's) is never a way
         # in, so it can always go, and never counts as the one left
         # (app/auth/revocation.py, identities.unlink_identity).
-        "can_unlink": _unlinkable(identities, ways),
+        "can_unlink": (can_unlink := _unlinkable(identities, ways)),
+        # WHAT AN UNLINK MAY ALSO DELETE, per service it is offered for: what each
+        # feature holds for that service (app/auth/unlink_consequences.py), drawn
+        # as an unticked box beside Unlink. Asked of the registry, so this page
+        # never names what holds it.
+        "unlink_offers": {provider: await unlink_consequences.holdings(user.user_id, provider)
+                          for provider in sorted(can_unlink)},
+        # The "are you sure?" a first press with a box ticked is answered with —
+        # None on every other answer (`_unlink_step`).
+        "unlink_step": None,
         # Drives whether the password form asks for a current password, and
         # whether the "a password is your way back in" nudge is shown.
         "has_password": bool(account and account["password_hash"]),
@@ -930,12 +939,38 @@ async def unlink_identity(request: Request):
     undo it by hand.
 
     Answered with the whole card: see _card for why one section is not enough.
+
+    WHAT THE SERVICE LEFT BEHIND IS KEPT unless the viewer asks, twice. The
+    first press may tick "also delete" boxes (`forget:<name>`, one per feature
+    holding something for this service — app/auth/unlink_consequences.py); it
+    then unlinks NOTHING and deletes nothing, and is answered with the question
+    and a token (app/auth/second_press.py). Only the second press, carrying that
+    token (`confirm`) and no box, unlinks and deletes. A request carrying a box
+    IS a first press whatever else it carries, so no one request — however it is
+    made — both asks and deletes.
     """
     user = await auth.require_session(request)
     data = await authz.json_body(request)
     provider = str(data.get("provider") or "").strip().lower()
     if not revocation.is_linkable(provider):
         return await _card(request, user.session_id, link_message="Unknown provider.")
+    ticked = [consequence.name for consequence in unlink_consequences.registered()
+              if str(data.get(f"forget:{consequence.name}") or "") == "1"]
+    if ticked:
+        return await _unlink_step(request, user, provider, ticked)
+    forgetting: list[str] = []
+    if "confirm" in data:
+        press = await _unlink_press(user.user_id, provider, str(data.get("confirm") or ""))
+        if press is None:
+            return await _card(request, user.session_id, link_message=(
+                "That question has expired, or what it was about has changed. Nothing "
+                "was unlinked or deleted."))
+        if not second_press.holds(str(data["confirm"]), press):
+            # The counts moved since the question was asked — a pass read more,
+            # or an earlier delete was cut short: ask again with what is true now.
+            return await _unlink_step(request, user, provider, list(press.counts),
+                                      changed=True)
+        forgetting = list(press.counts)
 
     # Read before the unlink (the token lives on the row it deletes), spent only
     # after one actually happened — an unlink that gets refused below must not
@@ -953,8 +988,91 @@ async def unlink_identity(request: Request):
     # The unlink succeeded either way; a warning is about the part only the user
     # can finish, on the provider's own site, so it is said beside the rows.
     warning = await revocation.revoke(provider, stored_token)
-    return await _card(request, user.session_id, link_message=warning or "",
+    # AFTER the unlink, never before: the link gone, nothing reads the service
+    # again (identities.unlink_identity stopped every feature asking it), so
+    # nothing can write back what is being deleted. A delete cut short leaves the
+    # rest, which the feature offers to finish where it keeps it.
+    gone = await unlink_consequences.forget(user.user_id, provider, forgetting)
+    said = " ".join(_forgotten(consequence, gone[consequence.name])
+                    for consequence in unlink_consequences.registered()
+                    if consequence.name in gone)
+    return await _card(request, user.session_id,
+                       link_message=" ".join(part for part in (warning, said) if part),
                        link_ok=not warning)
+
+
+def _plural(count: int, unit: str) -> str:
+    return f"{count:,} {unit}{'' if count == 1 else 's'}"
+
+
+def _forgotten(consequence: unlink_consequences.Consequence, count: int) -> str:
+    return f"Deleted {_plural(count, consequence.unit)} of your {consequence.what} here."
+
+
+async def _linked_account(user_id: int, provider: str) -> str | None:
+    """The service account `user_id` has linked at `provider`, by its own id."""
+    for row in await auth.list_identities(user_id):
+        if row["provider"] == provider:
+            return str(row["provider_user_id"])
+    return None
+
+
+async def _unlink_press(user_id: int, provider: str, token: str) -> second_press.Press | None:
+    """What a second press's token must still say, read from what is true NOW:
+    the account linked at `provider` and how much each feature the token names
+    holds for it. None when the token names nothing this instance sealed for
+    this account's unlink of this link — expired, forged, or about a link that
+    has gone (which is what keeps a token from being spent twice)."""
+    opened = second_press.read(token)
+    account = await _linked_account(user_id, provider)
+    if (opened is None or account is None or opened.user_id != user_id
+            or opened.act != "unlink" or opened.service != provider
+            or opened.accounts != (account,)):
+        return None
+    known = {consequence.name for consequence in unlink_consequences.registered()}
+    if not opened.counts or set(opened.counts) - known:
+        return None
+    held = {holding.consequence.name: holding.count
+            for holding in await unlink_consequences.holdings(user_id, provider)}
+    return second_press.Press(user_id, "unlink", provider, (account,),
+                              {name: held.get(name, 0) for name in opened.counts})
+
+
+async def _unlink_step(request: Request, user, provider: str, names: list[str], *,
+                       changed: bool = False) -> Response:
+    """The answer to a first press with "also delete" ticked: the card with the
+    question in it, and NOTHING CHANGED. Refused, with the plain unlink's own
+    sentence, where the unlink itself would be — asking "are you sure?" about
+    something that cannot happen would be a question that only refuses."""
+    account = await _linked_account(user.user_id, provider)
+    if account is None:
+        return await _card(request, user.session_id, link_message="That account isn't linked.")
+    if (await auth.account_ways_in(user.user_id)).leaves_none(link=provider):
+        return await _card(request, user.session_id, link_message=(
+            "That's the only way you can sign in. Link another account first, or "
+            "ask an administrator."))
+    holdings = [holding for holding in await unlink_consequences.holdings(user.user_id, provider)
+                if holding.consequence.name in names]
+    if not holdings:
+        # Nothing is held any more: the question would name nothing to delete.
+        return await _card(request, user.session_id, link_message=(
+            "There is nothing stored here to delete any more; unlink on its own."))
+    label = providers.registered()[provider].label if provider in providers.registered() \
+        else provider.title()
+    token = second_press.mint(second_press.Press(
+        user.user_id, "unlink", provider, (account,),
+        {holding.consequence.name: holding.count for holding in holdings}))
+    what = " and ".join(f"{_plural(holding.count, holding.consequence.unit)} of your "
+                        f"{label} {holding.consequence.what}" for holding in holdings)
+    return await _card(request, user.session_id, unlink_step={
+        "provider": provider, "token": token,
+        "heading": f"Unlink {label} and delete?",
+        "sentence": (("What is stored changed since you were asked. " if changed else "")
+                     + f"Unlinking {label} will also delete {what} stored here. "
+                     "This can't be undone."),
+        "detail": (f"{label} keeps its own copy; getting it back means linking it again "
+                   "and reading it all again."),
+    })
 
 
 @guard.post("/me/order/{kind}", AuthLevel.SESSION)

@@ -15,6 +15,11 @@ FOUR PREFERENCES, THREE STORES:
     which catalogue a season's episode total is asked of (sources/prefs.py) —
     three lists of service names, each a REORDERING or a SET and never a filter.
 
+AND THE STORED HISTORY ITSELF: reading every linked service's whole history again,
+and forgetting what an unlinked service left here — the one control in the
+dialog that deletes, and so the one pressed twice (app/distrakt/
+history_forgetting.py).
+
 EVERY CONTROL SAVES ITSELF AND IS ANSWERED WITH ITS OWN SECTION, drawn from the
 same context the dialog is (`panel`), so what an answer draws is what is stored
 and a refused save puts the control back without anything remembering which way
@@ -26,6 +31,7 @@ from __future__ import annotations
 import dataclasses
 from dataclasses import dataclass
 
+from . import history_forgetting, history_passes
 from .. import auth, providers
 from ..sources import prefs as source_prefs
 
@@ -50,8 +56,14 @@ class Panel:
     # Every tracker service, linked or not, with whether its stored numbers count.
     retirable: list[dict]
     # The linked services whose whole history can be read again — each history
-    # source with a remote pass this account has linked, as {"source", "label"}.
+    # source with a remote pass this account has linked, as {"source", "label"} —
+    # less one linked to another account than its history was read from, which
+    # reads nothing until the tracker's Replace question is answered.
     rereadable: list[dict] = dataclasses.field(default_factory=list)
+    # The services NOT linked whose plays are still stored, as {"source",
+    # "label", "count"}: each may be forgotten (deleted here), which is final,
+    # where retiring one only stops it counting.
+    forgettable: list[dict] = dataclasses.field(default_factory=list)
 
 
 def _entries(names) -> list[dict]:
@@ -75,9 +87,13 @@ def _askable_catalogues(settings) -> list[str]:
             and provider.detail_port.catalogue_configured(settings)]
 
 
-def build(prefs: source_prefs.SourcePrefs, linked: set[str], settings) -> Panel:
+def build(prefs: source_prefs.SourcePrefs, linked: set[str], settings, *,
+          withheld: frozenset[str] = frozenset(),
+          forgettable: list[tuple[str, int]] = ()) -> Panel:
     """The dialog's context from the account's preferences, the services it has
-    linked and the settings its catalogues are asked under.
+    linked, the settings its catalogues are asked under, the linked services
+    withheld until the Replace question is answered (history_passes.withheld)
+    and the unlinked ones still holding plays (history_forgetting.forgettable).
 
     EACH LIST IS ORDERED THROUGH THE FUNCTION THAT ACTS ON IT
     (`SourcePrefs.tracker_order`, `totals_order`) rather than by reading the
@@ -108,7 +124,10 @@ def build(prefs: source_prefs.SourcePrefs, linked: set[str], settings) -> Panel:
             if str(source) in providers.tracker_sources()
         ],
         rereadable=_entries(name for name, source in providers.history_sources().items()
-                            if source.declared.has_remote_pass and name in linked),
+                            if source.declared.has_remote_pass and name in linked
+                            and name not in withheld),
+        forgettable=[{"source": source, "label": providers.history_sources()[source].label,
+                      "count": count} for source, count in forgettable],
     )
 
 
@@ -130,7 +149,9 @@ def reread_sentence(started: list[str], busy: list[str]) -> str:
 async def load(user_id: int, settings) -> Panel:
     """The dialog's context for `user_id`, from what is stored now."""
     linked = {row["provider"] for row in await auth.list_identities(user_id)}
-    return build(await source_prefs.load(user_id), linked, settings)
+    return build(await source_prefs.load(user_id), linked, settings,
+                 withheld=await history_passes.withheld(user_id),
+                 forgettable=await history_forgetting.forgettable(user_id, linked))
 
 
 async def move(user_id: int, settings, kind: str, source: str, direction: str) -> str:
