@@ -13,8 +13,11 @@
 
      `progress` — this viewer's own record of the season, or nothing. Given one,
      every episode row grows a tick per service the account syncs, the heading
-     grows a count and the two services are named wherever they disagree. Given
-     none, the rows are the plain num/title/rating/date they always were. The
+     grows a count and the two services are named wherever they disagree; given
+     one holding plays, a watched row also says how many times and lists when
+     (_details_season.html's `plays_menu`). For a film it is the film's plays,
+     drawn as "watched N times". Given none, the rows are the plain
+     num/title/rating/date they always were. The
      TEMPLATE renders ticks if it is handed them; the ROUTE decides whether to
      look — so a surface opting in is one declared read rather than a template
      that knows the tracker exists.

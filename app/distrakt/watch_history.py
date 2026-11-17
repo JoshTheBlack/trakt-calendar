@@ -13,16 +13,23 @@ caller names (`load_state`), never stored:
 
     {shows:  {key: {ids: {...},
                     seasons: {season: {source: {episode: watched_at}}},
+                    plays:   {season: {source: {episode: [watched_at, ...]}}},
                     watched_all: [source, ...],
                     answered: [source, ...]}},
      movies: {key: {ids, title, year, watched_at, source, plays: [(watched_at, source)]}},
      hides:  {(month, key): epoch seconds}}
 
-`watched_at` is the UTC instant as text ("" when the day is unknown), and an
-episode holds its LATEST play per source — every reader below asks "watched, and
-when last", and a season's finish is the day its finale was last seen. The pure
-readers (watched_map, season_completed_map, movies_in_range, ...) read only this,
-so what a source is and how it is stored stay this module's business.
+`watched_at` is the UTC instant as text ("" when the day is unknown). `seasons`
+holds each episode's LATEST play per source — most readers below ask "watched,
+and when last", and a season's finish is the day its finale was last seen.
+`plays` holds EVERY play of each episode per source, oldest first (undated
+first): how many times one was watched and on which days (`season_plays`,
+`times_watched`) are questions the latest play cannot answer. It is the same
+facts, so the two are built in one pass and floored by one rule
+(`apply_history_floor`). A source read from the tracker's old record has a
+latest play per episode and no plays: it never kept a log. The pure readers
+(watched_map, season_completed_map, movies_in_range, ...) read only this, so
+what a source is and how it is stored stay this module's business.
 
 TWO SOURCES ARE KEPT APART, NEVER MATCHED. Each source's episodes per season are
 its own (`seasons[season][source]`), because the point of reading two services is
@@ -77,7 +84,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import date, datetime, timedelta, timezone
 from typing import NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -110,6 +117,9 @@ _ANSWERED = "answered"
 # one request, the second is the tracker's table (distrakt_month_film_hides).
 _UNREADABLE = "unreadable"
 _HIDES = "hides"
+
+# Where an entry keeps every play of each episode (the module docstring's shape).
+_PLAYS = "plays"
 
 # THE TRACKER'S OLD RECORD's two season numbers that are not seasons: a title
 # the service was asked about and had nothing watched of (-1), and a service's
@@ -158,14 +168,21 @@ def wanted(records: Iterable[Mapping]) -> list[Wanted]:
     return [Wanted(key, ids, frozenset(seasons)) for key, (ids, seasons) in by_key.items()]
 
 
-def _owned_by(titles: Iterable[Wanted], sources: Iterable[str]) -> dict[tuple[str, str], str]:
-    """{(source, its own id): the key of the one asked-about title holding it} —
-    for every own id EXACTLY ONE of them holds: an id two titles hold says
-    nothing about which of them a play is (the title store's own rule for a lower
-    id joining a title, identity.settle)."""
+def _owned_by(titles: Iterable[Wanted], sources: Iterable[str],
+              media: str) -> dict[tuple[str, str], str]:
+    """{(source, its own id): the key of the one asked-about title of `media`
+    holding it} — for every own id EXACTLY ONE of them holds: an id two titles
+    hold says nothing about which of them a play is (the title store's own rule
+    for a lower id joining a title, identity.settle).
+
+    ONE MEDIUM AT A TIME, because a service numbers its shows and its films apart:
+    Trakt's show 123 and Trakt's film 123 are two titles, and a reader asking
+    about a film and a show at once must not hand a play of one to the other."""
     holders: dict[tuple[str, str], set[str]] = {}
     names = set(sources)
     for title in titles:
+        if not str(title.key).startswith(f"{media}:"):
+            continue
         for source in names:
             own = (title.ids or {}).get(source)
             if own not in (None, ""):
@@ -196,13 +213,26 @@ def _entry(shows: dict, key: str) -> dict:
     return shows.setdefault(key, {"ids": {}, "seasons": {}})
 
 
-def _fold(slots: dict, source: str, number: int, when: str) -> None:
-    """One play into a season's slots: its source's LATEST play of the episode,
-    a dated play never giving way to an undated one."""
-    eps = slots.setdefault(source, {})
+def _fold(entry: dict, season: int, source: str, number: int, when: str) -> None:
+    """One play into a title's entry: its season's slot keeps its source's LATEST
+    play of the episode, a dated play never giving way to an undated one, and its
+    season's plays keep it beside every other (sorted once the load is done,
+    `_sort_plays`)."""
+    eps = entry["seasons"].setdefault(str(int(season)), {}).setdefault(source, {})
     n = str(int(number))
     if n not in eps or when > eps[n]:
         eps[n] = when
+    (entry.setdefault(_PLAYS, {}).setdefault(str(int(season)), {})
+     .setdefault(source, {}).setdefault(n, []).append(when))
+
+
+def _sort_plays(shows: dict) -> None:
+    """Every episode's plays oldest first, an undated play ("") before them all."""
+    for entry in shows.values():
+        for slots in (entry.get(_PLAYS) or {}).values():
+            for episodes in slots.values():
+                for whens in episodes.values():
+                    whens.sort()
 
 
 def _shows_from_plays(found: list[stored_plays.Stored], titles: list[Wanted],
@@ -228,9 +258,9 @@ def _shows_from_plays(found: list[stored_plays.Stored], titles: list[Wanted],
         # nowhere until it is (app/metadata/plays.py's `_coordinates`).
         if play.season is None or play.number is None:
             continue
-        seasons = _entry(shows, key)["seasons"]
-        _fold(seasons.setdefault(str(int(play.season)), {}), play.source, play.number,
+        _fold(_entry(shows, key), play.season, play.source, play.number,
               _stamp(play.watched_at))
+    _sort_plays(shows)
     logs = {name for name, source in providers.history_sources().items()
             if source.declared.keeps_play_log}
     for key, title in asked.items():
@@ -305,17 +335,21 @@ def _old_films(conn: db.Connection, user_id: int, sources: list[str], movies: di
         film["plays"].append((str(row["watched_at"] or ""), str(row["source"] or _OLD_DEFAULT_SOURCE)))
 
 
-def _films_from_plays(conn: db.Connection, found: list[stored_plays.Stored], movies: dict) -> None:
+def _films_from_plays(conn: db.Connection, found: list[stored_plays.Stored], movies: dict,
+                      owned: Mapping[tuple[str, str], str]) -> None:
     """Each film's plays, named and identified by the title store — a film the
-    tracker keeps no row for is drawn in the store's words."""
-    keys = {play.title_key for play in found}
+    tracker keeps no row for is drawn in the store's words. A play of an entry
+    whose own id one asked-about film holds is that film's (`owned`, the own-id
+    rule the shows follow)."""
+    placed = [((owned.get((play.source, str(play.own_id))) if play.own_id is not None
+                else None) or play.title_key, play) for play in found]
+    keys = {key for key, _play in placed}
     words = labels.title_words(conn, keys)
     ids = title_identity.every_ids(conn, keys)
-    for play in found:
-        film = movies.setdefault(play.title_key, {"ids": {}, "title": "", "year": None,
-                                                  "plays": []})
-        title, year = words.get(play.title_key, ("", None))
-        film["ids"] = {**ids.get(play.title_key, {}), **film["ids"]}
+    for key, play in placed:
+        film = movies.setdefault(key, {"ids": {}, "title": "", "year": None, "plays": []})
+        title, year = words.get(key, ("", None))
+        film["ids"] = {**ids.get(key, {}), **film["ids"]}
         if play.own_id is not None:
             film["ids"].setdefault(play.source, play.own_id)
         film["title"] = film["title"] or title
@@ -346,12 +380,23 @@ def _build(conn: db.Connection, user_id: int, titles: list[Wanted],
     shows: dict = {}
     remote = [name for name in from_plays
               if providers.history_sources()[name].declared.has_remote_pass]
-    owned = _owned_by(titles, remote)
+    owned_shows = _owned_by(titles, remote, str(Media.SHOW))
+    owned_films = _owned_by(titles, remote, str(Media.MOVIE))
+    films: dict[int, stored_plays.Stored] = {}
     if titles:
         found = stored_plays.read_titles(conn, user_id, from_plays,
-                                         (title.key for title in titles), owned)
-        _shows_from_plays(found, titles, owned, shows, from_plays)
+                                         (title.key for title in titles),
+                                         [*owned_shows, *owned_films])
+        _shows_from_plays(found, titles, owned_shows, shows, from_plays)
         _old_rows(conn, user_id, from_old, {title.key for title in titles}, shows)
+        # A FILM ASKED ABOUT BY NAME — a details panel's — is read whole, every
+        # play it has, whatever `films_between` spans. Only a film's own plays:
+        # an own id the read matched is a film's only where a FILM holds it.
+        asked_films = {title.key for title in titles
+                       if str(title.key).startswith(f"{Media.MOVIE}:")}
+        films.update({play.rowid: play for play in found if play.media == str(Media.MOVIE)
+                      and (play.title_key in asked_films
+                           or (play.source, str(play.own_id)) in owned_films)})
     for title in titles:
         entry = _entry(shows, title.key)
         entry["ids"] = {**{name: value for name, value in (entry.get("ids") or {}).items()},
@@ -359,12 +404,16 @@ def _build(conn: db.Connection, user_id: int, titles: list[Wanted],
     movies: dict = {}
     if films_between is not None:
         start, end = _span_epochs(*films_between)
-        _films_from_plays(conn, stored_plays.read_films(conn, user_id, from_plays, start, end),
-                          movies)
+        # De-duplicated by row with the films asked about by name, so a play
+        # both reads found is one play.
+        films.update({play.rowid: play for play in
+                      stored_plays.read_films(conn, user_id, from_plays, start, end)})
+    _films_from_plays(conn, list(films.values()), movies, owned_films)
+    if films_between is not None:
         _old_films(conn, user_id, from_old, movies)
-        for film in movies.values():
-            latest = max(film["plays"], key=lambda play: play[0])
-            film["watched_at"], film["source"] = latest
+    for film in movies.values():
+        film["plays"].sort()
+        film["watched_at"], film["source"] = max(film["plays"], key=lambda play: play[0])
     return {"shows": shows, "movies": movies, _HIDES: _hides(conn, user_id)}
 
 
@@ -372,7 +421,9 @@ async def load_state(user_id: int, titles: Iterable[Wanted], *,
                      films_between: tuple[str, str] | None = None) -> dict:
     """This viewer's watch state for `titles` — and, with `films_between` (the
     viewer's own first and last day, 'YYYY-MM-DD'), every film watched in that
-    span — read in one pass off the event loop.
+    span — read in one pass off the event loop. A film among `titles` is read
+    with every play it has (a details panel's "watched N times"), whatever the
+    span.
 
     THE TITLES ARE REQUIRED. A whole history is tens of thousands of plays (26k
     for one real viewer), and a state of all of it is a cost no reader needs:
@@ -462,7 +513,9 @@ async def fresh_plays(user_id: int, titles: Iterable[Wanted]) -> Fresh:
     titles = list(titles)
     remote = [name for name, source in providers.history_sources().items()
               if source.declared.has_remote_pass]
-    owned = _owned_by(titles, remote)
+    # Only an episode play is placed by its own id here; a fresh film play is
+    # acted on with no question (`_fresh`).
+    owned = _owned_by(titles, remote, str(Media.SHOW))
     return await db.run(lambda conn: _fresh(conn, user_id, owned))
 
 
@@ -519,10 +572,9 @@ async def own_id_locator(user_id: int) -> Callable[[str, Mapping], ItemKey | Non
     sources = [name for name, source in providers.history_sources().items()
                if source.declared.has_remote_pass]
     indexes: dict[str, dict[tuple[str, str], str]] = {}
+    titles = [Wanted(key, ids) for key, ids in held.items()]
     for media in (Media.SHOW, Media.MOVIE):
-        titles = [Wanted(key, ids) for key, ids in held.items()
-                  if key.startswith(f"{media}:")]
-        indexes[str(media)] = _owned_by(titles, sources)
+        indexes[str(media)] = _owned_by(titles, sources, str(media))
 
     def locate(media: str, ids: Mapping) -> ItemKey | None:
         index = indexes.get(str(media)) or {}
@@ -654,6 +706,10 @@ def apply_history_floor(state: dict, floors: dict, tz: ZoneInfo) -> dict:
     and the first ten characters of a UTC instant put a play made late in the
     evening west of UTC on the day after.
 
+    EVERY PLAY IS FLOORED BY THE SAME RULE AS THE LATEST, so a reader of a floored
+    state reading `plays` sees the same pass a reader of `seasons` does. An
+    episode whose every play is under the floor leaves both.
+
     A SERVICE CLAIMING THE WHOLE TITLE WATCHED IS ALSO KEPT, and this is the
     honest limit of the mechanism rather than an oversight: that claim carries no
     dates at all, so there is nothing here to compare against a floor. Such a
@@ -675,7 +731,7 @@ def apply_history_floor(state: dict, floors: dict, tz: ZoneInfo) -> dict:
     filtered_shows = {}
     for key, entry in shows.items():
         seasons = entry.get("seasons") or {}
-        rewritten = {}
+        rewritten, replayed = {}, dict(entry.get(_PLAYS) or {})
         touched = False
         for season, stored in seasons.items():
             floor = floors.get((str(key), int(season)))
@@ -686,8 +742,13 @@ def apply_history_floor(state: dict, floors: dict, tz: ZoneInfo) -> dict:
                 source: {episode: when for episode, when in (eps or {}).items()
                          if above(when, floor)}
                 for source, eps in _season_slots(stored).items()}
+            replayed[season] = {
+                source: {episode: kept for episode, whens in episodes.items()
+                         if (kept := [when for when in whens if above(when, floor)])}
+                for source, episodes in (replayed.get(season) or {}).items()}
             touched = True
-        filtered_shows[key] = {**entry, "seasons": rewritten} if touched else entry
+        filtered_shows[key] = ({**entry, "seasons": rewritten, _PLAYS: replayed}
+                               if touched else entry)
     return {**state, "shows": filtered_shows}
 
 
@@ -782,6 +843,52 @@ def season_counts(state: dict, key, season: int, sources=()) -> dict[str, int]:
         else:
             out[name] = counts.ALL_EPISODES if name in whole else 0
     return out
+
+
+def season_plays(state: dict, key, season: int) -> dict[str, dict[int, list[str]]]:
+    """{source: {episode: [watched_at, ...]}} — EVERY play of one season of one
+    title, each source's own, oldest first ("" for a play with no day, first).
+
+    THE ONE READING OF THE PLAY LIST, for every reader that needs more than the
+    latest play: how many times an episode was watched and on which days (the
+    details panel), and where a re-watch began (the run a play goes back over).
+    A source read from the tracker's old record has none: it held a latest play
+    per episode and no log."""
+    entry = (state.get("shows") or {}).get(str(key)) or {}
+    slots = (entry.get(_PLAYS) or {}).get(str(int(season))) or {}
+    return {str(source): {int(number): list(whens) for number, whens in episodes.items()}
+            for source, episodes in slots.items() if episodes}
+
+
+def film_plays(state: dict, key) -> list[tuple[str, str]]:
+    """[(watched_at, source), ...] — every play of one film the state holds,
+    oldest first."""
+    film = (state.get("movies") or {}).get(str(key)) or {}
+    return [(str(when or ""), str(source)) for when, source in film.get("plays") or ()]
+
+
+def play_logs() -> frozenset[str]:
+    """The history sources that log each viewing (`keeps_play_log`), as against
+    those keeping one stand-in date per thing watched (Simkl's library)."""
+    return frozenset(name for name, source in providers.history_sources().items()
+                      if source.declared.keeps_play_log)
+
+
+def times_watched(plays_by_source: Mapping[str, Sequence[object]]) -> int:
+    """How many times one thing was watched, from {source: its plays of it}: the
+    MOST ANY ONE SOURCE THAT LOGS EACH VIEWING logged — 0 where none of them holds
+    a play.
+
+    NEVER THE SUM. Two services are two records of one person's viewing, not two
+    viewings: a play scrobbled to both is one evening, and adding them would double
+    it. The most any one has seen is the same rule a season's counts follow
+    (app/distrakt/counts.py). A SOURCE KEEPING ONE DATE PER THING (Simkl's library)
+    NEVER COUNTS: its one date is all it can say however often it was watched, so
+    it can only ever say "at least once" — which the tick already says. Every play
+    is still listed beside the count, so nothing the max leaves out is hidden."""
+    logs = play_logs()
+    return max((len(plays) for source, plays in plays_by_source.items() if source in logs),
+               default=0)
 
 
 def season_dates_by_source(state: dict, tz: ZoneInfo) -> dict[tuple[str, int], dict[str, str]]:

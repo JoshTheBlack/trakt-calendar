@@ -1352,6 +1352,56 @@ class DetailsPanel:
                 found[tick.group("source")] = unescape(url.group("url"))
         return found
 
+    _PLAYS_BUTTON = re.compile(
+        r'<button type="button" class="ep-plays[^"]*" popovertarget="(?P<id>[^"]*)"'
+        r'[^>]*>(?P<text>[^<]*)</button>', re.S)
+    _PLAYS_LIST = re.compile(
+        r'<ul class="plays-menu" id="(?P<id>[^"]*)" popover>(?P<body>.*?)</ul>', re.S)
+    _PLAY = re.compile(r'<li><span class="p-day">(?P<day>[^<]*)</span>\s*'
+                       r'<span class="p-source"[^>]*>(?P<source>[^<]*)</span></li>', re.S)
+    _FILM_WATCHED = re.compile(r'<div class="details-section-title film-watched">'
+                               r'(?P<said>[^<]*)', re.S)
+
+    def _plays_in(self, html: str) -> tuple[str, list[tuple[str, str]]]:
+        """(what the plays button says, [(day, whose)] its popover lists) in
+        `html`, or ("", []) where nothing of a play is drawn there. The list is
+        the one the button opens — matched by id, which is the popovertarget
+        contract the browser reads."""
+        button = self._PLAYS_BUTTON.search(html)
+        if not button:
+            return "", []
+        for listed in self._PLAYS_LIST.finditer(html):
+            if listed.group("id") == button.group("id"):
+                return (unescape(button.group("text")).strip(),
+                        [(unescape(play.group("day")).strip(),
+                          unescape(play.group("source")).strip())
+                         for play in self._PLAY.finditer(listed.group("body"))])
+        return unescape(button.group("text")).strip(), []
+
+    def plays(self, number: int) -> tuple[str, list[tuple[str, str]]]:
+        """One episode row's plays: what its button says ("×3", or the calendar
+        mark where it was watched once) and every (day, whose) its popover
+        lists — ("", []) where the row draws none."""
+        for row_number, _flags, body in self._rows():
+            if row_number == int(number):
+                return self._plays_in(body)
+        return "", []
+
+    @property
+    def draws_plays(self) -> bool:
+        """Whether anything of a play — a count, a day — is drawn anywhere."""
+        return bool(self._PLAYS_BUTTON.search(self.html) or self._PLAYS_LIST.search(self.html))
+
+    @property
+    def film_watched(self) -> tuple[str, str, list[tuple[str, str]]]:
+        """A film panel's line ("Watched 2 times"), its button and its plays —
+        ("", "", []) where it draws none."""
+        found = self._FILM_WATCHED.search(self.html)
+        if not found:
+            return "", "", []
+        said = " ".join(unescape(found.group("said")).replace("🎬", "").split())
+        return (said, *self._plays_in(self.html[found.start():]))
+
     _TAB = re.compile(
         r'<input type="radio" name="detailsSeason" class="ep-season-radio"\s*'
         r'id="epSeason-(?P<number>\d+)"(?P<attrs>[^>]*)>', re.S)

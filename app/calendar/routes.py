@@ -2292,8 +2292,8 @@ async def _details_view(request: Request, *, episodes_only: bool) -> Response:
     returns — overview, cast, the episode list — is public and shared, and
     "catalogue" is a question per SOURCE rather than Trakt's alone. THE WATCHED
     TICKS ARE NOT PART OF THAT and are fetched from nowhere: they are read out of
-    this app's own distrakt_show_progress for the signed-in viewer, which costs no
-    call, no token and no id translation.
+    the signed-in viewer's own stored plays (watch_plays), which costs no call, no
+    token and no id translation.
     """
     user = await auth.current_user(request)
     params = request.query_params
@@ -2351,7 +2351,7 @@ async def _details_view(request: Request, *, episodes_only: bool) -> Response:
     metadata_refresh.viewed(
         settings, [metadata_refresh.Wanted(media, ids, season)],
         budget=metadata_refresh.PANEL_BUDGET)
-    progress = await _viewer_progress(request, params.get("key"), season, ids)
+    progress = await _viewer_progress(request, media, params.get("key"), season, ids)
     if episodes_only:
         return details_panel.season_pane(request, details, media=media,
                                          season=season, progress=progress)
@@ -2469,9 +2469,10 @@ async def _library_actions(request: Request, settings, media: str, params) -> st
         buttons=buttons, key=params.get("key", "")))
 
 
-async def _viewer_progress(request: Request, key: str | None, season: int | None,
-                           ids: dict):
-    """This viewer's own watched episodes for the card's season, or None.
+async def _viewer_progress(request: Request, media: str, key: str | None,
+                           season: int | None, ids: dict):
+    """This viewer's own watched episodes for the card's season — or, for a
+    film, its plays (`episode_progress.for_film`) — or None.
 
     THE CALENDAR OPTS IN AND THE TEMPLATE DRAWS WHAT IT IS GIVEN, which is why
     this is a read in a route rather than anything the panel knows about. The
@@ -2512,18 +2513,27 @@ async def _viewer_progress(request: Request, key: str | None, season: int | None
     tests/kernel/test_layering.py, where the edge is declared DEFERRED for exactly
     that reason.
     """
-    if not key or season is None:
+    if not key:
         return None
     try:
         item_key = parse_item_key(key)
     except ValueError:
         return None
+    # THE KEY'S MEDIUM MUST BE THE ONE THE PANEL DRAWS (`media`): the template
+    # draws a film's plays or a season's ticks by `media`, and a hand-spelled
+    # request pairing a film with a show's key is answered with neither.
+    if str(item_key.media) != str(media) or (item_key.media != Media.MOVIE and season is None):
+        return None
     user = await auth.current_user(request)
     if user is None:
         return None
     from ..distrakt import episode_progress
-    progress = await episode_progress.for_season(user.user_id, item_key, season, ids)
-    return progress
+    # A FILM'S RECORD IS ITS PLAYS — "watched N times" and the days — and a
+    # season's is its ticks with every play behind them: the viewer's own panel
+    # draws both (the share page draws ticks alone).
+    if item_key.media == Media.MOVIE:
+        return await episode_progress.for_film(user.user_id, item_key, ids)
+    return await episode_progress.for_season(user.user_id, item_key, season, ids, plays=True)
 
 
 @guard.get("/api/state", AuthLevel.CALENDAR_APPROVED)

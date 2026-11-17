@@ -1599,8 +1599,16 @@ async def _owner_progress(share_row, described: _Described, season: int | None):
     it matters more here, where a column of hollow marks on every card would
     publish "the owner has watched nothing" about their whole month.
 
+    ANY TITLE THE VIEW SHOWS THAT THE OWNER HAS WATCHED, tracked or not — the
+    owner's stored plays of it, read here and asking nobody. TICKS AND NOTHING
+    MORE: which episodes they have seen, never how many times or on which days
+    (the owner's own panel draws both). Those are a viewing diary rather than a
+    calendar's progress, and the switch was offered as publishing progress.
+
     A FILM HAS NO SEASON TO LOOK UP, and neither has a title the waterfall cannot
-    key; both are None rather than an error.
+    key; both are None rather than an error. A film's own panel draws "watched N
+    times" and its days, which is the diary again, so the share page draws
+    nothing for one.
 
     The import is function-local because the tracker reads the calendar back, and
     naming it at module level would close that loop at import time — the same
@@ -1618,8 +1626,11 @@ async def _owner_progress(share_row, described: _Described, season: int | None):
     except ValueError:
         return None
     from ..distrakt import episode_progress
+    # TICKS ONLY (`plays=False`): no count of how many times, and no day. A
+    # visitor is shown which episodes the owner has seen — what the switch
+    # publishes — and never when, or how often.
     progress = await episode_progress.for_season(
-        owner_id, key, season, described.airing.ids or {})
+        owner_id, key, season, described.airing.ids or {}, plays=False)
     return progress if progress.count else None
 
 

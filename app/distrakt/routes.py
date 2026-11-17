@@ -2260,7 +2260,8 @@ async def _details_view(request: Request, *, episodes_only: bool) -> Response:
     metadata_refresh.viewed(
         settings, [metadata_refresh.Wanted(str(Media.SHOW), {**ids, **fresh_ids}, season)],
         budget=metadata_refresh.PANEL_BUDGET)
-    progress = await episode_progress.for_season(user_id, key, season, ids)
+    progress = await episode_progress.for_season(user_id, key, season, ids,
+                                                  plays=True)
     if episodes_only:
         return details_panel.season_pane(request, details, media=str(Media.SHOW),
                                          season=season, progress=progress)
@@ -2307,7 +2308,9 @@ async def _film_details(request: Request, user_id: int, key: ItemKey, settings) 
     only Simkl reported carries Simkl's id and the key's, and TMDB describes it
     by the key's while the outbound buttons need the rest.
 
-    NO TICKS AND NO TABS: a film is one play on a day, and its row says which.
+    NO TICKS AND NO TABS: a film is a play on a day, and its row says which. The
+    panel says how many times it was watched and lists every play
+    (episode_progress.for_film), as the calendar's panel on the same film does.
     The picture is the row's own, through the same `_row_pictures` that drew it.
     """
     year, month = _viewed_month(request)
@@ -2343,6 +2346,7 @@ async def _film_details(request: Request, user_id: int, key: ItemKey, settings) 
         # about the row.
         links=detail_source.outbound_links({**ids, **(details.get("ids") or {})},
                                            Media.MOVIE),
+        progress=await episode_progress.for_film(user_id, key, ids),
         carry=("key",))
 
 

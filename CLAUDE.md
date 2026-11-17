@@ -792,7 +792,15 @@ what is fresh once.** `app/distrakt/watch_history.py` owns the reading, and make
 no call and writes no service's play. `load_state` takes the titles it is asked
 about — REQUIRED, never every play (26k for one viewer) — and builds the one
 in-memory shape every pure reader reads (watched_map, season_completed_map,
-movies_in_range, ...), on a worker thread (db.run). A PLAY'S DAY IS THE
+movies_in_range, ...), on a worker thread (db.run): each episode's latest play
+per source, and beside it EVERY PLAY (`plays`, read by `season_plays`; a film's
+by `film_plays`, a film named among the titles read whole) — how many times and
+on which days, and where a re-watch began, are questions the latest cannot
+answer, and the floor cuts both alike. HOW MANY TIMES is `times_watched`: the
+most any one source that logs each viewing logged, never the sum, a library date
+never adding. Every details panel draws it (`episode_progress`'s `Plays`: ×N and
+a `popovertarget` list of every play, its day and source, a library date labelled
+as one) for any title the viewer watched, tracked or not. A PLAY'S DAY IS THE
 VIEWER'S on every reader (`local_day` — the per-service days and the floor
 included; a day cut from the UTC instant drew an evening's season finish a day
 late beside its own "finished"). A SOURCE WHOSE FIRST READ HAS
@@ -1315,7 +1323,14 @@ included, since each is its own upstream call — BEFORE `detail_source.choose`,
 takes the picture and the outbound links from the month's airing, never from the
 request. "Nothing describes this" and "this link does not show that" are one
 refusal, so a stranger cannot probe what the owner's calendar contains. It is not
-a flag a caller passes; a second public details route calls that function.
+a flag a caller passes; a second public details route calls that function. THE
+OWNER'S TICKS IT DRAWS ARE TICKS AND NOTHING MORE (`_owner_progress`): for any
+title the view shows that the owner has watched, tracked or not, read locally from
+their stored plays and asking nobody, behind the owner's `share_watch_history`
+switch — and built with `episode_progress.for_season(..., plays=False)`, so the
+record holds no count of how many times and no day for the template to draw (a
+film, which has no ticks, draws nothing). `plays` is a keyword with no default:
+every caller says which it is.
 
 **A calendar day that arrives late is drawn whole by the server.** `calendar_day`
 in `app/calendar/routes.py` renders it through the shell's own partials, from the

@@ -109,7 +109,8 @@ def panel(request: Request, details: dict, *, media: str, season: int | None,
     working it out for itself could only ever offer one of the two buttons.
 
     `progress` is this viewer's own record of the season or None, and it is the
-    tracker's `episode_progress.SeasonProgress`. Passed rather than built: the
+    tracker's `episode_progress.SeasonProgress` — for a film, its plays
+    (`episode_progress.Plays`), drawn as "watched N times". Passed rather than built: the
     TEMPLATE renders ticks if it is handed them and the ROUTE decides whether to
     look, so a surface opting in is one declared read rather than a template that
     knows whose record it is drawing.

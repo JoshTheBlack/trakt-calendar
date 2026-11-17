@@ -21,8 +21,9 @@
 
    Context it reads: `d` (one source's detail answer, already scoped to `season`
    by the provider), `media`, `season` (already reconciled by
-   app/details_panel.py) and `progress` — this viewer's own record of the season,
-   or nothing. Given none, the rows are the plain num/title/rating/date. #}
+   app/details_panel.py) and `progress` — this viewer's own record of the season
+   (or, for a film, its plays), or nothing. Given none, the rows are the plain
+   num/title/rating/date. #}
 {% import '_source_logo.html' as src with context %}
 
 {# ONE TICK. A link where the row carries an id for that service and plain text
@@ -47,6 +48,45 @@
 {%- endif -%}
 {% if t.url %}<a class="{{ css }}" href="{{ t.url }}" target="_blank" rel="noopener"
    title="{{ label }}">{{ body }}</a>{% else %}<span class="{{ css }}" title="{{ label }}">{{ body }}</span>{% endif %}
+{%- endmacro -%}
+
+{# EVERY PLAY OF ONE EPISODE OR FILM, behind one button. `plays` is
+   app/distrakt/episode_progress.py's `Plays`: `times` is how many times it was
+   watched (the most any one service that logs each viewing logged — never the
+   sum), and `viewings` every play, newest first, each naming its service.
+
+   A POPOVER, NOT A LIST ON THE ROW: a season of re-watched episodes would grow a
+   column of dates nobody asked to read. The button is a `popovertarget`, so the
+   browser owns opening, light dismiss and Escape, and there is no script; the
+   list is placed under the button by `anchor()` (style.css's `.plays-menu`). It
+   is a <ul> rather than a <div> so a row stays one block of the panel's markup.
+
+   THE BUTTON SAYS ×N ONLY WHERE N IS MORE THAN ONE — once is what the tick
+   already says, and "×1" on every watched row is a column of noise — and is
+   otherwise the calendar mark, for "when". A SERVICE THAT KEEPS ONE DATE PER
+   EPISODE (Simkl's library) is labelled a library date on its line: that date is
+   when the episode was marked, it counts nothing, and listing it beside the count
+   is what keeps the max from hiding it.
+
+   Drawn only where the surface was handed plays at all — the share page builds
+   its ticks without them, so on a public page there is nothing here to draw. #}
+{%- macro watched(times) -%}
+{{ ('Watched ' ~ times ~ ' time' ~ ('' if times == 1 else 's')) if times else 'Watched' }}
+{%- endmacro -%}
+{%- macro plays_menu(plays, id) -%}
+{%- set times = plays.times -%}
+{%- set said = watched(times) -%}
+<button type="button" class="ep-plays{% if times > 1 %} again{% endif %}" popovertarget="{{ id }}"
+        title="{{ said }} — show when" aria-label="{{ said }} — show when">
+    {{- ('×' ~ times) if times > 1 else '📅' -}}</button>
+<ul class="plays-menu" id="{{ id }}" popover>
+    <li class="p-head">{{ said }}</li>
+    {%- for v in plays.viewings %}
+    <li><span class="p-day">{{ v.day or 'Day not recorded' }}</span>
+        <span class="p-source"{% if v.library %} title="{{ src.label(v.source) }} keeps one date for each thing watched: when it was marked, not each time it was watched"{% endif %}>
+            {{- src.label(v.source) }}{% if v.library %} · library date{% endif %}</span></li>
+    {%- endfor %}
+</ul>
 {%- endmacro -%}
 
 {# WHAT THIS SEASON IS ABOUT, where the source has something separate to say.
@@ -78,6 +118,14 @@
 <div class="details-section-title">📖 Season {{ season }}
     {%- if d.season_title %} · {{ d.season_title }}{% endif %}</div>
 <div class="details-overview season">{{ d.season_overview }}</div>
+{% endif %}
+
+{#- A FILM THIS VIEWER HAS WATCHED says how many times, and when: for a film the
+    surface hands `progress` as its plays (episode_progress.for_film), and none
+    where it was never watched. -#}
+{% if media == 'movie' and progress %}
+<div class="details-section-title film-watched">🎬 {{ watched(progress.times) }}
+    {{- plays_menu(progress, 'filmPlays') }}</div>
 {% endif %}
 
 {% if d.cast %}
@@ -120,6 +168,8 @@
         <span class="ep-num">E{{ '%02d' | format(ep.number | int) }}</span>
         <span class="ep-title">{{ ep.title }}
             {%- if ep.mark_label %} <span class="ep-place">{{ ep.mark_label }}</span>{% endif %}</span>
+        {%- set played = progress.plays(ep.number) if progress else none %}
+        {%- if played %}{{ plays_menu(played, 'epPlays-' ~ season ~ '-' ~ loop.index) }}{% endif %}
         {#- WHO WAS ASKED, on every row. The ticks beside it say who answered
             yes; without this, "the other service does not have this episode" and
             "the other service was never asked" look the same. -#}
