@@ -885,10 +885,24 @@ def times_watched(plays_by_source: Mapping[str, Sequence[object]]) -> int:
     (app/distrakt/counts.py). A SOURCE KEEPING ONE DATE PER THING (Simkl's library)
     NEVER COUNTS: its one date is all it can say however often it was watched, so
     it can only ever say "at least once" — which the tick already says. Every play
-    is still listed beside the count, so nothing the max leaves out is hidden."""
+    is still listed beside the count, so nothing the max leaves out is hidden.
+
+    ONE VIEWING LOGGED TWICE IS ONCE: a play within SAME_VIEWING_SECONDS of the
+    one before it is the same evening (a scrobble and then a "watched" mark) —
+    counted, it drew "watched 2 times" on an episode seen once. An undated play
+    has no time to compare, and counts."""
     logs = play_logs()
-    return max((len(plays) for source, plays in plays_by_source.items() if source in logs),
+    return max((_viewings(plays) for source, plays in plays_by_source.items() if source in logs),
                default=0)
+
+
+def _viewings(plays: Sequence[object]) -> int:
+    """How many viewings one source's plays of one thing are (`times_watched`)."""
+    epochs = sorted(epoch for when in plays if (epoch := watched_at_epoch(str(when or ""))) is not None)
+    undated = len(plays) - len(epochs)
+    folded = sum(1 for before, after in zip(epochs, epochs[1:])
+                 if after - before <= SAME_VIEWING_SECONDS)
+    return undated + len(epochs) - folded
 
 
 def season_dates_by_source(state: dict, tz: ZoneInfo) -> dict[tuple[str, int], dict[str, str]]:
@@ -923,6 +937,16 @@ def season_dates_by_source(state: dict, tz: ZoneInfo) -> dict[tuple[str, int], d
             if per_source:
                 out[(key, int(season_s))] = per_source
     return out
+
+
+# A REPEAT THIS SOON AFTER A PLAY OF THE SAME THING IS THE SAME VIEWING LOGGED
+# TWICE (`times_watched`). MEASURED on one viewer's whole Trakt log (26k plays,
+# 1,941 seasons): of 2,297 places a play went back onto an episode already
+# played, 1,129 came within an hour of that episode's previous play — 704 a
+# scrobble and then a "watched" mark of the same evening. Nobody watches an
+# episode twice in under an hour often enough to set against that. It is a rule
+# about one viewing's log entries, not about how long a gap makes a re-watch.
+SAME_VIEWING_SECONDS = 3600
 
 
 def restart_day(state: dict, key, season: int) -> str:

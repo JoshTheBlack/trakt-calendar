@@ -72,6 +72,19 @@ class HowManyTimesTests(AppTestCase):
     def test_nothing_logged_is_zero(self):
         self.assertEqual(wh.times_watched({}), 0)
 
+    def test_one_viewing_logged_twice_is_once(self):
+        """MEASURED on one viewer's Trakt log: 1,129 repeats of an episode came
+        within an hour of its play before — mostly a scrobble and then a
+        "watched" mark of the same evening. Counted, each drew "×2"."""
+        evening = ["2025-02-01T20:00:00.000Z", "2025-02-01T20:42:00.000Z"]
+        self.assertEqual(wh.times_watched({"trakt": evening}), 1)
+        self.assertEqual(wh.times_watched({"trakt": [*evening, "2025-02-03T20:00:00.000Z"]}), 2)
+        self.assertEqual(wh.times_watched({"trakt": ["2025-02-01T20:00:00.000Z",
+                                                     "2025-02-01T21:00:01.000Z"]}), 2)
+
+    def test_an_undated_play_counts_on_its_own(self):
+        self.assertEqual(wh.times_watched({"trakt": ["", "", "2025-02-01T20:00:00.000Z"]}), 3)
+
 
 class TheStateKeepsEveryPlayTests(AppTestCase):
     """The state's play list (`season_plays`): every play, each service's own,

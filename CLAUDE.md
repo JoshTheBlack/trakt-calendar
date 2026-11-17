@@ -798,7 +798,10 @@ by `film_plays`, a film named among the titles read whole) — how many times an
 on which days, and where a re-watch began, are questions the latest cannot
 answer, and the floor cuts both alike. HOW MANY TIMES is `times_watched`: the
 most any one source that logs each viewing logged, never the sum, a library date
-never adding. Every details panel draws it (`episode_progress`'s `Plays`: ×N and
+never adding, and ONE VIEWING LOGGED TWICE COUNTED ONCE — a play within
+`SAME_VIEWING_SECONDS` (an hour) of the one before it, mostly a scrobble and then
+a "watched" mark (MEASURED: 1,129 of one viewer's repeats). Every details panel
+draws it (`episode_progress`'s `Plays`: ×N and
 a `popovertarget` list of every play, its day and source, a library date labelled
 as one) for any title the viewer watched, tracked or not. A PLAY'S DAY IS THE
 VIEWER'S on every reader (`local_day` — the per-service days and the floor

@@ -15,6 +15,7 @@ All notable changes to this project are documented here. Format loosely follows 
 - When a list elsewhere is full, what didn't fit is tried again each day, so making room is enough.
 - Everything you've watched is now kept close at hand, caught up as you wander about, and is what it counts from — readable again from scratch whenever you like. A film you add yourself is yours rather than borrowed from elsewhere, taking one off a month only takes it off that month, and a backup carries just what nothing else could give back. Any title you've watched now shows it when you look closer — how many times, and on which days — while a calendar you share still shows only which episodes.
 - An evening's watching is dated that evening everywhere, rather than the next morning in some places.
+- One evening noted twice now counts once.
 
 ## 🏷️ [1.3.0] - 2026-11-11
 
