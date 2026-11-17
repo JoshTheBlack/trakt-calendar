@@ -973,14 +973,10 @@ class RewatchPrompt:
     _OPEN = re.compile(r'<dialog id="rewatchModal"[^>]*data-open-modal')
     _FINISHED = re.compile(r"Your history says you finished (.*?) season (\d+)\s*"
                            r"on (.*?)\.</p>", re.S)
-    _FROM = re.compile(r'id="rewatchFrom"[^>]*value="([^"]*)"')
-    _PRESET = re.compile(r'data-fill-value="([^"]*)"')
-    # A preset carries its DAY and no longer its spelling: pressing one fills the
-    # field, and the field asks the server what the button should say.
-    _ASKS_LABEL = re.compile(r'id="rewatchFrom"[^>]*hx-get="([^"]*)"', re.S)
-    _SUBMIT = re.compile(r'id="rewatchSubmit".*?>(.*?)</button>', re.S)
-    _EPISODE = re.compile(r"<li>S\d+E(\d+)\s*<span class=\"rewatch-when\">([^<]*)</span>")
+    _CHOICE = re.compile(r'<input type="radio" name="history_from" value="([^"]*)"'
+                         r'([^>]*)>\s*<span>(.*?)</span>\s*</label>', re.S)
     _POST = re.compile(r'hx-post="([^"]*)"')
+    _VALS = re.compile(r"hx-vals='([^']*)'")
 
     def __init__(self, html: str):
         self.html = html
@@ -988,14 +984,6 @@ class RewatchPrompt:
     @property
     def asked(self) -> bool:
         return bool(self._OPEN.search(self.html))
-
-    @property
-    def label_source(self) -> str:
-        """Where the submit button's wording comes from as the field is typed
-        into. Empty when the field asks nobody, which is the shape this replaced:
-        a date formatter in the browser."""
-        found = self._ASKS_LABEL.search(self.html)
-        return found.group(1) if found else ""
 
     @property
     def title(self) -> str:
@@ -1009,44 +997,39 @@ class RewatchPrompt:
 
     @property
     def finished_on(self) -> str:
-        """The day the previous run ended, as the reader is shown it."""
+        """The day the season became whole, as the reader is shown it."""
         found = self._FINISHED.search(self.html)
         return " ".join(found.group(3).split()) if found else ""
 
     @property
-    def suggested_from(self) -> str:
-        """The day a fresh run is offered from — the date field's own value."""
-        found = self._FROM.search(self.html)
-        return found.group(1) if found else ""
+    def choices(self) -> list[tuple[str, str]]:
+        """(the day the answer sets as the floor, what the reader is shown), one
+        per radio: every run the history holds, then "Start fresh from today"."""
+        return [(value, " ".join(re.sub(r"<[^>]+>", " ", unescape(label)).split()))
+                for value, _attrs, label in self._CHOICE.findall(self.html)]
 
     @property
-    def presets(self) -> list[str]:
-        """The two days either side of the restart, or [] where nothing
-        restarted and the plainer question is asked."""
-        return self._PRESET.findall(self.html)
+    def preselected(self) -> list[str]:
+        """The radios drawn already chosen — none, by design."""
+        return [value for value, attrs, _label in self._CHOICE.findall(self.html)
+                if "checked" in attrs]
 
     @property
-    def episodes(self) -> list[tuple[str, str]]:
-        """(episode number, the day it was watched) for what has been seen since
-        the run turned back."""
-        return self._EPISODE.findall(self.html)
-
-    @property
-    def submit_label(self) -> str:
-        """What the button that starts a fresh run SAYS as the question opens.
-
-        The field arrives pre-filled, so a label that named no day — or named
-        one only after somebody touched the field — was the prompt offering one
-        answer and announcing another."""
-        found = self._SUBMIT.search(self.html)
-        return " ".join(found.group(1).split()) if found else ""
+    def all_required(self) -> bool:
+        found = self._CHOICE.findall(self.html)
+        return bool(found) and all("required" in attrs for _value, attrs, _label in found)
 
     @property
     def resubmit(self) -> str:
-        """Where answering re-posts. Both buttons send the same address: the
-        route that asked IS the add, and it now has the answer it was missing."""
+        """Where answering re-posts: the route that asked IS the add, and it now
+        has the answer it was missing."""
         found = self._POST.findall(self.html)
         return found[0] if found else ""
+
+    def answer(self, value: str) -> dict:
+        """The body the form posts with the radio naming `value` chosen."""
+        found = self._VALS.search(self.html)
+        return {**json.loads(unescape(found.group(1))), "history_from": value}
 
 
 def _epoch_of(watched_at) -> int | None:

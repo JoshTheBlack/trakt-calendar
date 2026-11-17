@@ -470,40 +470,6 @@ document.addEventListener('change', (e) => {
     if (e.target instanceof Element && e.target.dataset.fileInto) readChosenFile(e.target);
 });
 
-// `data-fill="<selector>"` with `data-fill-value` — write a value into a field.
-//
-// A BUTTON CANNOT SET ANOTHER ELEMENT'S VALUE, and there is no attribute that
-// says it: the rewatch question's two presets are "count those episodes" and
-// "do not", which are a person's words for two DAYS, and filling the one date
-// field visibly is what shows a reader those are the same statement. Everything
-// there answers into that field rather than around it, which is what stops a
-// typed date being an option with no way to submit it.
-//
-// THE `input` EVENT IS THE POINT OF THE DISPATCH, not a formality. The field
-// asks the server what the submit button should say (`hx-trigger="input
-// changed"`, templates/_distrakt_rewatch.html), so a preset that set the value
-// silently would leave the button naming the day before it.
-//
-// NAMING THE DAY IS NOT HERE ANY MORE. This used to write the button's text from
-// a label the preset carried, and a second listener re-spelled it with
-// toLocaleDateString as somebody typed — which disagreed with the three days the
-// server had already spelled on the same dialog. One formatter answers for all
-// four now (distrakt/routes.py's `_run_label`).
-function fillField(field, value) {
-    if (!field) return;
-    field.value = value;
-    field.dispatchEvent(new Event('input', { bubbles: true }));
-    field.focus();
-}
-
-document.addEventListener('click', (e) => {
-    if (!(e.target instanceof Element)) return;
-    const preset = e.target.closest('[data-fill]');
-    if (preset) fillField(document.querySelector(preset.dataset.fill),
-                          preset.dataset.fillValue || '');
-});
-
-
 // A SELECT WHOSE VALUE IS PART OF THE URL MUST NOT SURVIVE A RESTORE SAYING
 // OTHERWISE. `autocomplete="off"` in the markup handles the browser reapplying a
 // control's value over a freshly parsed page; it has nothing to say about the

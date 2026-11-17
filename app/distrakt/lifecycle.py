@@ -295,8 +295,8 @@ async def finish(user_id: int, key: ItemKey, season: int, *, month: str,
     `month`'s completed record. None if it was not on the list.
 
     THE MONTH IS THE CALLER'S TO NAME AND IT COMES FROM THE WATCH HISTORY —
-    watch_history.season_completed_map dates the finale, and that date names the
-    month. Not the clock: a season finished in July is July's record
+    watch_history.season_completed_map dates the day the season became whole,
+    and that date names the month. Not the clock: a season finished in July is July's record
     however many months later the tracker is next opened, and reading the clock
     here is how a browse of an old month would have re-dated somebody's viewing.
     """

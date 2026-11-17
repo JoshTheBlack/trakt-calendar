@@ -44,7 +44,6 @@ from tests.support import AppTestCase, ORIGIN, tracker_month
 DISTRAKT_GETS = (
     "/distrakt",
     "/distrakt/fragments/month",
-    "/distrakt/fragments/day-label",
     "/distrakt/fragments/details",
     "/distrakt/fragments/details/season",
     "/distrakt/fragments/search",

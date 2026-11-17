@@ -24,6 +24,7 @@ import json
 import logging
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime, timedelta, timezone
+from typing import NamedTuple
 from urllib.parse import quote
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
@@ -262,6 +263,17 @@ async def _rewatch_question(user_id, settings, record, key, season: int, total,
     one is the other answer, and whether that answer MEANS anything is a fact
     about their plays. A request claiming a season is finished cannot make it so.
 
+    AN ANSWER NAMES WHERE THE RUN BEGINS — `history_from`, the day a pass began,
+    today's for a fresh start, or "" for no floor at all — and an answer naming
+    none is no answer: the question is asked again rather than read as "count
+    everything", which is a choice about whose viewing gets recorded and is not
+    made by a body that left a field out.
+
+    WHETHER THE ANSWER FINISHES THE SEASON IS READ BACK FROM THE HISTORY UNDER
+    THE FLOOR IT CHOSE: a pass that holds every episode — the first, which counts
+    everything, or a later one watched right through — finishes it, and the
+    caller files it as completed here; any other floor is a run in progress.
+
     `(None, "")` FOR ALMOST EVERY ADD, which is the case that must stay cheap: a
     season with no history at all fails the count test on its first comparison.
     """
@@ -273,31 +285,23 @@ async def _rewatch_question(user_id, settings, record, key, season: int, total,
     # asked of the history already stored.
     except Exception:
         logger.warning("refresh_title failed for %s", key, exc_info=True)
-    if not data.get("decided"):
-        finished, offered, restart = await _completed_before_add(
-            user_id, key, season, total, watch_history.viewer_tz(settings))
-        if not finished:
+    tz = watch_history.viewer_tz(settings)
+    if not data.get("decided") or "history_from" not in data:
+        finished = await _completed_before_add(user_id, key, season, total, tz)
+        if finished is None:
             return None, ""
         return {
             "key": str(key), "season": season, "title": title,
-            "completed_on": finished,
-            # WHERE A FRESH RUN WOULD START, offered rather than imposed, and
-            # worked out rather than assumed — see `_completed_before_add`. The
-            # viewer can still move it, which is what keeps this an offer.
-            "suggested_from": offered,
-            # WHAT THE VIEWER NEEDS TO SEE TO ANSWER, when the play order shows
-            # they have already begun again: the day the previous run ended, and
-            # the episodes watched since. The question was a date and nothing
-            # else, which meant answering it from memory; naming the episodes
-            # lets it be answered by looking. Absent when nothing restarted, and
-            # the page then asks the plainer version.
-            "restart": restart,
+            "total": int(total or 0),
+            "completed_on": finished.on,
+            # WHAT THE VIEWER NEEDS TO SEE TO ANSWER: every run they have made
+            # through the season, each one an answer. The question was once a
+            # date and nothing else, which meant answering it from memory.
+            "passes": finished.passes,
         }, ""
-    if _valid_day(data.get("history_from")):
-        return None, ""   # a floor IS the other answer
-    already, _offered, _restart = await _completed_before_add(
-        user_id, key, season, total, watch_history.viewer_tz(settings))
-    return None, already
+    chosen = await _completed_before_add(user_id, key, season, total, tz,
+                                         chosen=_valid_day(data.get("history_from")))
+    return None, chosen.on if chosen else ""
 
 
 async def _file_finished(user_id, month_key: str, record: dict, detail) -> dict:
@@ -1795,70 +1799,52 @@ def _rewatch_answer(request: Request, ask: dict, resubmit_url: str,
 
     NOTHING HAS BEEN WRITTEN and the answer is what performs the add, so the
     request that raised the question travels with the question — `resubmit_url`
-    and the body that produced it — and the two buttons re-post it with the
-    answer attached. Two bodies rather than one edited in the template, because
-    which of them is sent IS the answer: an empty floor counts everything, and
-    the field's own value starts a fresh run from the day it names.
+    and the body that produced it — and the form re-posts it with the chosen
+    run's day attached as `history_from`.
 
-    THE DATES ARE FINISHED HERE. `completed_on_label` and each listed episode's
-    day are written out for a reader, and the two presets are the days either
-    side of the restart — the day the run began and the day after the last play.
-    The browser used to compute the second of those, which was `_day_after` in a
-    second language.
+    EVERY ANSWER IS A RUN THE HISTORY HOLDS, OR TODAY. One radio per pass
+    (watch_history.passes), its value the day that pass began — which is the
+    floor choosing it sets — and "Start fresh from today". Nothing is pre-chosen:
+    which run the viewer is in is the one thing only they know, and a default
+    would be a guess about recency the rule refuses to make (a season watched
+    through in 2020 and begun again a month later is, in 2026, a fresh start).
+
+    THE DAYS ARE SPELLED HERE, every one of them the viewer's (the passes'
+    days are `local_day`'s), so nothing in the browser formats a date.
 
     THE WHOLE ANSWER IS OUT OF BAND, so the list keeps the month it is showing:
     the question is about an add that has not happened.
     """
-    restart = dict(ask.get("restart") or {})
-    episodes = [{**play, "label": watch_history.day_label(play.get("day"))}
-                for play in restart.get("episodes") or []]
-    if episodes:
-        after_day = _day_after(restart["episodes"][-1]["day"])
-        restart = {**restart, "episodes": episodes,
-                   "first_day": restart["episodes"][0]["day"],
-                   "first_day_label": episodes[0]["label"],
-                   "after_day": after_day,
-                   "after_day_label": watch_history.day_label(after_day)}
+    total = int(ask.get("total") or 0)
+    choices = [{"value": run.first,
+                "label": (f"Pass {number}: {watch_history.day_span_label(run.first, run.last)}, "
+                          f"{_episode_ranges(run.episodes)}"),
+                "whole": total > 0 and len(run.episodes) >= total,
+                "source": run.source, "library": run.library}
+               for number, run in enumerate(ask.get("passes") or (), start=1)]
     return templates.TemplateResponse(request, "_distrakt_rewatch_answer.html", {
         "request": request,
-        "prompt": {**ask, "restart": restart,
+        "prompt": {**ask, "choices": choices,
                    "completed_on_label": watch_history.day_label(ask.get("completed_on")),
-                   # EVERY DAY THIS QUESTION CAN SHOW IS SPELLED HERE, including
-                   # the one the submit button opens naming. That button used to
-                   # be drawn saying "start a fresh run" over a field that
-                   # already held a day, correcting itself only once somebody
-                   # touched the field — so the prompt arrived naming one answer
-                   # and offering another.
-                   "suggested_from_label": watch_history.day_label(ask.get("suggested_from")),
-                   # The button's sentence, composed by the same function that
-                   # answers /distrakt/fragments/day-label as the field is typed
-                   # into — so the day it opens naming and the day it renames
-                   # itself to are spelled one way.
-                   "run_label": _run_label(ask.get("suggested_from"))},
+                   # TODAY BY THE TRACKER'S OWN CLOCK, the one every month it
+                   # draws is decided by — so "today" here is the day the month
+                   # being added to calls today.
+                   "today": clock.today().isoformat()},
         "resubmit_url": resubmit_url,
-        "vals_counting": {**vals, "decided": True, "history_from": ""},
-        "vals_fresh": {**vals, "decided": True},
+        "vals": {**vals, "decided": True},
     })
 
 
-def _run_label(iso) -> str:
-    """The submit button's whole sentence for the day a fresh run would start on.
-
-    ONE SPELLING FOR ALL FOUR DAYS THIS QUESTION SHOWS. Three of them were already
-    the server's; the fourth — a day somebody TYPES — was `toLocaleDateString` in
-    the browser, and the two did not agree. MEASURED in Firefox 155 and Chromium
-    153: this returns "5 September 2026" and the browser returned "September 5,
-    2026" on a en-US locale, "5. September 2026" on de-DE, and matched only on
-    en-GB. So the button was drawn naming a day one way and re-spelled it the
-    other the moment the field was touched — the same class of fault watch_history.day_label
-    was written to end, left half-done.
-
-    THE EMPTY DAY IS PART OF THE SENTENCE, not a separate attribute on the button:
-    "which run" has no answer when the field is empty, and saying that is this
-    function's job like any other day.
-    """
-    day = watch_history.day_label(iso)
-    return f"Start the run from {day}" if day else "Start a fresh run"
+def _episode_ranges(numbers) -> str:
+    """Episode numbers as a reader scans them: "E01–E10", "E01–E03, E05"."""
+    spans: list[list[int]] = []
+    for number in sorted(set(numbers)):
+        if spans and number == spans[-1][1] + 1:
+            spans[-1][1] = number
+        else:
+            spans.append([number, number])
+    return ", ".join(f"E{start:02d}" if start == end else f"E{start:02d}–E{end:02d}"
+                     for start, end in spans)
 
 
 def _and_the_month(response: Response) -> Response:
@@ -2048,34 +2034,6 @@ async def import_fragment(request: Request):
             context["undescribed"] = sorted(offer.undescribed, key=str.casefold)
     return templates.TemplateResponse(request, "_distrakt_import_list.html", context)
 
-
-
-@guard.get("/distrakt/fragments/day-label", AuthLevel.DISTRAKT_APPROVED)
-async def day_label_fragment(request: Request):
-    """What the rewatch question's submit button should say for a given day.
-
-    A ROUTE FOR ONE SENTENCE, AND IT IS WORTH ONE. The alternative is the browser
-    spelling a date itself, which it did, in a format that disagreed with the
-    three the server had already spelled on the same dialog. Asking costs one
-    request per date somebody types — a date field fires when the date is
-    complete, not per keystroke — and what comes back cannot disagree with what
-    the page opened saying, because the same function wrote both.
-
-    IT READS THE FIELD'S OWN NAME. htmx sends a triggering input's name and value
-    with the request, so the parameter is `history_from` — the same name the
-    answer is posted under later. Inventing a second name for the same day here
-    would be a second thing to keep in step.
-
-    The day is whatever the field holds, including nothing at all; _run_label
-    answers for the empty case too, so this needs no branch of its own.
-
-    NOTHING OF THE QUERY REACHES THE ANSWER, which is why this returns a bare
-    string rather than a template. watch_history.day_label parses the parameter as a date and
-    answers "" for anything it cannot, so the sentence is built from a `date`
-    object and two literals — a value carrying markup gets "Start a fresh run".
-    tests/distrakt/test_rewatch.py holds that.
-    """
-    return HTMLResponse(_run_label(request.query_params.get("history_from")))
 
 
 @guard.get("/distrakt/fragments/details", AuthLevel.DISTRAKT_APPROVED)
@@ -3503,41 +3461,25 @@ def _valid_day(raw) -> str:
         return ""
 
 
-def _day_after(day: str) -> str:
-    """The day after `day`, or "" if it cannot be read.
-
-    THE DAY AFTER AND NOT THE DAY: the last episode of the previous run was
-    watched ON that day, so a floor including it would carry one episode of the
-    finished pass into the new one and show a fresh run starting at 1.
-    """
-    try:
-        return (date.fromisoformat(str(day)[:10]) + timedelta(days=1)).isoformat()
-    except ValueError:
-        return ""
+class _Finished(NamedTuple):
+    """A season the history calls finished: the day it became whole, and every
+    run the viewer has made through it (watch_history.passes)."""
+    on: str
+    passes: list[watch_history.Pass]
 
 
-async def _completed_before_add(user_id: int, key, season: int,
-                                total, tz) -> tuple[str, str, dict]:
-    """`(the day this season was finished, the day to offer a fresh run from,
-    what the restart looks like)` — or `("", "", {})`, where "finished" means
-    every episode of it and not merely some.
-
-    THE TWO ARE NOT THE SAME DAY WHENEVER SOMEBODY HAS ALREADY RESTARTED, and
-    getting that wrong was the worst answer for exactly the case the question
-    exists to serve. The offer used to be the day AFTER the last play, which is
-    right for a viewer who has not begun again — but a viewer three episodes into
-    a second run has their most recent play INSIDE that run, so the offer landed
-    after it and reported the new pass as empty. `watch_history.restart_day`
-    finds where the run began by reading the play ORDER rather than by deciding
-    how long a gap has to be, and that is what is offered when it finds one.
+async def _completed_before_add(user_id: int, key, season: int, total, tz, *,
+                                chosen: str | None = None) -> _Finished | None:
+    """What the history says about a season being added, where "finished" means
+    every episode of it and not merely some — or None.
 
     THE TOTAL IS REQUIRED AND THAT IS THE POINT OF THE ARGUMENT.
-    `season_completed_map` answers "when was this season's finale watched", which
-    is a different question and says so in its own docstring: it
-    dates a season somebody is two episodes into just as readily as a finished
-    one. Asking it alone made the re-watch question appear on any season with any
-    history at all, which would interrogate a viewer about a run they are in the
-    middle of. The count has to be met before the date means anything.
+    `season_completed_map` answers "when did this season become whole", which
+    is a different question and says so in its own docstring: it dates a season
+    somebody is two episodes into just as readily as a finished one. Asking it
+    alone made the re-watch question appear on any season with any history at
+    all, which would interrogate a viewer about a run they are in the middle of.
+    The count has to be met before the date means anything.
 
     NO TOTAL MEANS NO QUESTION. A lookup that failed leaves nothing to compare
     against, and guessing would ask about seasons at random; the add proceeds as
@@ -3550,40 +3492,39 @@ async def _completed_before_add(user_id: int, key, season: int,
     ASKED OF THE HISTORY AND NOT OF THE ROSTER, because a roster row for this
     season either does not exist yet or says nothing about the past.
 
-    THE FLOOR IS HONOURED, so a season somebody has ALREADY declared a fresh run
-    on is not asked about again: the plays before that floor are not part of this
-    pass and cannot complete it.
+    WHICH FLOOR. `chosen` is the viewer's answer — the day their run begins, ""
+    for none — and replaces any floor the row has, because choosing is setting
+    it. With no answer yet, the row's own floor is honoured, so a season somebody
+    has ALREADY declared a fresh run on is not asked about again: the plays
+    before that floor are not part of this pass and cannot complete it.
+
+    THE PASSES ARE LISTED FROM THE WHOLE HISTORY, BEFORE ANY FLOOR, even where
+    the row has one. The answer sets the floor rather than narrowing it, so a
+    pass the old floor hides is still one the viewer may mean — a fresh run
+    declared by mistake has to be undoable by the same question — and listing
+    only the passes after it would make the floor a one-way door.
     """
     try:
         needed = int(total or 0)
     except (TypeError, ValueError):
         needed = 0
     if needed <= 0:
-        return "", "", {}
+        return None
     row = await distrakt_store.find_user_record(user_id, key, season)
     state = await watch_history.load_state(user_id, [watch_history.Wanted(
         str(key), (row or {}).get("ids") or {}, frozenset({int(season)}))])
-    if row:
-        state = watch_history.apply_history_floor(
-            state, watch_history.history_floors([row]), tz)
-    counts = watch_history.watched_map(state).get((str(key), season)) or {}
+    if chosen is None:
+        floors = watch_history.history_floors([row]) if row else {}
+    else:
+        floors = {(str(key), int(season)): chosen} if chosen else {}
+    floored = watch_history.apply_history_floor(state, floors, tz)
+    counts = watch_history.watched_map(floored).get((str(key), season)) or {}
     if max(counts.values(), default=0) < needed:
-        return "", "", {}
-    finished = watch_history.season_completed_map(state, tz).get((str(key), season), "")
+        return None
+    finished = watch_history.season_completed_map(floored, tz).get((str(key), season), "")
     if not finished:
-        return "", "", {}
-    # THE RESTART ITSELF WHEN THE ORDER SHOWS ONE, and the day after the last
-    # play when it does not. A restart day is offered AS IT IS rather than the
-    # day after it, because the episodes watched on that day are the first of
-    # the new pass and belong to it.
-    restart = watch_history.restart_details(state, key, season)
-    if not restart:
-        return finished, _day_after(finished), {}
-    # THE DAY THE PREVIOUS RUN ENDED, WHERE IT IS KNOWN, because `finished` is
-    # the finale's LATEST play and for a viewer who has re-watched as far as the
-    # finale that is the new run's — so the page would tell them they finished the
-    # season on the day they finished it the second time.
-    return (restart.get("finished_on") or finished), restart["began"], restart
+        return None
+    return _Finished(finished, watch_history.passes(state, key, season, tz))
 
 
 @guard.post("/api/distrakt/add-completed", AuthLevel.DISTRAKT_APPROVED)

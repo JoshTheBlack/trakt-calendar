@@ -584,10 +584,10 @@ def _finished_on(episodes: dict, viewings: dict[int, list[str]], tz) -> tuple[st
     """`(the day a finished season was finished, the day its finale was watched
     again or "")`.
 
-    THE FINALE'S DAY, NOT THE LATEST PLAY'S — see watch_history.finale_day, which
-    this defers to for everything the progress record can say. One episode
-    re-watched months later filed a season finished in February onto July's
-    record.
+    THE FINALE'S DAY, NOT THE LATEST PLAY'S — the tracker's finish day for a
+    record holding one date per episode (watch_history.became_whole with no log),
+    which is what the progress record is: its latest. One episode re-watched
+    months later filed a season finished in February onto July's record.
 
     AND THE FINALE'S FIRST VIEWING when the sweep saw it watched more than once,
     because progress keeps only the latest and that is the re-watch. The later
@@ -597,7 +597,7 @@ def _finished_on(episodes: dict, viewings: dict[int, list[str]], tz) -> tuple[st
     A first viewing from before the sweep began cannot be seen, and the season
     is then filed by the one viewing the sweep did see.
     """
-    finished = watch_history.finale_day({"": episodes}, tz)
+    finished = watch_history.became_whole({}, {"": episodes}, tz)
     finale = max((int(number) for number in episodes), default=0)
     days = viewings.get(finale) or []
     if len(days) < 2:

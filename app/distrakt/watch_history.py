@@ -21,10 +21,11 @@ caller names (`load_state`), never stored:
 
 `watched_at` is the UTC instant as text ("" when the day is unknown). `seasons`
 holds each episode's LATEST play per source — most readers below ask "watched,
-and when last", and a season's finish is the day its finale was last seen.
-`plays` holds EVERY play of each episode per source, oldest first (undated
-first): how many times one was watched and on which days (`season_plays`,
-`times_watched`) are questions the latest play cannot answer. It is the same
+and when last". `plays` holds EVERY play of each episode per source, oldest
+first (undated first): how many times one was watched and on which days
+(`season_plays`, `times_watched`), the day a season became whole
+(`became_whole`) and where one run through it ended and the next began
+(`passes`) are questions the latest play cannot answer. It is the same
 facts, so the two are built in one pass and floored by one rule
 (`apply_history_floor`). A source read from the tracker's old record has a
 latest play per episode and no plays: it never kept a log. The pure readers
@@ -620,6 +621,30 @@ def _seasons_by_source(entry: dict) -> dict[str, dict[str, dict[str, str]]]:
             for season, stored in (entry.get("seasons") or {}).items()}
 
 
+class _SeasonRecord(NamedTuple):
+    """One season's plays split by what each source can say: `logs`, {source:
+    {episode: [watched_at, ...]}}, from sources that log every viewing; `dates`,
+    {source: {episode: watched_at}}, from sources holding one date per episode —
+    a library (Simkl's), or any source still read from the tracker's old record,
+    which kept each episode's latest play and no log."""
+    logs: dict[str, dict[str, list[str]]]
+    dates: dict[str, dict[str, str]]
+
+
+def _season_record(entry: dict, season) -> _SeasonRecord:
+    seasons = entry.get("seasons") or {}
+    stored = seasons.get(str(season), seasons.get(season))
+    kept = (entry.get(_PLAYS) or {}).get(str(int(season))) or {}
+    logging_sources = play_logs()
+    logs, dates = {}, {}
+    for source, episodes in _season_slots(stored).items():
+        if source in kept and source in logging_sources:
+            logs[source] = {str(number): list(whens) for number, whens in kept[source].items()}
+        else:
+            dates[source] = dict(episodes)
+    return _SeasonRecord(logs, dates)
+
+
 def _watched_all_sources(entry: dict) -> set[str]:
     """The services claiming every episode of this title is watched."""
     return {str(source) for source in (entry.get(_WATCHED_ALL) or [])}
@@ -888,9 +913,9 @@ def times_watched(plays_by_source: Mapping[str, Sequence[object]]) -> int:
     is still listed beside the count, so nothing the max leaves out is hidden.
 
     ONE VIEWING LOGGED TWICE IS ONCE: a play within SAME_VIEWING_SECONDS of the
-    one before it is the same evening (a scrobble and then a "watched" mark) —
-    counted, it drew "watched 2 times" on an episode seen once. An undated play
-    has no time to compare, and counts."""
+    one before it is the same evening (a scrobble and then a "watched" mark), as
+    `passes` reads it — counted, it drew "watched 2 times" on an episode seen
+    once. An undated play has no time to compare, and counts."""
     logs = play_logs()
     return max((_viewings(plays) for source, plays in plays_by_source.items() if source in logs),
                default=0)
@@ -906,8 +931,9 @@ def _viewings(plays: Sequence[object]) -> int:
 
 
 def season_dates_by_source(state: dict, tz: ZoneInfo) -> dict[tuple[str, int], dict[str, str]]:
-    """{(item key, season): {source: 'YYYY-MM-DD'}} — the last day EACH service
-    reported an episode of that season, in the viewer's own zone.
+    """{(item key, season): {source: 'YYYY-MM-DD'}} — the day EACH service's
+    record of that season became whole (`became_whole`, over that service's plays
+    alone), in the viewer's own zone.
 
     `tz` HAS NO DEFAULT, for season_completed_map's reason: the two are drawn side
     by side ("finished 11 November" beside each service's day), and a day cut from
@@ -917,9 +943,11 @@ def season_dates_by_source(state: dict, tz: ZoneInfo) -> dict[tuple[str, int], d
 
     A SECOND READER RATHER THAN A WIDER season_completed_map, because the two
     answer different questions. That one asks "when was this season finished",
-    which has one answer whichever service saw the finale go by. This one asks
+    which has one answer whichever service saw it become whole. This one asks
     "what does each service say", which is what a row has to show when it is
-    naming services — the same reason watched_map is a dict per season.
+    naming services — the same reason watched_map is a dict per season. ONE RULE
+    FOR BOTH (`became_whole`), so a row cannot draw "finished 11 November" beside
+    a service's day that was worked out some other way.
 
     A SERVICE WITH NO DATED EPISODE IS ABSENT rather than dated "". "I have not
     said when" and "I said the epoch" must not be confused, and a service that
@@ -928,120 +956,154 @@ def season_dates_by_source(state: dict, tz: ZoneInfo) -> dict[tuple[str, int], d
     """
     out: dict[tuple[str, int], dict[str, str]] = {}
     for key, entry in (state.get("shows") or {}).items():
-        for season_s, slots in _seasons_by_source(entry).items():
-            per_source = {}
-            for source, eps in slots.items():
-                days = [day for when in (eps or {}).values() if (day := local_day(when, tz))]
-                if days:
-                    per_source[str(source)] = max(days)
+        for season_s in (entry.get("seasons") or {}):
+            record = _season_record(entry, season_s)
+            per_source = {source: day for source, episodes in record.logs.items()
+                          if (day := became_whole({source: episodes}, {}, tz))}
+            per_source.update({source: day for source, episodes in record.dates.items()
+                               if (day := became_whole({}, {source: episodes}, tz))})
             if per_source:
                 out[(key, int(season_s))] = per_source
     return out
 
 
-# A REPEAT THIS SOON AFTER A PLAY OF THE SAME THING IS THE SAME VIEWING LOGGED
-# TWICE (`times_watched`). MEASURED on one viewer's whole Trakt log (26k plays,
-# 1,941 seasons): of 2,297 places a play went back onto an episode already
-# played, 1,129 came within an hour of that episode's previous play — 704 a
-# scrobble and then a "watched" mark of the same evening. Nobody watches an
-# episode twice in under an hour often enough to set against that. It is a rule
-# about one viewing's log entries, not about how long a gap makes a re-watch.
+# A REPEAT THIS SOON AFTER AN EPISODE'S PREVIOUS PLAY IS THE SAME VIEWING LOGGED
+# TWICE, not a run begun again (`passes`). MEASURED on one viewer's whole Trakt
+# log (26k plays, 1,941 seasons): of 2,297 places a play went back onto an
+# episode its run already held, 1,129 came within an hour of that episode's
+# previous play — 704 a scrobble and then a "watched" mark of the same evening —
+# and 230 seasons were split by nothing else. Nobody watches an episode twice in
+# under an hour often enough to set against that. It is a rule about one
+# viewing's log entries, not about how long a gap makes a restart: a run begun
+# again a day, a month or ten years later is cut exactly where it begins.
 SAME_VIEWING_SECONDS = 3600
 
 
-def restart_day(state: dict, key, season: int) -> str:
-    """The day this viewer appears to have STARTED THE SEASON AGAIN, or "".
+class Pass(NamedTuple):
+    """One run through a season, as ONE source recorded it: the viewer's day of
+    its first play and of its last, and the episodes it holds.
 
-    WHY THIS EXISTS. Adding a season the history calls finished asks where the
-    current pass begins, and the day offered was the day AFTER the last play.
-    For somebody who has already restarted and watched a few episodes that is the
-    worst possible answer: their new run reads as empty, and the number they were
-    shown was zero when it should have been three.
+    `library` says the days are a LIBRARY's (Simkl's: one date per episode, when it
+    was marked) and not a log's, so whoever draws a pass can say so — the same
+    label the panel's list of plays gives such a date (episode_progress.Viewing)."""
+    source: str
+    first: str
+    last: str
+    episodes: tuple[int, ...]
+    library: bool
 
-    ORDER IS THE SIGNAL, NOT ELAPSED TIME. A run of episodes is watched forwards,
-    so the moment the sequence goes BACKWARDS — a lower episode number watched
-    later than a higher one — is a viewer going back to the start. That is a fact
-    about the play order rather than a judgement about how long a gap has to be
-    before it counts as a restart.
 
-    THE LAST STEP BACKWARDS WINS, because somebody may have gone round more than
-    once and the pass they are in now is the most recent one.
+def passes(state: dict, key, season: int, tz: ZoneInfo) -> list[Pass]:
+    """The runs a viewer has made through one season, oldest first — what the
+    re-watch question offers, one answer each. [] where nothing of it is dated.
 
-    PER SOURCE, THEN THE LATEST. Two services can date the same episodes quite
-    differently, so mixing their dates into one sequence invents an order neither
-    reported. Each is read on its own and the latest restart any of them can see
-    is the answer.
+    READ IT FROM A STATE NOBODY FLOORED. A floor (`apply_history_floor`) is what
+    choosing a pass SETS, so a reader handed a floored state would offer only the
+    passes after a choice already made, and never one before it.
 
-    "" WHEN NOTHING WENT BACKWARDS, which is the ordinary case of a season
-    watched once, forwards.
+    A PASS ENDS WHERE A PLAY GOES BACK ONTO AN EPISODE THE PASS HAS ALREADY
+    PLAYED, and nowhere else. That is a fact about the log — a second viewing of
+    something in this run means a new run has begun — and not a judgement about
+    how long a gap is, which no threshold can make for everybody (a four-month
+    gap is a hiatus for one person and an abandonment for another). So:
+      - OUT-OF-ORDER VIEWING IS ONE PASS. E1, E3, E2 played nothing twice. A test
+        reading only the ORDER (a lower episode after a higher one) split it, and
+        measured over one viewer's whole log 72 of the 327 seasons that test
+        flagged were exactly this: no episode played twice, no restart.
+      - A SINGLE REPLAYED EPISODE IS A PASS OF ITS OWN. A finale watched again a
+        year later is listed as it is, one episode, and the viewer decides what
+        it was; nothing here guesses it away.
+      - BUT ONE VIEWING LOGGED TWICE IS ONE: a play within SAME_VIEWING_SECONDS
+        of that episode's previous play in the run (a scrobble and then a
+        "watched" mark) leaves the run as it was.
+      - AN UNDATED PLAY HAS NO PLACE IN AN ORDER. It counts as watched everywhere
+        else, and is in no pass here.
+    Plays at one instant (a service's bulk "watched on this day" add stamps a
+    whole season with one time) are taken in episode order, so a season marked in
+    one go is one pass.
+
+    PER SOURCE, NEVER MIXED. Two services date the same viewing differently, so
+    interleaving their plays would invent an order neither reported. Each source
+    is split on its own, and the one shown is the source whose latest pass began
+    latest — the one that can see furthest into where the viewer is now.
+
+    A SOURCE WITH NO PLAY LOG CANNOT SHOW PASSES, and this is the honest limit of
+    the rule rather than an oversight: Simkl keeps one library date per episode,
+    and a source still read from the tracker's old record one latest play per
+    episode, so a re-watch has overwritten the run it repeated and there is no
+    log to split. A season only such sources hold keeps the ORDER TEST that came
+    before this one — read the latest plays by day, and the last time the
+    episode number goes DOWN is where the current run began — giving at most two
+    passes, and out-of-order viewing can still read as a restart there. A season
+    any log-keeping source dated is split by the log alone.
     """
-    entry = (state.get("shows") or {}).get(str(key)) or {}
-    slots = _season_slots((entry.get("seasons") or {}).get(str(season))
-                          or (entry.get("seasons") or {}).get(season))
-    found = []
-    for episodes in slots.values():
-        plays = sorted(
-            (str(when)[:10], int(number))
-            for number, when in (episodes or {}).items() if when
-        )
-        # AGAINST THE PLAY BEFORE IT, NOT AGAINST THE HIGHEST SO FAR. Every
-        # episode of a new run is lower than the old run's finale, so comparing
-        # with the maximum marks the whole run as "backwards" and the last of
-        # them wins — which dates the pass to its most recent episode instead of
-        # its first. The DROP is the event: one play lower than the one before it.
-        previous = None
-        restart = ""
-        for day, number in plays:
-            if previous is not None and number < previous:
-                restart = day
-            previous = number
-        if restart:
-            found.append(restart)
-    return max(found) if found else ""
+    record = _season_record((state.get("shows") or {}).get(str(key)) or {}, season)
+
+    def dated(episodes: Mapping[str, Sequence[str]]) -> list[tuple[int, int, str]]:
+        return sorted((epoch, int(number), when)
+                      for number, whens in episodes.items() for when in whens
+                      if (epoch := watched_at_epoch(when)) is not None)
+
+    split = {source: _split_log(source, plays, tz)
+             for source, episodes in record.logs.items() if (plays := dated(episodes))}
+    unlogged = {source: _split_by_order(source, plays, tz)
+                for source, episodes in record.dates.items()
+                if (plays := dated({number: [when] for number, when in episodes.items()}))}
+    found = split or unlogged
+    if not found:
+        return []
+    # The latest pass's first play decides; `found` is built in the state's
+    # source order, so a tie keeps the first source it holds.
+    return max(found.values(), key=lambda runs: runs[-1].first)
 
 
-def restart_details(state: dict, key, season: int) -> dict:
-    """What a viewer needs to SEE to answer "where does this pass begin".
+def _pass(source: str, plays: list[tuple[int, int, str]], tz: ZoneInfo, library: bool) -> Pass:
+    return Pass(source, local_day(plays[0][2], tz), local_day(plays[-1][2], tz),
+                tuple(sorted({number for _epoch, number, _when in plays})), library)
 
-    `{"began": day, "finished_on": day, "episodes": [{"episode": n, "day": d}]}`,
-    or `{}` when the order shows no restart.
 
-    `finished_on` IS THE END OF THE PREVIOUS RUN, NOT THE LATEST PLAY: the latest
-    play of the season is, for anybody mid-restart, a play from the NEW run. The
-    last play BEFORE the turn-back is the day the old run actually ended.
+def _split_log(source: str, plays: list[tuple[int, int, str]], tz: ZoneInfo) -> list[Pass]:
+    """A log, (epoch, episode, watched_at) oldest first, cut wherever a play goes
+    back onto an episode its pass already holds (`passes`) — unless it came
+    within `SAME_VIEWING_SECONDS` of that episode's play before it, which is the
+    same viewing logged twice and leaves the run as it was."""
+    runs: list[list[tuple[int, int, str]]] = [[]]
+    held: dict[int, int] = {}
+    for play in plays:
+        epoch, number, _when = play
+        if number in held:
+            if epoch - held[number] <= SAME_VIEWING_SECONDS:
+                held[number] = epoch
+                continue
+            runs.append([])
+            held = {}
+        runs[-1].append(play)
+        held[number] = epoch
+    return [_pass(source, run, tz, library=False) for run in runs]
 
-    READ FROM THE SERVICE THAT SAW THE RESTART. Two services can date the same
-    episodes differently, and the episode list has to come from the same sequence
-    the day came from or it would name plays that service never placed there.
-    """
-    began = restart_day(state, key, season)
-    if not began:
-        return {}
-    entry = (state.get("shows") or {}).get(str(key)) or {}
-    slots = _season_slots((entry.get("seasons") or {}).get(str(season))
-                          or (entry.get("seasons") or {}).get(season))
-    for episodes in slots.values():
-        plays = sorted(
-            (str(when)[:10], int(number))
-            for number, when in (episodes or {}).items() if when
-        )
-        previous = None
-        turned = ""
-        for day, number in plays:
-            if previous is not None and number < previous:
-                turned = day
-            previous = number
-        if turned != began:
-            continue
-        since = [{"episode": number, "day": day}
-                 for day, number in plays if day >= began]
-        before = [day for day, _number in plays if day < began]
-        return {
-            "began": began,
-            "finished_on": before[-1] if before else "",
-            "episodes": sorted(since, key=lambda e: (e["day"], e["episode"])),
-        }
-    return {}
+
+def _split_by_order(source: str, plays: list[tuple[int, int, str]], tz: ZoneInfo) -> list[Pass]:
+    """The latest play of each episode, oldest first, cut where the episode
+    number last went DOWN — the order test, for a source with no log (`passes`).
+
+    AGAINST THE PLAY BEFORE IT, NOT AGAINST THE HIGHEST SO FAR: every episode of a
+    new run is lower than the old run's finale, so comparing with the maximum
+    would date the run to its most recent episode instead of its first. ONE CUT,
+    THE LAST: a re-watch overwrote the latest play of every episode it reached,
+    so only the run the viewer is in now can be told apart from what is left of
+    the ones before it.
+
+    COMPARED BY DAY, AS THE ORDER TEST ALWAYS WAS: a library stamps a season
+    marked in one go with times a few seconds apart and in no particular episode
+    order, and a cut inside one day would split that into passes nobody made."""
+    library = source not in play_logs()
+    ordered = sorted(plays, key=lambda play: (local_day(play[2], tz), play[1]))
+    cut = 0
+    for index in range(1, len(ordered)):
+        if ordered[index][1] < ordered[index - 1][1]:
+            cut = index
+    runs = [ordered[:cut], ordered[cut:]] if cut else [ordered]
+    return [_pass(source, run, tz, library) for run in runs]
 
 
 def viewer_tz(settings) -> ZoneInfo:
@@ -1104,38 +1166,90 @@ def day_label(iso) -> str:
     return f"{day.day} {day.strftime('%B')} {day.year}"
 
 
-def finale_day(episodes_by_source: Mapping[str, Mapping], tz: ZoneInfo) -> str:
-    """The day a season's FINALE was watched, from {source: {episode: watched_at}},
-    or "" when nothing in it is dated.
+def day_span_label(first, last) -> str:
+    """Two stored days as one stretch a person reads — "2 April 2020",
+    "2 – 14 February 2020", "3 January – 14 March 2020", "3 December 2020 –
+    14 March 2021" — spelled as `day_label` spells one, saying each part once."""
+    try:
+        start, end = date.fromisoformat(str(first)[:10]), date.fromisoformat(str(last)[:10])
+    except (TypeError, ValueError):
+        return day_label(first) or day_label(last)
+    if start == end:
+        return day_label(start.isoformat())
+    if (start.year, start.month) == (end.year, end.month):
+        return f"{start.day} – {day_label(end.isoformat())}"
+    if start.year == end.year:
+        return f"{start.day} {start.strftime('%B')} – {day_label(end.isoformat())}"
+    return f"{day_label(start.isoformat())} – {day_label(end.isoformat())}"
 
-    THE FINALE, NOT THE LATEST PLAY, and the difference is somebody re-watching one
-    episode. A season is finished when its last episode is seen; an episode watched
-    again months later is a re-watch and says nothing about when that was. Dated by
-    the latest play of ANY episode, one replayed episode dragged a season finished
-    in February onto July's record — measured on a real account.
 
-    THE FINALE IS THE HIGHEST EPISODE ANY SERVICE HAS SEEN. A caller asking this
-    has already established the season is finished, so every episode has been seen
-    and the highest of them is the last one.
+def became_whole(logs: Mapping[str, Mapping[object, Sequence[str]]],
+                 dates: Mapping[str, Mapping[object, str]], tz: ZoneInfo) -> str:
+    """The day a season BECAME WHOLE, in the viewer's zone — or "" when nothing in
+    it is dated. `logs` is {source: {episode: [watched_at, ...]}} from sources that
+    log every viewing; `dates` is {source: {episode: watched_at}} from sources
+    holding one date per episode (a library, the tracker's old record).
 
-    THE LATEST DAY ANY SOURCE GIVES THE FINALE: which service saw it go by does
-    not change when it was seen. A finale no service dated falls back to the
-    latest play of the season.
+    THE ONE FINISH DAY, read by `season_completed_map` (which month a finished
+    season is recorded on) and `season_dates_by_source` (each service's day beside
+    it), so the two cannot disagree about what finishing means.
 
-    The state holds each episode's latest play, so a finale watched AGAIN carries
-    the replay's day; the history backfill, which reads every play, can tell them
-    apart — see backfill.survey.
+    FROM A LOG IT IS THE LATEST OF THE EPISODES' FIRST PLAYS, and the difference
+    is somebody watching again. A season is finished the moment its last unseen
+    episode is seen; an episode watched again later says nothing about when that
+    was. Dated by any latest play, one replayed episode dragged a season finished
+    in February onto July's record (measured on a real account); dated by the
+    finale's latest play, a finale watched again did the same — 266 of one
+    viewer's 1,941 seasons. Which episode came last does not matter either: a
+    finale watched before an episode it skipped is not the end of the season, and
+    the episode filled in later is (41 of the same 1,941). An episode's first
+    play is the earliest any log gives it; an episode no log dated takes its one
+    date from a source that has one.
+
+    INSIDE A CHOSEN PASS, by the floor: a viewer who said their current run
+    begins on a day (`apply_history_floor`) has the plays before it removed first,
+    so this answers when THAT run became whole. Unfloored, it is when the season
+    first became whole across the whole history.
+
+    WITH NO LOG IT IS THE FINALE'S DAY, and that is the honest limit of the rule
+    rather than an oversight. One date per episode is its LATEST — a re-watch has
+    overwritten the first viewing — so "the latest first play" read from those
+    dates is "the latest play of any episode", the very rule that moved February's
+    season to July. The finale's day is what such a record can say: the highest
+    episode any source holds, at the latest day any source gives it (falling back
+    to the latest play of the season where no source dated the finale). It still
+    carries a replayed finale's day, and still reads an episode filled in after
+    the finale as finished at the finale; only a log can tell either apart.
     """
-    dated: dict[int, str] = {}
-    for episodes in episodes_by_source.values():
+    first: dict[int, str] = {}
+    for episodes in logs.values():
+        for number, whens in (episodes or {}).items():
+            days = [day for when in whens if (day := local_day(when, tz))]
+            if days:
+                n = int(number)
+                first[n] = min([*days, first[n]]) if n in first else min(days)
+    if not first:
+        return _finale_day(dates, tz)
+    for episodes in dates.values():
         for number, when in (episodes or {}).items():
-            day = local_day(when, tz) if when else ""
+            if int(number) not in first and (day := local_day(when, tz)):
+                first[int(number)] = day
+    return max(first.values())
+
+
+def _finale_day(dates: Mapping[str, Mapping[object, str]], tz: ZoneInfo) -> str:
+    """The latest day any source gives the season's highest episode, or the
+    latest dated play of the season where none dated it — `became_whole`'s rule
+    for a season no log dated."""
+    dated: dict[int, str] = {}
+    for episodes in dates.values():
+        for number, when in (episodes or {}).items():
+            day = local_day(when, tz)
             if day and day > dated.get(int(number), ""):
                 dated[int(number)] = day
     if not dated:
         return ""
-    watched = {int(number) for episodes in episodes_by_source.values()
-               for number in (episodes or {})}
+    watched = {int(number) for episodes in dates.values() for number in (episodes or {})}
     return dated.get(max(watched)) or max(dated.values())
 
 
@@ -1166,8 +1280,8 @@ def latest_plays(state: dict, key, season: int) -> dict[int, int]:
 
 
 def season_completed_map(state: dict, tz: ZoneInfo) -> dict[tuple[str, int], str]:
-    """{(item key, season): 'YYYY-MM-DD'} — the day the season's finale was
-    watched, which is the day it was finished (see finale_day).
+    """{(item key, season): 'YYYY-MM-DD'} — the day the season became whole,
+    which is the day it was finished (see became_whole).
 
     Says nothing about whether the season is actually complete: that needs the
     episode total, which lives on the show record, so the caller decides (see
@@ -1182,8 +1296,8 @@ def season_completed_map(state: dict, tz: ZoneInfo) -> dict[tuple[str, int], str
     """
     out: dict[tuple[str, int], str] = {}
     for key, entry in (state.get("shows") or {}).items():
-        for season_s, slots in _seasons_by_source(entry).items():
-            day = finale_day(slots, tz)
+        for season_s in (entry.get("seasons") or {}):
+            day = became_whole(*_season_record(entry, season_s), tz)
             if day:
                 out[(key, int(season_s))] = day
     return out

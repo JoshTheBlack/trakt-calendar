@@ -803,7 +803,24 @@ never adding, and ONE VIEWING LOGGED TWICE COUNTED ONCE — a play within
 a "watched" mark (MEASURED: 1,129 of one viewer's repeats). Every details panel
 draws it (`episode_progress`'s `Plays`: ×N and
 a `popovertarget` list of every play, its day and source, a library date labelled
-as one) for any title the viewer watched, tracked or not. A PLAY'S DAY IS THE
+as one) for any title the viewer watched, tracked or not. A SEASON'S FINISH DAY
+IS WHEN IT BECAME WHOLE (`became_whole`, the one rule `season_completed_map` and
+`season_dates_by_source` both read): from a log, the latest of its episodes'
+FIRST plays — inside the viewer's floor where one is set — so a finale watched
+again no longer moves the month a season is recorded on (266 of one viewer's
+1,941 seasons did); a season no log dated keeps the finale's day, the limit of a
+record holding one (latest) date per episode. Frozen months are snapshots and
+never move. THE RE-WATCH QUESTION OFFERS EVERY RUN (`passes`, read UNFLOORED,
+since its answer is the floor): a log is cut where a play goes back onto an
+episode its run already holds — out-of-order viewing is one run, a single
+replayed episode a run of its own, one viewing logged twice within the hour
+neither — per source, never interleaved; a season only a log-less source holds
+keeps the order test (its last drop), at most two runs. One radio per run plus
+"Start fresh from today", nothing pre-chosen, `required`; the radio's value is
+the run's first day and IS the `history_from` written, and a run holding every
+episode files the season as finished on the month being looked at
+(`routes._rewatch_question` reads that back from the history under the floor it
+chose; an answer naming no run is asked again). A PLAY'S DAY IS THE
 VIEWER'S on every reader (`local_day` — the per-service days and the floor
 included; a day cut from the UTC instant drew an evening's season finish a day
 late beside its own "finished"). A SOURCE WHOSE FIRST READ HAS
@@ -1449,7 +1466,7 @@ entries, never all, and a listing filed in a window no coverage row speaks for
 would never be read and would be taken off unseen by its own window's fill.
 
 **JavaScript is for what ONLY JavaScript can do, and the floor is MEASURED.**
-The whole first-party surface is **791 code lines across 16 .js files, 27 lines
+The whole first-party surface is **779 code lines across 16 .js files, 27 lines
 of inline `<script>` and NO inline `on*=` handlers** — the inline figure is
 every non-blank line inside the two blocks `csp.INLINE_BLOCKS` names
 (`_nav_head.html`'s 3, `error_lobby.html`'s 24), counted that way so the next
@@ -1463,7 +1480,9 @@ server answers with, and 708 when a dialog the server opens stopped being opened
 again by every later swap once it had been closed (static/js/ui.js takes
 `data-open-modal` off as it acts on it), and 712 when choosing a video from the
 details panel's menu began closing the menu (static/js/ui.js), and 791 when signing
-in with a passkey arrived (static/js/passkey.js, 79) — counted as the non-blank,
+in with a passkey arrived (static/js/passkey.js, 79), and 779 when the tracker's
+re-watch question became one radio per run and its date presets went with the
+field they filled — counted as the non-blank,
 non-comment lines of those 16 files, the vendored `htmx-json-enc.js` not among them; from 4,024 lines when the audit began, and from
 1,213 / 26 / 30 at its last conversion. The WATCH TRACKER has no script of its
 own at all. Those three numbers are the point of this paragraph: they are what
@@ -1544,8 +1563,8 @@ rather than what was hoped for:
   - the clipboard;
   - the browser's credential API — a passkey is made and used on the device, and
     only script in the page can ask the device for it (static/js/passkey.js);
-  - input with no declarative form: a modifier-click range, a ten-key sequence,
-    a run of taps, and a button that has to write a value into another field;
+  - input with no declarative form: a modifier-click range, a ten-key sequence
+    and a run of taps;
   - putting a `<dialog>` into the TOP layer when the server delivered it with
     nobody pressing anything — the `open` attribute makes a NON-modal one and
     there is no attribute for the other kind;

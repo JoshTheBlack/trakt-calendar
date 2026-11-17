@@ -69,7 +69,7 @@ class ARequestAsksForAPassTests(_RosterAddCase):
     def test_a_read_asks_too(self):
         """Opening a month can seed the viewer's list, so reads are not exempt;
         a pass with nothing owed costs two queries and no call."""
-        self.client.get("/distrakt/fragments/day-label?day=2026-09-01")
+        self.client.get("/distrakt/fragments/search-stored")
         self.assertEqual(self.nudged, [self.user_id])
 
     def test_a_viewer_who_switched_nothing_on_starts_nothing(self):

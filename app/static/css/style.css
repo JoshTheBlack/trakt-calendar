@@ -3696,33 +3696,28 @@ a.ep-check:hover .ep-mark { opacity: 1; filter: none; }
     #pageProgress span { animation: none; width: 100%; opacity: .6; }
 }
 
-/* ---- The re-watch question's episode list -------------------------------
-   The episodes already watched since a run turned back, named so the choice
-   can be made by looking rather than by remembering. Compact: it sits between
-   the question and the answer, and a long list would push the buttons off. */
-.rewatch-episodes {
-    list-style: none;
-    margin: 6px 0 14px;
-    padding: 8px 12px;
-    max-height: 168px;
+/* ---- The re-watch question's runs ---------------------------------------
+   One radio per run the history holds, and "Start fresh". Each run is a line a
+   reader scans — when, and which episodes — so a whole line is the radio's label
+   and its target; the list scrolls inside the dialog rather than pushing the
+   answer off it, since a season watched many times has many runs. */
+.rewatch-passes {
+    margin: 6px 0 12px;
+    padding: 6px 10px;
+    max-height: 260px;
     overflow-y: auto;
     border-radius: 8px;
     background: rgba(148,163,184,.10);
     border: 1px solid rgba(148,163,184,.18);
 }
-.rewatch-episodes li {
+.rewatch-passes legend { font-weight: 600; padding: 0 4px; }
+.rewatch-pass {
     display: flex;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 3px 0;
+    align-items: baseline;
+    gap: 8px;
+    padding: 4px 0;
+    cursor: pointer;
     font-variant-numeric: tabular-nums;
 }
-.rewatch-when { color: var(--muted, #94a3b8); }
-/* THREE ANSWERS WRAP RATHER THAN SHRINK. Two of them are full sentences, and a
-   foot that squeezed them onto one line would truncate the distinction the
-   words are carrying. */
-.modal-foot.rewatch-foot { flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
-/* The two named answers, sitting with the field they write into rather than in
-   the foot — so it reads as "here are two dates you might mean" rather than as
-   two more ways to submit. */
-.rewatch-presets { display: flex; flex-wrap: wrap; gap: 8px; margin: -6px 0 4px; }
+.rewatch-pass input { flex: none; }
+.rewatch-when, .rewatch-whole { color: var(--muted, #94a3b8); }
