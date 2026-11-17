@@ -14,6 +14,7 @@ All notable changes to this project are documented here. Format loosely follows 
 - Letting something go no longer has it ask, on a fresh look, about what you'd watched before you did.
 - When a list elsewhere is full, what didn't fit is tried again each day, so making room is enough.
 - Everything you've watched is now kept close at hand, caught up as you wander about, and is what it counts from — readable again from scratch whenever you like. A film you add yourself is yours rather than borrowed from elsewhere, taking one off a month only takes it off that month, and a backup carries just what nothing else could give back.
+- An evening's watching is dated that evening everywhere, rather than the next morning in some places.
 
 ## 🏷️ [1.3.0] - 2026-11-11
 

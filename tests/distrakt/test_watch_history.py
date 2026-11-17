@@ -190,7 +190,7 @@ class TheLoadTests(WatchStateTestCase):
                             ids={"trakt": 101})
         state = await self.state(wh.Wanted(SHOW(101), {"trakt": 101}, frozenset({1})))
         self.assertEqual(wh.watched_map(state), {(SHOW(101), 1): {"trakt": 2}})
-        self.assertEqual(wh.season_dates_by_source(state),
+        self.assertEqual(wh.season_dates_by_source(state, UTC),
                          {(SHOW(101), 1): {"trakt": "2026-07-02"}})
 
     async def test_a_source_whose_first_read_has_not_finished_reads_the_old_record(self):

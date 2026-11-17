@@ -837,7 +837,8 @@ async def _sync_watch_history(settings, user_id: int, records: list[dict],
         # that one is "when was this season finished", which has one answer; this
         # is "what does each service say", which is what a tooltip naming
         # services needs. See watch_history.season_dates_by_source.
-        dates_lookup = watch_history.season_dates_by_source(state)
+        dates_lookup = watch_history.season_dates_by_source(
+            state, watch_history.viewer_tz(settings))
         movies = watch_history.movies_in_range(
             state, mstart, mend, watch_history.viewer_tz(settings))
         plays = watch_history.episode_plays(state)
@@ -3560,7 +3561,7 @@ async def _completed_before_add(user_id: int, key, season: int,
         str(key), (row or {}).get("ids") or {}, frozenset({int(season)}))])
     if row:
         state = watch_history.apply_history_floor(
-            state, watch_history.history_floors([row]))
+            state, watch_history.history_floors([row]), tz)
     counts = watch_history.watched_map(state).get((str(key), season)) or {}
     if max(counts.values(), default=0) < needed:
         return "", "", {}

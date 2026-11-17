@@ -42,6 +42,7 @@ from app.providers.base import ItemKey, Media, TitleFacts
 from tests.support import RewatchPrompt, STATIC_DIR, migrated_db
 from tests.distrakt.test_gating import DistraktTestCase
 
+UTC = ZoneInfo("UTC")
 KEY = ItemKey("show", "tmdb", "1396")
 OTHER = ItemKey("show", "tmdb", "9999")
 
@@ -122,7 +123,7 @@ class _RosterAddCase(DistraktTestCase):
             # that would exercise a pipeline this app does not have.
             return watch_history.apply_history_floor(
                 {"shows": dict(seen["shows"])},
-                watch_history.history_floors(roster))
+                watch_history.history_floors(roster), UTC)
 
         # ONE FLAG OVERRIDDEN AND THE REST OF THE OBJECT REAL. unknown-add
         # refuses outright without a catalogue, and that refusal is not what any
@@ -214,7 +215,7 @@ class TheFloorFiltersTheHistoryTests(unittest.TestCase):
     def test_plays_before_the_floor_stop_counting(self):
         state = _state(watched={**self.OLD_RUN, **self.NEW_RUN})
         floored = watch_history.apply_history_floor(
-            state, {(str(KEY), 1): "2026-08-01"})
+            state, {(str(KEY), 1): "2026-08-01"}, UTC)
         self.assertEqual(watch_history.watched_map(floored)[(str(KEY), 1)],
                          {"trakt": 1})
 
@@ -231,14 +232,14 @@ class TheFloorFiltersTheHistoryTests(unittest.TestCase):
         self.assertEqual(
             watch_history.season_completed_map(state, ZoneInfo("UTC"))[(str(KEY), 1)], "2026-09-01")
         floored = watch_history.apply_history_floor(
-            state, {(str(KEY), 1): "2026-08-01"})
+            state, {(str(KEY), 1): "2026-08-01"}, UTC)
         self.assertEqual(
             watch_history.season_completed_map(floored, ZoneInfo("UTC"))[(str(KEY), 1)], "2026-09-01")
 
     def test_a_season_whose_every_play_predates_the_floor_reads_as_unstarted(self):
         state = _state(watched=self.OLD_RUN)
         floored = watch_history.apply_history_floor(
-            state, {(str(KEY), 1): "2026-08-01"})
+            state, {(str(KEY), 1): "2026-08-01"}, UTC)
         self.assertEqual(watch_history.watched_map(floored)[(str(KEY), 1)],
                          {"trakt": 0})
         self.assertNotIn((str(KEY), 1), watch_history.season_completed_map(floored, ZoneInfo("UTC")))
@@ -249,7 +250,7 @@ class TheFloorFiltersTheHistoryTests(unittest.TestCase):
         dropping the rest would shrink a count over a fact nobody stated."""
         state = _state(watched={"1": "", "2": "2020-02-08"})
         floored = watch_history.apply_history_floor(
-            state, {(str(KEY), 1): "2026-08-01"})
+            state, {(str(KEY), 1): "2026-08-01"}, UTC)
         self.assertEqual(watch_history.watched_map(floored)[(str(KEY), 1)],
                          {"trakt": 1})
 
@@ -260,7 +261,7 @@ class TheFloorFiltersTheHistoryTests(unittest.TestCase):
             str(OTHER): {"seasons": {"1": {"trakt": {"1": "2020-02-01"}}}},
         }}
         floored = watch_history.apply_history_floor(
-            state, {(str(KEY), 1): "2026-08-01"})
+            state, {(str(KEY), 1): "2026-08-01"}, UTC)
         counts = watch_history.watched_map(floored)
         self.assertEqual(counts[(str(KEY), 1)], {"trakt": 0})
         self.assertEqual(counts[(str(KEY), 2)], {"trakt": 1})
@@ -270,13 +271,13 @@ class TheFloorFiltersTheHistoryTests(unittest.TestCase):
         """Every account that has never answered the question is on this path,
         so it must cost nothing and change nothing."""
         state = _state(watched=self.OLD_RUN)
-        self.assertIs(watch_history.apply_history_floor(state, {}), state)
+        self.assertIs(watch_history.apply_history_floor(state, {}, UTC), state)
 
     def test_it_does_not_mutate_the_state_handed_in(self):
         """The cache object is shared with whatever saved it, and a filtered
         view must never be written back as though it were the whole history."""
         state = _state(watched=self.OLD_RUN)
-        watch_history.apply_history_floor(state, {(str(KEY), 1): "2026-08-01"})
+        watch_history.apply_history_floor(state, {(str(KEY), 1): "2026-08-01"}, UTC)
         self.assertEqual(watch_history.watched_map(state)[(str(KEY), 1)],
                          {"trakt": 3})
 
@@ -542,7 +543,7 @@ class TheAddAsksBeforeItWritesAnythingTests(_RosterAddCase):
         self.assertIsNotNone(row, "the fresh run never made it onto the list")
         self.assertEqual(row["history_from"], "2020-02-15")
         floored = watch_history.apply_history_floor(
-            _state(watched=self.OLD_RUN), watch_history.history_floors([row]))
+            _state(watched=self.OLD_RUN), watch_history.history_floors([row]), UTC)
         self.assertEqual(watch_history.watched_map(floored)[(str(KEY), 1)],
                          {"trakt": 0})
 
@@ -617,7 +618,7 @@ class TheAddAsksBeforeItWritesAnythingTests(_RosterAddCase):
         row = self._row()
         self.assertEqual(row["history_from"], "2026-08-20")
         floored = watch_history.apply_history_floor(
-            _state(watched=recent), watch_history.history_floors([row]))
+            _state(watched=recent), watch_history.history_floors([row]), UTC)
         self.assertEqual(watch_history.watched_map(floored)[(str(KEY), 1)],
                          {"trakt": 2}, "the two recent plays did not count")
 

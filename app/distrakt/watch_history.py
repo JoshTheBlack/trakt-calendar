@@ -626,7 +626,7 @@ def unreadable_sources(state: dict) -> list[str]:
     return list(state.get(_UNREADABLE) or [])
 
 
-def apply_history_floor(state: dict, floors: dict) -> dict:
+def apply_history_floor(state: dict, floors: dict, tz: ZoneInfo) -> dict:
     """`state` with every episode watched BEFORE its season's floor dropped.
 
     WHAT A FLOOR IS. `distrakt_user_seasons.history_from` records where THIS
@@ -649,6 +649,11 @@ def apply_history_floor(state: dict, floors: dict) -> dict:
     a fact nobody stated; a floor is a claim about WHEN, and it can only act on
     plays that say when.
 
+    A PLAY'S DAY IS THE VIEWER'S (`local_day`, in `tz`), because the floor is one
+    of the viewer's own days — the add that sets it spells it with local_day —
+    and the first ten characters of a UTC instant put a play made late in the
+    evening west of UTC on the day after.
+
     A SERVICE CLAIMING THE WHOLE TITLE WATCHED IS ALSO KEPT, and this is the
     honest limit of the mechanism rather than an oversight: that claim carries no
     dates at all, so there is nothing here to compare against a floor. Such a
@@ -663,6 +668,10 @@ def apply_history_floor(state: dict, floors: dict) -> dict:
     if not shows:
         return state
 
+    def above(when, floor: str) -> bool:
+        # An undated play is kept -- see the docstring.
+        return not when or local_day(when, tz) >= floor
+
     filtered_shows = {}
     for key, entry in shows.items():
         seasons = entry.get("seasons") or {}
@@ -673,14 +682,10 @@ def apply_history_floor(state: dict, floors: dict) -> dict:
             if not floor:
                 rewritten[season] = stored
                 continue
-            slots = _season_slots(stored)
-            kept = {
+            rewritten[season] = {
                 source: {episode: when for episode, when in (eps or {}).items()
-                         # An undated play is kept -- see the docstring.
-                         if not when or str(when)[:10] >= floor}
-                for source, eps in slots.items()
-            }
-            rewritten[season] = kept
+                         if above(when, floor)}
+                for source, eps in _season_slots(stored).items()}
             touched = True
         filtered_shows[key] = {**entry, "seasons": rewritten} if touched else entry
     return {**state, "shows": filtered_shows}
@@ -779,9 +784,15 @@ def season_counts(state: dict, key, season: int, sources=()) -> dict[str, int]:
     return out
 
 
-def season_dates_by_source(state: dict) -> dict[tuple[str, int], dict[str, str]]:
+def season_dates_by_source(state: dict, tz: ZoneInfo) -> dict[tuple[str, int], dict[str, str]]:
     """{(item key, season): {source: 'YYYY-MM-DD'}} — the last day EACH service
-    reported an episode of that season.
+    reported an episode of that season, in the viewer's own zone.
+
+    `tz` HAS NO DEFAULT, for season_completed_map's reason: the two are drawn side
+    by side ("finished 11 November" beside each service's day), and a day cut from
+    the UTC instant put an evening's viewing west of UTC on the next day — drawn
+    as 12 November beside "finished 11 November" (measured, I Kill the Bear, on a
+    viewer in New York). `local_day` is the one place a play becomes a day.
 
     A SECOND READER RATHER THAN A WIDER season_completed_map, because the two
     answer different questions. That one asks "when was this season finished",
@@ -799,7 +810,7 @@ def season_dates_by_source(state: dict) -> dict[tuple[str, int], dict[str, str]]
         for season_s, slots in _seasons_by_source(entry).items():
             per_source = {}
             for source, eps in slots.items():
-                days = [str(when)[:10] for when in (eps or {}).values() if when]
+                days = [day for when in (eps or {}).values() if (day := local_day(when, tz))]
                 if days:
                     per_source[str(source)] = max(days)
             if per_source:
@@ -1208,7 +1219,7 @@ async def current_state(settings, user_id: int, roster: list[dict], *, force: bo
         await arrival.ask_for_missing_ids(user_id, settings, within=drawn)
         await arrival.ask_for_missing_networks(user_id, settings, within=drawn)
         await film_snapshots.repair(user_id, settings)
-    return apply_history_floor(state, history_floors(roster))
+    return apply_history_floor(state, history_floors(roster), viewer_tz(settings))
 
 
 async def _learn_source_ids(user_id: int, state: dict, roster: list[dict]) -> None:

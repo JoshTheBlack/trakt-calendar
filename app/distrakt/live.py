@@ -865,7 +865,8 @@ async def compute_live_shows(user_id: int, records: list[dict], settings, fresh:
         # PER SERVICE, unlike completed_lookup beside it, because the tooltip
         # names services and the two answer different questions — see
         # watch_history.season_dates_by_source.
-        dates_lookup = watch_history.season_dates_by_source(state)
+        dates_lookup = watch_history.season_dates_by_source(
+            state, watch_history.viewer_tz(settings))
         # WHICH SERVICES ANSWER FOR THIS ACCOUNT — asked here because this branch
         # has just synced them, so it is one preference read on a path that has
         # already gone to the database. The other branch is handed it by the

@@ -792,7 +792,10 @@ what is fresh once.** `app/distrakt/watch_history.py` owns the reading, and make
 no call and writes no service's play. `load_state` takes the titles it is asked
 about — REQUIRED, never every play (26k for one viewer) — and builds the one
 in-memory shape every pure reader reads (watched_map, season_completed_map,
-movies_in_range, ...), on a worker thread (db.run). A SOURCE WHOSE FIRST READ HAS
+movies_in_range, ...), on a worker thread (db.run). A PLAY'S DAY IS THE
+VIEWER'S on every reader (`local_day` — the per-service days and the floor
+included; a day cut from the UTC instant drew an evening's season finish a day
+late beside its own "finished"). A SOURCE WHOSE FIRST READ HAS
 NOT FINISHED (`watch_sweeps.completed_at` NULL, or no row) is read from the
 tables the plays replaced, which nothing writes any more and which go in the
 deferred-drop release; the app's own plays (`LOCAL_HISTORY`), which no pass
