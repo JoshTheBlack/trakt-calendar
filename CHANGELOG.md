@@ -12,6 +12,7 @@ All notable changes to this project are documented here. Format loosely follows 
 - 🔧 **Smaller fixes:**
   - A slow request's log line no longer counts the time its later steps took as unaccounted for.
   - A Simkl title described in the background is no longer rewritten, unchanged, by the next calendar refresh.
+  - Settings opened on an address other than the public base URL says that saving can only be done from that URL, rather than Save quietly doing nothing.
 
 ### 🥚
 - Letting something go no longer has it ask, on a fresh look, about what you'd watched before you did.

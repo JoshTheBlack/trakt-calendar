@@ -360,6 +360,27 @@ def acceptable_origins(request: Request, settings: Settings) -> set[str]:
     return {f"http://{host}", f"https://{host}"}
 
 
+def refused_page_origin(request: Request, settings: Settings) -> str | None:
+    """The configured origin, when the page making this request was loaded from
+    another host — so every save it sends will be refused by `cross_origin_reason`.
+
+    WHAT A PAGE IS TOLD BEFORE IT TRIES, because the refusal itself cannot be drawn:
+    it comes from middleware ahead of every route, as JSON, and htmx is told not to
+    swap a 4xx (static/js/boost.js), so a refused save just looks ignored. The case
+    that matters is the operator who registered one address with Trakt and Simkl,
+    saved another here, and now browses on the first: the field that would fix it
+    sits behind the check it fails. A GET carries no Origin, so this compares the
+    HOST the browser asked for with the configured one — the scheme behind a
+    TLS-terminating proxy is not observable, and the host is what refuses anyway.
+    None when nothing is configured (any host of this instance is accepted) or the
+    hosts agree."""
+    configured = _configured_origin(settings)
+    host = (request.headers.get("host") or "").strip().lower()
+    if not configured or not host:
+        return None
+    return None if urlsplit(configured).netloc == host else configured
+
+
 def cross_origin_reason(request: Request, settings: Settings) -> str | None:
     """None when the request may proceed, otherwise why it may not."""
     origin = (request.headers.get("origin") or "").strip().lower()

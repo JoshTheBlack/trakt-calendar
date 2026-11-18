@@ -37,7 +37,10 @@ by exact type match. It is CSRF defence-in-depth behind the session cookie's
 text/plain, so the check makes that POST unreachable. Do not re-check it in a
 route, and do not call `await request.json()` in one — `authz.json_body()` is
 the shared guard (413 over the size cap, 400 malformed, 400 non-object), and
-`authz.error()` is the refusal shape the front end reads.
+`authz.error()` is the refusal shape the front end reads. Its cross-origin refusal
+is a 4xx no page draws (htmx swaps none), so a page open on another host than the
+configured public base URL is TOLD before it saves: the Settings panel asks
+`authz.refused_page_origin` and says where saving works.
 
 **The Content-Security-Policy is strict on script AND style, and it is enforced.**
 `app/csp.py` owns it; `content_security_policy` in `app/main.py` sets it on every
