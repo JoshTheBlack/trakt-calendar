@@ -7,8 +7,10 @@
 
 {# EVERY PLAY OF ONE EPISODE OR FILM, behind one button. `plays` is
    app/distrakt/episode_progress.py's `Plays`: `times` is how many times it was
-   watched (the most any one service that logs each viewing logged — never the
-   sum), and `viewings` every play, newest first, each naming its service.
+   watched (watch_history.times_watched: one service's plays within an hour are
+   one viewing, two services' viewings on the same day are one, and the days add
+   up; a library date never adds), and `viewings` every play, newest first, each
+   naming its service.
 
    A POPOVER, NOT A LIST ON THE ROW: a season of re-watched episodes would grow a
    column of dates nobody asked to read. The button is a `popovertarget`, so the
