@@ -32,6 +32,7 @@ from typing import Any
 
 from .sources import Media, TitleRef, int_or_none
 from .. import auth, db, distrakt
+from ..distrakt import episode_progress
 from ..providers.base import ItemKey
 from ..providers.trakt import TraktError, calendar as trakt_calendar, detail as trakt_detail
 from ..config import load_settings
@@ -140,6 +141,29 @@ async def latest_finished_season(user_id: int, title: ItemKey) -> int | None:
          title.match_id),
     )
     return None if season is None else int(season)
+
+
+async def viewer_plays(user_id: int, title: ItemKey, season: int | None,
+                       ids: dict[str, Any]):
+    """What this account watched of one board title, for its details panel: a
+    film's plays ("Watched N times" and the days), a season's ticks with every
+    play behind them — or None.
+
+    THE SAME RECORD EVERY SIGNED-IN PANEL DRAWS (the calendar's and the
+    tracker's, through episode_progress), read from the plays this app stores and
+    asking nobody, so a title reads the same here as there. It lives here for
+    the reason everything in this file does: an account without the other
+    feature gets None, and the panel draws exactly what it drew before, without
+    knowing why. A whole-show row opens on a season like any panel, and that
+    season is the one asked about."""
+    user = await auth.get_user(user_id)
+    if user is None or not user["distrakt_approved"]:
+        return None
+    if title.media == Media.MOVIE:
+        return await episode_progress.for_film(user_id, title, ids)
+    if season is None:
+        return None
+    return await episode_progress.for_season(user_id, title, season, ids, plays=True)
 
 
 class TrackerFinishedTitles:

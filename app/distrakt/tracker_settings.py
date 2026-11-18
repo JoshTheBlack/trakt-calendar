@@ -29,10 +29,16 @@ of values the caller holds.
 from __future__ import annotations
 
 import dataclasses
+import time
+import zlib
 from dataclasses import dataclass
+from datetime import datetime
+from typing import NamedTuple
+from zoneinfo import ZoneInfo
 
-from . import history_forgetting, history_passes
+from . import history_forgetting, history_passes, watch_history
 from .. import auth, providers
+from ..providers.base import PassMode
 from ..sources import prefs as source_prefs
 
 # The two lists a press moves, by the name the dialog's buttons post and the field
@@ -43,6 +49,81 @@ ORDER_FIELDS = {
     "tracker_order": "tracker_priority",
     "season_totals": "season_totals_order",
 }
+
+
+class StatusLine(NamedTuple):
+    """One service's read, said: where it has got (`text`), a line of nonsense to
+    keep the viewer company while it runs (`quip`, "" once it has ended), whether
+    it is still running, and whether it ended well."""
+    text: str
+    quip: str
+    running: bool
+    ok: bool
+
+
+# KEEPING THE VIEWER COMPANY. A first read or a whole re-read of a long history is
+# minutes of a service's allowance, spent at half pace on purpose; a status line
+# that only counts pages reads like a stuck progress bar. One of these rides
+# under it, changing every `QUIP_SECONDS` while the read runs — the server picks,
+# by how long the read has run, so the page needs no script to rotate them.
+QUIPS = (
+    "Rewinding the tapes.",
+    "Blowing on the cartridge.",
+    "This would have been faster in Rust. Probably.",
+    "Sipping from {label}'s API, not gulping. Manners.",
+    "Counting every “just one more episode”.",
+    "Skipping the intro.",
+    "Still watching? Yes. Yes we are.",
+    "Reticulating seasons.",
+    "Fast-forwarding through the recaps.",
+    "Checking behind the sofa for missing episodes.",
+    "Arguing with the remote.",
+    "Untangling a two-part crossover.",
+    "Previously on your watch history…",
+    "Waiting for the post-credits scene.",
+    "Adjusting the rabbit ears.",
+    "Pretending the finale was fine.",
+)
+QUIP_SECONDS = 8
+
+
+def status_lines(reads: list, tz: ZoneInfo, now: float | None = None) -> list[StatusLine]:
+    """Each read (history_passes.Progress) as the status line says it — a
+    function of the reads and the clock, so the words are tested without one."""
+    now = time.time() if now is None else now
+    return [_status_line(shown, tz, now) for shown in reads]
+
+
+def _status_line(shown, tz: ZoneInfo, now: float) -> StatusLine:
+    label = providers.history_source(shown.source).label
+    whole = shown.mode is PassMode.WHOLE
+    if not shown.running:
+        if not shown.finished:
+            text = (f"{label} stopped answering part way through, so nothing was "
+                    "replaced; try again in a while." if whole else
+                    f"{label} stopped answering part way through. What was read is kept, "
+                    "and the next visit carries on from there.")
+            return StatusLine(text, "", False, False)
+        written = shown.written
+        changed = (f"{written.inserted:,} new, {written.removed:,} gone"
+                   if written is not None else "")
+        text = (f"{label}: all done — {shown.plays:,} play{'' if shown.plays == 1 else 's'} "
+                f"read{', ' + changed if changed else ''}.")
+        return StatusLine(text, "", False, True)
+    if shown.storing:
+        text = f"{label}: filing {shown.plays:,} plays where they belong…"
+    elif not shown.pages:
+        text = f"Knocking on {label}'s door…"
+    else:
+        reached = ""
+        if shown.oldest is not None:
+            reached = (" — back as far as "
+                       + datetime.fromtimestamp(shown.oldest, tz).strftime("%B %Y"))
+        text = (f"Reading through your {label} history: {shown.pages:,} "
+                f"page{'' if shown.pages == 1 else 's'} read, {shown.plays:,} "
+                f"play{'' if shown.plays == 1 else 's'} so far{reached}.")
+    turn = int((now - shown.started) // QUIP_SECONDS) + zlib.crc32(shown.source.encode())
+    return StatusLine(text, QUIPS[turn % len(QUIPS)].format(label=label), True, True)
 
 
 @dataclass(frozen=True)
@@ -64,6 +145,14 @@ class Panel:
     # "label", "count"}: each may be forgotten (deleted here), which is final,
     # where retiring one only stops it counting.
     forgettable: list[dict] = dataclasses.field(default_factory=list)
+    # Each long read of this viewer's history, running or lately ended, as the
+    # status line under "Re-read my whole history" says it (`status_lines`).
+    progress: list[StatusLine] = dataclasses.field(default_factory=list)
+
+    @property
+    def reading(self) -> bool:
+        """Whether a read is still running — and the status line asks again."""
+        return any(line.running for line in self.progress)
 
 
 def _entries(names) -> list[dict]:
@@ -149,9 +238,25 @@ def reread_sentence(started: list[str], busy: list[str]) -> str:
 async def load(user_id: int, settings) -> Panel:
     """The dialog's context for `user_id`, from what is stored now."""
     linked = {row["provider"] for row in await auth.list_identities(user_id)}
-    return build(await source_prefs.load(user_id), linked, settings,
-                 withheld=await history_passes.withheld(user_id),
-                 forgettable=await history_forgetting.forgettable(user_id, linked))
+    panel = build(await source_prefs.load(user_id), linked, settings,
+                  withheld=await history_passes.withheld(user_id),
+                  forgettable=await history_forgetting.forgettable(user_id, linked))
+    return dataclasses.replace(panel, progress=reading_now(user_id, settings))
+
+
+class Reading(NamedTuple):
+    """The status block alone, as its two-second asking draws it — the part of
+    the dialog's context it reads, without the rest of the dialog's reads."""
+    progress: list[StatusLine]
+
+    @property
+    def reading(self) -> bool:
+        return any(line.running for line in self.progress)
+
+
+def reading_now(user_id: int, settings) -> list[StatusLine]:
+    """`user_id`'s long reads as the status line says them, now."""
+    return status_lines(history_passes.progress(user_id), watch_history.viewer_tz(settings))
 
 
 async def move(user_id: int, settings, kind: str, source: str, direction: str) -> str:

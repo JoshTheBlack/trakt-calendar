@@ -66,12 +66,25 @@ class SourceCount(NamedTuple):
 class Viewing(NamedTuple):
     """One play of one episode or film, as the panel's list of plays draws it:
     the viewer's own day, spelled ("" where the source never said when), whose
-    play it is, and whether that source's date is a LIBRARY DATE — the one date a
-    source that keeps no log (Simkl) holds per thing watched, which says when it
-    was marked and not how many times it was seen."""
+    play it is and what that source is called, and whether that source's date is
+    a LIBRARY DATE — the one date a source that keeps no log (Simkl) holds per
+    thing watched, which says when it was marked and not how many times it was
+    seen.
+
+    `label` IS THE HISTORY SOURCE'S OWN NAME (providers.history_source), never
+    a service's logo table: a play can be the app's own (`LOCAL_HISTORY`, a film
+    added by hand), which is no service and has no logo, and asking the services'
+    table for it failed the whole panel."""
     day: str
     source: str
     library: bool
+    label: str
+    # The play's own instant, as stored, and whether the viewer may remove it
+    # here: only the app's own plays, of a film (`Plays.key`) — a service's play
+    # would be read back from the service on its next pass, so a ✕ beside one
+    # could only lie.
+    when: str = ""
+    removable: bool = False
 
 
 class Plays:
@@ -83,20 +96,26 @@ class Plays:
     so nothing a template does can draw them on a page that must not publish them
     — the template draws a count and a list only where `viewings` has something.
 
-    THE COUNT IS `watch_history.times_watched`'s (the most any one source that
-    logs each viewing logged, never the sum, a library date never adding) and the
+    THE COUNT IS `watch_history.times_watched`'s (one source's plays within an
+    hour one viewing, two sources' viewings on one day one, a library date never
+    adding) and the
     LIST IS EVERY PLAY, newest first and undated last, each labelled with its
     source — so a play the count leaves out (a second service's, a library
     date) is still on screen."""
 
-    def __init__(self, by_source: Mapping[str, Sequence[str]], tz: ZoneInfo):
+    def __init__(self, by_source: Mapping[str, Sequence[str]], tz: ZoneInfo,
+                 key: str = ""):
         self._by_source = {str(source): list(whens) for source, whens in by_source.items()}
         self._tz = tz
         self._logs = watch_history.play_logs()
+        # THE FILM'S KEY, where these are a film's plays — what a removal names. An
+        # episode's plays carry none, and offer no removal: the app keeps no plays
+        # of an episode of its own yet.
+        self.key = str(key or "")
 
     @property
     def times(self) -> int:
-        return watch_history.times_watched(self._by_source)
+        return watch_history.times_watched(self._by_source, self._tz)
 
     @property
     def viewings(self) -> tuple[Viewing, ...]:
@@ -104,7 +123,10 @@ class Plays:
                         for when in whens),
                        key=lambda play: (play[0] != "", play[0]), reverse=True)
         return tuple(Viewing(watch_history.day_label(watch_history.local_day(when, self._tz)),
-                             source, source not in self._logs)
+                             source, source not in self._logs,
+                             providers.history_source(source).label, str(when or ""),
+                             bool(self.key) and source == providers.LOCAL_HISTORY
+                             and bool(when))
                      for when, source in plays)
 
 
@@ -384,7 +406,7 @@ async def for_film(user_id: int, key: ItemKey, ids: Mapping[str, object]) -> Pla
     if not found:
         return None
     settings = await viewer.settings_for_user(user_id)
-    return Plays(found, watch_history.viewer_tz(settings))
+    return Plays(found, watch_history.viewer_tz(settings), key=str(key))
 
 
 def _source_ids(services: Sequence[str], ids: Mapping[str, object],

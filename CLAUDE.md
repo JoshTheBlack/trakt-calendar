@@ -711,7 +711,10 @@ own id for the title (`own_id`, NULL for a source with none), and the date
 (NULL is "day unknown": `plays.known_date` is the ONE place a source's placeholder
 becomes no date, by what the source declares). `upsert` and `replace_titles` (a
 title's plays for one source made exactly these, by own id) are the writes; a
-sweep, a mark and a scrobble are callers. Both register every title through
+sweep, a mark and a scrobble are callers. The one delete a viewer makes of a
+single play is `remove_held` — the details panel's ✕, by title and instant —
+and it refuses any source whose plays are read back from its service
+(`readable_back`): only the app's own may be taken back here. Both register every title through
 `metadata.plan_registering` — a play the service named by its own id files where
 the store files that ENTRY (`Registering.entry`, the listing rule: shared ids
 naming another title taught to neither) and its entry is filed in `service_ids`
@@ -762,7 +765,12 @@ title whose count moved has its own history REPLACE its plays (a removal, a
 backdated add); Simkl reads only the lists that moved, each from its own stamp,
 replaces every title they name whole, and finds removals with the ids-only
 listing. WHOLE ("Re-read my whole history" in the tracker's settings): read whole
-into memory, then stored as exactly that — cut short, nothing changed. AND ONE
+into memory, then stored as exactly that — cut short, nothing changed. A FIRST or
+WHOLE read SAYS HOW FAR IT HAS GOT (`HistorySink.reading`, per page — distinct
+plays, the oldest instant reached), held in process beside the passes
+(`history_passes.progress`, kept ten minutes after it ends) and drawn under the
+button by a block that asks for itself every two seconds while one runs and stops
+when none does (`tracker_settings.status_lines`, with a quip). AND ONE
 TITLE (`HistoryPassPort.reread_title`, through `history_passes.reread_title`):
 what an add and "work this out again" wait for — Trakt's title history replacing
 its plays (which is how a date a bulk import stuck is put back), Simkl's NEWS
@@ -799,14 +807,18 @@ movies_in_range, ...), on a worker thread (db.run): each episode's latest play
 per source, and beside it EVERY PLAY (`plays`, read by `season_plays`; a film's
 by `film_plays`, a film named among the titles read whole) — how many times and
 on which days, and where a re-watch began, are questions the latest cannot
-answer, and the floor cuts both alike. HOW MANY TIMES is `times_watched`: the
-most any one source that logs each viewing logged, never the sum, a library date
-never adding, and ONE VIEWING LOGGED TWICE COUNTED ONCE — a play within
-`SAME_VIEWING_SECONDS` (an hour) of the one before it, mostly a scrobble and then
-a "watched" mark (MEASURED: 1,129 of one viewer's repeats). Every details panel
+answer, and the floor cuts both alike. HOW MANY TIMES is `times_watched`: within
+one source that logs each viewing, ONE VIEWING LOGGED TWICE COUNTED ONCE — a play
+within `SAME_VIEWING_SECONDS` (an hour) of the one before it, mostly a scrobble
+and then a "watched" mark (MEASURED: 1,129 of one viewer's repeats); across
+sources, VIEWINGS ON THE SAME DAY OF THE VIEWER'S ARE ONE (each day counts the
+most any one source logged on it, and the days add up — a 2013 play at one
+service and a 2026 one at another are twice); a library date never adds. Every details panel
 draws it (`episode_progress`'s `Plays`: ×N and
 a `popovertarget` list of every play, its day and source, a library date labelled
-as one) for any title the viewer watched, tracked or not. A SEASON'S FINISH DAY
+as one, the app's own named by its history source) for any title the viewer
+watched, tracked or not — the rankings board's too, through its one adapter
+(`ranker/imports.viewer_plays`), for an account with the tracker. A SEASON'S FINISH DAY
 IS WHEN IT BECAME WHOLE (`became_whole`, the one rule `season_completed_map` and
 `season_dates_by_source` both read): from a log, the latest of its episodes'
 FIRST plays — inside the viewer's floor where one is set — so a finale watched
@@ -817,7 +829,9 @@ never move. THE RE-WATCH QUESTION OFFERS EVERY RUN (`passes`, read UNFLOORED,
 since its answer is the floor): a log is cut where a play goes back onto an
 episode its run already holds — out-of-order viewing is one run, a single
 replayed episode a run of its own, one viewing logged twice within the hour
-neither — per source, never interleaved; a season only a log-less source holds
+neither, and a cut stands only where the run it interrupted or the run it began
+is WHOLE (every episode that log holds), so episodes replayed on the way through
+a first viewing fold back into it — per source, never interleaved; a season only a log-less source holds
 keeps the order test (its last drop), at most two runs. One radio per run plus
 "Start fresh from today", nothing pre-chosen, `required`; the radio's value is
 the run's first day and IS the `history_from` written, and a run holding every
@@ -846,7 +860,8 @@ writes the questions they raise and clears them IN ONE TRANSACTION
 (`settle=`; `store.open_prompts_in`), so a failure before it commits raises them
 again — and raising one again changes nothing (an open question keeps its play, a
 refusal covers what it answered, an answered one is placed). A FILM ADDED BY HAND
-IS THE APP'S OWN PLAY (`record_film`, a new UUID, its words seeding the store);
+IS THE APP'S OWN PLAY (`record_film`, named by the film and its instant so a re-add on the same day is
+the same play, its words seeding the store);
 TAKING ONE OFF A MONTH DELETES NO PLAY OF ANY SOURCE: an open month hides the
 plays up to now (`distrakt_month_film_hides.covered_until`, `hide_film`) and a
 later play in the month shows it again; a frozen month edits its own list. A
@@ -855,7 +870,14 @@ place) IS THE SAME READING FOR ONE MONTH: `finished_in` decides, unfloored, by
 `season_completed_map` and `primary_count` — a later run of `passes` holding the
 whole season is a re-watch, unticked, and two in one month are one record — and
 the press surveys again and writes only the ticked ADDRESSES, so there is no
-stored plan, it calls no service for a history and it writes no play. A
+stored plan, it calls no service for a history and it writes no play. A FILM
+FROZEN ONTO A MONTH UNTITLED (nobody had described it yet) IS A GAP, NOT A WORD:
+a closed month queues its rows for description as it is drawn, names its films
+from the store first (`film_snapshots.name_month`), and while it draws one
+untitled it asks every few seconds whether it has been named
+(`/distrakt/fragments/naming`, a timer of `NAMING_TRIES` asks and no script),
+fetching itself again once it has — MEASURED in all three engines, named on the
+page 3.5–4 s after it opened. A
 BACKUP (schema 6) carries the plays only this app holds (each source's
 `readable_back`) as a section restored by upsert — twice adds nothing — and the
 hides with the month rows; a service's plays are never in it and a restore leaves

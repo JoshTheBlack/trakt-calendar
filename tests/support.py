@@ -1350,7 +1350,8 @@ class DetailsPanel:
     _PLAYS_LIST = re.compile(
         r'<ul class="plays-menu" id="(?P<id>[^"]*)" popover>(?P<body>.*?)</ul>', re.S)
     _PLAY = re.compile(r'<li><span class="p-day">(?P<day>[^<]*)</span>\s*'
-                       r'<span class="p-source"[^>]*>(?P<source>[^<]*)</span></li>', re.S)
+                       r'<span class="p-source"[^>]*>(?P<source>[^<]*)</span>'
+                       r'(?:<button[^>]*class="p-remove".*?</button>)?</li>', re.S)
     _FILM_WATCHED = re.compile(r'<div class="details-section-title film-watched">'
                                r'(?P<said>[^<]*)', re.S)
 

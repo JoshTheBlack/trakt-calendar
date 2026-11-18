@@ -964,6 +964,33 @@ class TheLogIsSplitIntoPassesTests(unittest.TestCase):
             ("2024-03-01", "2024-03-08", tuple(range(1, 9))),
             ("2024-11-30", "2024-11-30", (8,))])
 
+    def test_a_replay_in_the_middle_of_a_run_folds_into_it(self):
+        """THE OWNER'S RULE, 2026-11-18, on Anna Pigeon S1's shape: episodes
+        replayed days later on the way through the season are one viewing, not
+        three runs — neither piece the replays cut is whole."""
+        log = {str(n): ["2026-08-%02d" % (2 * n)] for n in range(1, 10)}
+        log["4"].append("2026-08-09")
+        log["7"].append("2026-08-17")
+        self.assertEqual(self._shape(self._passes({"trakt": log})),
+                         [("2026-08-02", "2026-08-18", tuple(range(1, 10)))])
+
+    def test_a_restart_that_finishes_stands_beside_the_run_it_abandoned(self):
+        log = {str(n): ["2024-01-%02d" % n] for n in range(1, 4)}
+        for n in range(1, 7):
+            log.setdefault(str(n), []).append("2024-05-%02d" % n)
+        self.assertEqual(self._shape(self._passes({"trakt": log})), [
+            ("2024-01-01", "2024-01-03", (1, 2, 3)),
+            ("2024-05-01", "2024-05-06", tuple(range(1, 7)))])
+
+    def test_an_abandoned_rewatch_between_two_whole_runs_is_its_own(self):
+        log = {str(n): ["2019-05-%02d" % n, "2023-06-%02d" % n] for n in range(1, 5)}
+        log["1"].insert(1, "2021-01-01")
+        log["2"].insert(1, "2021-01-02")
+        self.assertEqual(self._shape(self._passes({"trakt": log})), [
+            ("2019-05-01", "2019-05-04", (1, 2, 3, 4)),
+            ("2021-01-01", "2021-01-02", (1, 2)),
+            ("2023-06-01", "2023-06-04", (1, 2, 3, 4))])
+
     def test_one_viewing_logged_twice_is_one_pass(self):
         """MEASURED: of the places one viewer's log went back onto an episode its
         run held, half came within an hour of that episode's play before —

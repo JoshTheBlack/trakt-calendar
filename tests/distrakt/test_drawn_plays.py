@@ -56,34 +56,61 @@ async def _plays(user_id: int, source: str, key: str, plays, *, own: str | None)
 
 
 class HowManyTimesTests(AppTestCase):
-    """`watch_history.times_watched` — the rule every count of plays is drawn by."""
+    """`watch_history.times_watched` — the rule every count of plays is drawn by:
+    within one source, plays within an hour are one viewing; across sources,
+    viewings on the same day of the viewer's are one, and the days add up."""
 
-    def test_the_most_one_service_logged_never_the_sum(self):
-        """Watched three times by Trakt's log and twice by a second log: three.
-        Two services are two records of one person's evenings, not more of them."""
-        self.assertEqual(wh.times_watched({"trakt": ["a", "b", "c"], "local": ["d", "e"]}), 3)
+    def times(self, plays, tz=UTC):
+        return wh.times_watched(plays, tz)
+
+    def test_two_services_on_the_same_day_are_one_viewing(self):
+        """One evening logged by two services hours apart — Trakt's scrobble at
+        2pm, the other picking it up at 5pm — is one viewing, not two."""
+        self.assertEqual(self.times({"trakt": ["2025-02-01T14:00:00Z"],
+                                     "local": ["2025-02-01T17:00:00Z"]}), 1)
+
+    def test_two_services_on_different_days_add_up(self):
+        """THE OWNER'S CASE: The Matrix, once by Trakt's log in 2013 and once
+        added here in 2026, is twice — the most any one source logged called it
+        once."""
+        self.assertEqual(self.times({"trakt": ["2013-11-21T01:17:00Z"],
+                                     "local": ["2026-11-18T12:00:00Z"]}), 2)
+
+    def test_a_day_counts_the_most_any_one_source_logged_on_it(self):
+        """Trakt watched it twice that day, the other service once: twice."""
+        self.assertEqual(self.times({
+            "trakt": ["2025-02-01T14:00:00Z", "2025-02-01T21:00:00Z"],
+            "local": ["2025-02-01T15:00:00Z"]}), 2)
+
+    def test_the_day_is_the_viewers(self):
+        """An evening in New York is one day there, though UTC splits it."""
+        plays = {"trakt": ["2025-02-02T01:30:00Z"], "local": ["2025-02-01T20:00:00Z"]}
+        self.assertEqual(self.times(plays, NEW_YORK), 1)
+        self.assertEqual(self.times(plays), 2)
 
     def test_a_library_date_never_adds(self):
-        """Simkl keeps one date per episode; it says "at least once", which the
-        tick already does. It never raises a count — not even past a log's."""
-        self.assertEqual(wh.times_watched({"trakt": ["a"], "simkl": ["b"]}), 1)
-        self.assertEqual(wh.times_watched({"simkl": ["b"]}), 0)
+        """Simkl keeps one date per episode — when it was marked — so a bulk mark
+        years later is not one more viewing."""
+        self.assertEqual(self.times({"trakt": ["2013-11-21T01:17:00Z"],
+                                     "simkl": ["2020-02-02T18:30:14Z"]}), 1)
+        self.assertEqual(self.times({"simkl": ["2020-02-02T18:30:14Z"]}), 0)
 
     def test_nothing_logged_is_zero(self):
-        self.assertEqual(wh.times_watched({}), 0)
+        self.assertEqual(self.times({}), 0)
 
     def test_one_viewing_logged_twice_is_once(self):
         """MEASURED on one viewer's Trakt log: 1,129 repeats of an episode came
         within an hour of its play before — mostly a scrobble and then a
-        "watched" mark of the same evening. Counted, each drew "×2"."""
+        "watched" mark of the same evening. Counted, each drew "×2". Further
+        apart in one log, the same day or not, it is twice."""
         evening = ["2025-02-01T20:00:00.000Z", "2025-02-01T20:42:00.000Z"]
-        self.assertEqual(wh.times_watched({"trakt": evening}), 1)
-        self.assertEqual(wh.times_watched({"trakt": [*evening, "2025-02-03T20:00:00.000Z"]}), 2)
-        self.assertEqual(wh.times_watched({"trakt": ["2025-02-01T20:00:00.000Z",
-                                                     "2025-02-01T21:00:01.000Z"]}), 2)
+        self.assertEqual(self.times({"trakt": evening}), 1)
+        self.assertEqual(self.times({"trakt": [*evening, "2025-02-03T20:00:00.000Z"]}), 2)
+        self.assertEqual(self.times({"trakt": ["2025-02-01T20:00:00.000Z",
+                                               "2025-02-01T21:00:01.000Z"]}), 2)
 
     def test_an_undated_play_counts_on_its_own(self):
-        self.assertEqual(wh.times_watched({"trakt": ["", "", "2025-02-01T20:00:00.000Z"]}), 3)
+        self.assertEqual(self.times({"trakt": ["", "", "2025-02-01T20:00:00.000Z"]}), 3)
 
 
 class TheStateKeepsEveryPlayTests(AppTestCase):
@@ -263,6 +290,17 @@ class AFilmSaysHowManyTimesTests(_CalendarPanelTestCase):
         self.assertEqual(self._panel().film_watched,
                          ("Watched 1 time", "📅", [("1 May 2019", "Trakt")]))
 
+    def test_a_film_added_by_hand_names_the_app_as_its_source(self):
+        """The app's own play is no service and has no logo: it is named by its
+        history source, and the panel draws rather than failing."""
+        from app import chrome, providers
+        asyncio.run(stored_plays.upsert(self.user_id, providers.LOCAL_HISTORY, [
+            stored_plays.Play("hand-1", "movie", _epoch("2026-02-01T20:00:00Z"),
+                              ids={"tmdb": "555"}, own_id=None, season=None, number=None,
+                              title_key=FILM_KEY)], news=False))
+        self.assertEqual(self._panel().film_watched, (
+            "Watched 1 time", "📅", [("1 February 2026", chrome.PRODUCT_NAME)]))
+
     def test_a_film_never_watched_says_nothing(self):
         panel = self._panel()
         self.assertEqual(panel.film_watched, ("", "", []))
@@ -314,3 +352,78 @@ class ARecordBuiltWithoutPlaysHoldsNoneTests(AppTestCase):
         parameter = inspect.signature(episode_progress.for_season).parameters["plays"]
         self.assertIs(parameter.default, inspect.Parameter.empty)
         self.assertIs(parameter.kind, inspect.Parameter.KEYWORD_ONLY)
+
+
+class TakingBackAPlayMadeHereTests(_DetailsRouteTestCase):
+    """The ✕ beside a play in a panel's list: offered on the app's own plays of a
+    film alone, and answered with the film's block drawn again. A service's play
+    is that service's record — its next pass would read it straight back."""
+
+    FILM = {"title": "Seen Twice", "overview": "A film."}
+
+    def setUp(self):
+        super().setUp()
+        asyncio.run(_plays(self.user_id, "trakt", FILM_KEY,
+                           [("f1", None, None, "2013-11-21T01:17:00Z")], own="41"))
+        asyncio.run(wh.record_film(self.user_id, FILM_KEY, {"tmdb": 555},
+                                   _epoch("2026-02-01T12:00:00Z")))
+
+    def _panel(self) -> str:
+        with patch.object(trakt_transport, "shared_client",
+                          return_value=_TraktClient({"movies/41": self.FILM})), \
+             patch.object(simkl_transport, "cached_get", new=_simkl_answers({})):
+            resp = self.client.get("/calendar/fragments/details?media=movie&trakt=41"
+                                   "&key=movie%3Atmdb%3A555")
+        self.assertEqual(resp.status_code, 200, resp.text)
+        return resp.text
+
+    def _removals(self, html: str) -> list[dict]:
+        import json
+        import re
+        from html import unescape
+        return [json.loads(unescape(vals)) for vals in re.findall(
+            r'class="p-remove".*?hx-vals=\'([^\']*)\'', html, re.S)]
+
+    def _local_plays(self) -> int:
+        from app import db, providers
+        return asyncio.run(db.fetch_value(
+            "SELECT COUNT(*) FROM watch_plays WHERE user_id = ? AND source = ?",
+            (self.user_id, providers.LOCAL_HISTORY)))
+
+    def test_only_the_apps_own_play_carries_a_remove(self):
+        removals = self._removals(self._panel())
+        self.assertEqual(len(removals), 1)
+        self.assertEqual(removals[0]["key"], FILM_KEY)
+
+    def test_removing_it_redraws_the_films_block_without_it(self):
+        vals, = self._removals(self._panel())
+        resp = self.client.post("/api/distrakt/remove-play", json=vals)
+        self.assertEqual(resp.status_code, 200, resp.text)
+        self.assertEqual(self._local_plays(), 0)
+        self.assertIn('class="details-section-title film-watched"', resp.text)
+        self.assertIn("Watched 1 time", resp.text)
+        self.assertNotIn("p-remove", resp.text)
+        self.assertNotIn("1 February 2026", resp.text)
+
+    def test_a_removal_asks_the_month_to_fetch_itself_again(self):
+        """An open month's films are its plays: the film whose last play in the
+        month this was leaves the list, rather than staying with nothing behind
+        it and refusing its own Remove."""
+        vals, = self._removals(self._panel())
+        resp = self.client.post("/api/distrakt/remove-play", json=vals)
+        self.assertIn("month-changed", resp.headers.get("HX-Trigger", ""))
+
+    def test_a_services_play_is_not_removed_by_naming_its_instant(self):
+        resp = self.client.post("/api/distrakt/remove-play",
+                                json={"key": FILM_KEY, "at": "2013-11-21T01:17:00Z"})
+        self.assertNotIn("month-changed", resp.headers.get("HX-Trigger", ""))
+        from app import db
+        self.assertEqual(asyncio.run(db.fetch_value(
+            "SELECT COUNT(*) FROM watch_plays WHERE user_id = ? AND source = 'trakt'",
+            (self.user_id,))), 1)
+        self.assertEqual(self._local_plays(), 1)
+
+    def test_the_store_refuses_a_source_read_back_from_its_service(self):
+        with self.assertRaises(stored_plays.NotHeldHere):
+            asyncio.run(stored_plays.remove_held(self.user_id, "trakt", FILM_KEY,
+                                                 _epoch("2013-11-21T01:17:00Z")))

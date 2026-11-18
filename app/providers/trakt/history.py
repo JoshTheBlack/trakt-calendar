@@ -319,10 +319,18 @@ async def _first(settings: Settings, sink: HistorySink, kept: dict) -> dict:
     if "counts" not in kept:
         kept = {**await _snapshot(settings), "resume": None}
         await sink.checkpoint(kept)
-    pages = plays = 0
+    pages = 0
+    oldest: int | None = None
+    # By id: a page asked by instant repeats the plays it shares with the page
+    # before it (the module docstring), and a count of entries would count them
+    # twice.
+    seen: set[str] = set()
     async for events, after in _log(settings, "users/me/history", resume=kept.get("resume")):
         found = _plays(events)
-        pages, plays = pages + 1, plays + len(found)
+        pages = pages + 1
+        seen.update(play.play_id for play in found)
+        oldest = _oldest(found, oldest)
+        await sink.reading(pages=pages, plays=len(seen), oldest=oldest)
         if found:
             await sink.upsert(found)
         if after is None:
@@ -330,7 +338,8 @@ async def _first(settings: Settings, sink: HistorySink, kept: dict) -> dict:
         kept["resume"] = after
         await sink.checkpoint(kept)
     kept.pop("resume", None)
-    logger.info("trakt history: the first read stored %d play(s) over %d page(s)", plays, pages)
+    logger.info("trakt history: the first read stored %d play(s) over %d page(s)", len(seen),
+                pages)
     return kept
 
 
@@ -341,9 +350,25 @@ def _by_title(plays: list[HistoryPlay]) -> dict[tuple[str, str], list[HistoryPla
     return titles
 
 
+def _oldest(found: list[HistoryPlay], before: int | None) -> int | None:
+    """The oldest dated instant among `found` and `before`."""
+    dated = [play.watched_at for play in found if play.watched_at is not None]
+    if before is not None:
+        dated.append(before)
+    return min(dated) if dated else None
+
+
 async def _whole(settings: Settings, sink: HistorySink) -> dict:
     snapshot = await _snapshot(settings)
-    found = await _read(settings, "users/me/history")
+    found: list[HistoryPlay] = []
+    seen: set[str] = set()
+    pages, oldest = 0, None
+    async for events, _after in _log(settings, "users/me/history"):
+        page = _plays(events)
+        found.extend(page)
+        seen.update(play.play_id for play in page)
+        pages, oldest = pages + 1, _oldest(page, oldest)
+        await sink.reading(pages=pages, plays=len(seen), oldest=oldest)
     # Every play of a whole history, on a worker thread rather than the loop.
     titles = await anyio.to_thread.run_sync(lambda: _by_title(found))
     await sink.replace_titles(titles)

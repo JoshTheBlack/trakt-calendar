@@ -890,35 +890,55 @@ def play_logs() -> frozenset[str]:
                       if source.declared.keeps_play_log)
 
 
-def times_watched(plays_by_source: Mapping[str, Sequence[object]]) -> int:
-    """How many times one thing was watched, from {source: its plays of it}: the
-    MOST ANY ONE SOURCE THAT LOGS EACH VIEWING logged — 0 where none of them holds
-    a play.
+def times_watched(plays_by_source: Mapping[str, Sequence[object]], tz: ZoneInfo) -> int:
+    """How many times one thing was watched, from {source: its plays of it}, in
+    the viewer's zone `tz` — 0 where no source that logs each viewing holds a play.
 
-    NEVER THE SUM. Two services are two records of one person's viewing, not two
-    viewings: a play scrobbled to both is one evening, and adding them would double
-    it. The most any one has seen is the same rule a season's counts follow
-    (app/distrakt/counts.py). A SOURCE KEEPING ONE DATE PER THING (Simkl's library)
-    NEVER COUNTS: its one date is all it can say however often it was watched, so
-    it can only ever say "at least once" — which the tick already says. Every play
-    is still listed beside the count, so nothing the max leaves out is hidden.
+    WITHIN ONE SOURCE, PLAYS WITHIN AN HOUR ARE ONE VIEWING (SAME_VIEWING_SECONDS,
+    as `passes` reads a log): a scrobble and then a "watched" mark of the same
+    evening. Two plays further apart in one log are two viewings, the same day or
+    not — an episode watched twice in a row is twice.
 
-    ONE VIEWING LOGGED TWICE IS ONCE: a play within SAME_VIEWING_SECONDS of the
-    one before it is the same evening (a scrobble and then a "watched" mark), as
-    `passes` reads it — counted, it drew "watched 2 times" on an episode seen
-    once. An undated play has no time to compare, and counts."""
+    ACROSS SOURCES, VIEWINGS ON THE SAME DAY ARE ONE (the owner's rule,
+    2026-11-18): two services are two records of one person's viewing, and they
+    log it at different times — one scrobbles at 2pm, another picks the play up
+    at 5pm — so a day counts the most viewings any ONE source logged on it, and
+    the days add up. A viewing one source logged in 2013 and another in 2026 is
+    two; the most any one source logged, which this replaced, called that once.
+
+    A SOURCE KEEPING ONE DATE PER THING (Simkl's library) NEVER COUNTS: its one
+    date is when the thing was marked, not a viewing, and a bulk mark years later
+    would read as one more. Every play is still listed beside the count, so
+    nothing the count leaves out is hidden. An undated play has no day or time to
+    compare: each source's undated plays are viewings of their own, the most any
+    one source holds counted once beside the dated days."""
     logs = play_logs()
-    return max((_viewings(plays) for source, plays in plays_by_source.items() if source in logs),
-               default=0)
+    by_day: dict[str, int] = {}
+    undated = 0
+    for source, plays in plays_by_source.items():
+        if source not in logs:
+            continue
+        days, blank = _viewings(plays, tz)
+        undated = max(undated, blank)
+        for day, count in days.items():
+            by_day[day] = max(by_day.get(day, 0), count)
+    return sum(by_day.values()) + undated
 
 
-def _viewings(plays: Sequence[object]) -> int:
-    """How many viewings one source's plays of one thing are (`times_watched`)."""
-    epochs = sorted(epoch for when in plays if (epoch := watched_at_epoch(str(when or ""))) is not None)
-    undated = len(plays) - len(epochs)
-    folded = sum(1 for before, after in zip(epochs, epochs[1:])
-                 if after - before <= SAME_VIEWING_SECONDS)
-    return undated + len(epochs) - folded
+def _viewings(plays: Sequence[object], tz: ZoneInfo) -> tuple[dict[str, int], int]:
+    """One source's plays of one thing as viewings: {the viewer's day a viewing
+    began: how many began that day}, and how many plays carry no time
+    (`times_watched`)."""
+    epochs = sorted(epoch for when in plays
+                    if (epoch := watched_at_epoch(str(when or ""))) is not None)
+    days: dict[str, int] = {}
+    previous = None
+    for epoch in epochs:
+        if previous is None or epoch - previous > SAME_VIEWING_SECONDS:
+            day = local_day(_stamp(epoch), tz)
+            days[day] = days.get(day, 0) + 1
+        previous = epoch
+    return days, len(plays) - len(epochs)
 
 
 def season_dates_by_source(state: dict, tz: ZoneInfo) -> dict[tuple[str, int], dict[str, str]]:
@@ -1057,7 +1077,17 @@ def _split_log(source: str, plays: list[tuple[int, int, str]], tz: ZoneInfo) -> 
     """A log, (epoch, episode, watched_at) oldest first, cut wherever a play goes
     back onto an episode its pass already holds (`passes`) — unless it came
     within `SAME_VIEWING_SECONDS` of that episode's play before it, which is the
-    same viewing logged twice and leaves the run as it was."""
+    same viewing logged twice and leaves the run as it was.
+
+    A REPLAY IN THE MIDDLE OF A RUN IS NOT A NEW RUN (the owner's rule, 2026-11-18).
+    The cut is where a replay COULD begin one; it stands only where the run it
+    interrupted or the run it began is WHOLE — holding every episode this log
+    holds of the season. Two neighbours neither of which is whole are one viewing
+    with an episode watched again inside it, and are folded back together: one
+    viewer's Anna Pigeon S1, an episode replayed twice on the way through, read as
+    three runs. A restart that goes on to finish the season still stands beside
+    the partial run it abandoned, and a re-watch begun after a whole run stands
+    as the run in progress."""
     runs: list[list[tuple[int, int, str]]] = [[]]
     held: dict[int, int] = {}
     for play in plays:
@@ -1070,7 +1100,18 @@ def _split_log(source: str, plays: list[tuple[int, int, str]], tz: ZoneInfo) -> 
             held = {}
         runs[-1].append(play)
         held[number] = epoch
-    return [_pass(source, run, tz, library=False) for run in runs]
+    every = {number for _epoch, number, _when in plays}
+
+    def whole(run: list[tuple[int, int, str]]) -> bool:
+        return {number for _epoch, number, _when in run} >= every
+
+    kept: list[list[tuple[int, int, str]]] = []
+    for run in runs:
+        if kept and not whole(kept[-1]) and not whole(run):
+            kept[-1] = kept[-1] + run
+        else:
+            kept.append(run)
+    return [_pass(source, run, tz, library=False) for run in kept]
 
 
 def _split_by_order(source: str, plays: list[tuple[int, int, str]], tz: ZoneInfo) -> list[Pass]:
@@ -1462,6 +1503,7 @@ async def current_state(settings, user_id: int, roster: list[dict], *, force: bo
         await arrival.ask_for_missing_ids(user_id, settings, within=drawn)
         await arrival.ask_for_missing_networks(user_id, settings, within=drawn)
         await film_snapshots.repair(user_id, settings)
+        await film_snapshots.name_untitled(user_id)
     return apply_history_floor(state, history_floors(roster), viewer_tz(settings))
 
 
@@ -1521,6 +1563,13 @@ async def refresh_title(settings, user_id: int, record: dict) -> list[str]:
 # the app's own plays: films the viewer adds by hand
 # ---------------------------------------------------------------------------
 
+def _hand_play_id(key: str, watched_at: int) -> str:
+    """A hand-added play's id: a name-based UUID of the film's key and the
+    instant, so one film on one instant is one play however often it is added
+    (`record_film`)."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"distrakt-hand-play:{key}@{int(watched_at)}"))
+
+
 async def record_film(user_id: int, key: str, ids: Mapping, watched_at: int, *,
                       title: str = "", year=None) -> None:
     """A film the viewer says they watched at `watched_at` (epoch seconds UTC),
@@ -1528,8 +1577,13 @@ async def record_film(user_id: int, key: str, ids: Mapping, watched_at: int, *,
     never filed as one: a film added here and filed as Trakt's would be counted
     by Trakt's rules and vanish the moment Trakt's history was read again.
 
-    A play with an id of its own (a new UUID), so the same film added twice is
-    two viewings, and a backup restored twice is still one (the id is the play).
+    THE PLAY'S ID IS THE FILM AND ITS INSTANT (`_hand_play_id`), so the same
+    film added on two days is two viewings, and added again on the same day —
+    taken off a month and put back, or a second press — is the same play rather
+    than a second line of the panel's list. Every hand add is filed at noon of its
+    day, so two adds on one day were always one viewing by SAME_VIEWING_SECONDS;
+    a fresh id each time only drew it twice. A backup restored twice is still one
+    play (the id is the play).
     The title is registered through the store's one way in, like every writer of
     plays, and the words the add found it by (`title`, `year`) SEED the store
     where no service states them yet (descriptions.seed_words) — a month's films
@@ -1537,8 +1591,8 @@ async def record_film(user_id: int, key: str, ids: Mapping, watched_at: int, *,
     otherwise draw nameless until it is. It is NEWS for nothing: the tracker
     raises no question about a film."""
     ids = collect_ids(ids or {})
-    play = stored_plays.Play(str(uuid.uuid4()), "movie", int(watched_at), ids=ids,
-                             title_key=str(key))
+    play = stored_plays.Play(_hand_play_id(key, watched_at), "movie", int(watched_at),
+                             ids=ids, title_key=str(key))
     await stored_plays.upsert(user_id, providers.LOCAL_HISTORY, [play], news=False)
     if title or year not in (None, ""):
         now = db.now()

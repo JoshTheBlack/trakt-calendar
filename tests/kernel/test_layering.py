@@ -399,7 +399,9 @@ DECLARED_EDGES: dict[tuple[str, str], Edge] = {
         "which services already draw it"),
     (RANKER, DISTRAKT): Edge(
         "one adapter module imports the tracker's public surface so a board can "
-        "be seeded from what the viewer finished. THE ONLY ranker module allowed "
+        "be seeded from what the viewer finished, and a board title's details "
+        "panel draws what the viewer watched of it (episode_progress, as the "
+        "calendar's panel does). THE ONLY ranker module allowed "
         "to know the tracker exists — tests/ranker/test_standalone.py enforces it"),
 }
 

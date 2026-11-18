@@ -168,7 +168,7 @@ class ABoardTitleOpensThePanelTests(_BoardPanelTestCase):
         self.assertTrue(client.asked)
         self.assertTrue(all(path.startswith("shows/7") for path in client.asked), client.asked)
 
-    def test_nobodys_viewing_is_drawn_on_a_board(self):
+    def test_an_account_without_the_tracker_is_drawn_no_viewing(self):
         key = self.add(ids={"trakt": 7, "tmdb": 1})
         panel = DetailsPanel(self.get(self.panel_url(key))[0])
         self.assertEqual(panel.services, [])
@@ -178,6 +178,57 @@ class ABoardTitleOpensThePanelTests(_BoardPanelTestCase):
         key = self.add(ids={"trakt": 7, "tmdb": 1})
         html, _ = self.get(self.panel_url(key))
         self.assertIn("details-links", html)
+
+
+class _FilmClient(_CatalogueClient):
+    """Answers Trakt film 41 as well as show 7."""
+
+    async def get(self, url, headers=None, timeout=None):
+        path = url.split("?", 1)[0].split("api.trakt.tv/", 1)[-1]
+        if path == "movies/41":
+            self.asked.append(path)
+            return _Response({"title": "Seen Twice", "overview": "A film."})
+        if path.startswith("movies/41/"):
+            self.asked.append(path)
+            return _Response([])
+        return await super().get(url, headers, timeout)
+
+
+class WhatTheViewerWatchedTests(_BoardPanelTestCase):
+    """An account WITH the tracker is drawn what it watched, as on every other
+    signed-in panel: a film's plays, a season's ticks. The board learns it from
+    its one adapter (ranker/imports.py), so it still names no tracker module."""
+
+    def setUp(self):
+        super().setUp()
+        asyncio.run(db.execute("UPDATE users SET distrakt_approved = 1 WHERE id = ?",
+                               (self.user_id,)))
+
+    def _played(self, key: str, plays) -> None:
+        from tests.distrakt.test_drawn_plays import _plays
+        asyncio.run(_plays(self.user_id, "trakt", key, plays, own=None))
+
+    def test_a_film_says_how_many_times(self):
+        key = self.add("555", media="movie", ids={"trakt": 41, "tmdb": 555})
+        self._played(key, [("f1", None, None, "2019-05-01T20:00:00Z"),
+                           ("f2", None, None, "2026-02-01T20:00:00Z")])
+        html, _ = self.get(self.panel_url(key), client=_FilmClient())
+        said, button, listed = DetailsPanel(html).film_watched
+        self.assertEqual((said, button, len(listed)), ("Watched 2 times", "×2", 2))
+
+    def test_a_season_draws_its_ticks(self):
+        key = self.add(ids={"trakt": 7, "tmdb": 1})
+        self._played(key, [("e1", 1, 1, "2026-08-02T20:00:00Z"),
+                           ("e2", 1, 2, "2026-08-03T20:00:00Z")])
+        self.assertEqual(DetailsPanel(self.get(self.panel_url(key))[0]).watched, [1, 2])
+
+    def test_an_account_without_the_tracker_is_drawn_none(self):
+        key = self.add("555", media="movie", ids={"trakt": 41, "tmdb": 555})
+        self._played(key, [("f1", None, None, "2019-05-01T20:00:00Z")])
+        asyncio.run(db.execute("UPDATE users SET distrakt_approved = 0 WHERE id = ?",
+                               (self.user_id,)))
+        html, _ = self.get(self.panel_url(key), client=_FilmClient())
+        self.assertEqual(DetailsPanel(html).film_watched, ("", "", []))
 
 
 class ASeasonRowOpensOnItsSeasonTests(_BoardPanelTestCase):

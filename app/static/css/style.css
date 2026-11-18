@@ -2277,6 +2277,14 @@ body.auth-page.has-nav .auth-shell { max-width: 680px; }
    is drawn in, so a sentence never moves depending on which it was. */
 .auth-error.is-ok { color: var(--green); }
 
+/* How a long history read is getting on (_distrakt_settings.html's `reading`):
+   a line per service, the quip under a running one quieter than the count. */
+.history-reading { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.history-line { margin: 0; font-size: 0.85rem; color: var(--text-dim); line-height: 1.45; }
+.history-line.is-ok { color: var(--green); }
+.history-line.is-failed { color: var(--gold); }
+.history-quip { display: block; font-size: 0.78rem; font-style: italic; color: var(--text-faint); }
+
 /* The recovery page's typed confirmation and the Plex sign-in's waiting line. */
 .recovery-confirm { display: flex; flex-direction: column; gap: 8px; }
 .recovery-confirm label { font-size: 0.85rem; color: var(--text-dim); line-height: 1.5; }
@@ -2779,7 +2787,14 @@ a.ep-check:hover .ep-mark { opacity: 1; filter: none; }
 @position-try --plays-menu-shove { top: anchor(bottom); right: auto; left: 8px; margin: 4px 0 0 0; }
 .plays-menu li { display: flex; justify-content: space-between; gap: 14px; padding: 4px 8px; }
 .plays-menu .p-head { color: var(--text-dim); font-weight: 700; }
-.plays-menu .p-source { color: var(--text-faint); white-space: nowrap; }
+.plays-menu .p-source { color: var(--text-faint); white-space: nowrap; margin-left: auto; }
+/* Taking back a play made here (templates/_plays.html): only the app's own plays
+   carry one, so it sits after the source as the row's last word. */
+.plays-menu .p-remove {
+    flex: 0 0 auto; border: 0; cursor: pointer; border-radius: 999px; padding: 0 6px;
+    background: transparent; color: var(--text-faint); font: inherit;
+}
+.plays-menu .p-remove:hover, .plays-menu .p-remove:focus-visible { color: var(--crimson); background: rgba(255,255,255,0.08); }
 
 /* WHOSE TICKS THESE ARE, drawn only where the services disagree about the
    season. Quiet on purpose: nothing is wrong when two services hold different

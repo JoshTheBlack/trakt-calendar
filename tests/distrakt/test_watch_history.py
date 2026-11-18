@@ -401,12 +401,21 @@ class TheAppsOwnFilmsTests(WatchStateTestCase):
         films = await wh.films_in_month(self.user_id, "2026-07", UTC)
         self.assertEqual([film["key"] for film in films], [MOVIE(603)])
 
-    async def test_adding_the_same_film_twice_is_two_viewings(self):
+    async def test_adding_the_same_film_on_two_days_is_two_viewings(self):
+        for day in ("2026-07-04", "2026-07-05"):
+            await wh.record_film(self.user_id, MOVIE(603), {"tmdb": 603},
+                                 wh.watched_at_epoch(f"{day}T12:00:00Z"))
+        self.assertEqual(await db.fetch_value(
+            "SELECT COUNT(*) FROM watch_plays WHERE user_id = ?", (self.user_id,)), 2)
+
+    async def test_adding_it_again_on_the_same_day_is_the_same_play(self):
+        """Taken off a month and put back, or pressed twice: one play, not a
+        second line in the panel's list."""
         for _ in range(2):
             await wh.record_film(self.user_id, MOVIE(603), {"tmdb": 603},
                                  wh.watched_at_epoch("2026-07-04T12:00:00Z"))
         self.assertEqual(await db.fetch_value(
-            "SELECT COUNT(*) FROM watch_plays WHERE user_id = ?", (self.user_id,)), 2)
+            "SELECT COUNT(*) FROM watch_plays WHERE user_id = ?", (self.user_id,)), 1)
 
     async def test_hiding_a_film_deletes_no_play_of_any_source(self):
         await store_film_play(self.user_id, MOVIE(603), "2026-07-04T20:00:00Z")

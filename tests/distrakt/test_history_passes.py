@@ -70,6 +70,7 @@ class FakePort:
     async def pass_history(self, settings, sink, kept, *, mode):
         self.calls.append(mode)
         self.kept_seen.append(kept)
+        await sink.reading(pages=3, plays=len(self.plays), oldest=T)
         if self.hold is not None:
             await self.hold.wait()
         if self.fail is not None:
@@ -177,6 +178,57 @@ class AFirstReadTests(PassesTestCase):
         await self.first_read()
         self.assertEqual(self.port.calls, [PassMode.FIRST, PassMode.FIRST])
         self.assertIsNotNone((await self.row()).completed_at)
+
+
+class AReadSaysHowFarItHasGotTests(PassesTestCase):
+    """`history_passes.progress` — a first read's or a whole re-read's pages and
+    plays as the port reports them, and how it ended, for the status line."""
+
+    async def test_a_whole_read_running_says_how_far_it_has_got(self):
+        self.port.plays = [trakt_play(1, 7, 1), trakt_play(2, 7, 2)]
+        await self.first_read()
+        self.port.hold = asyncio.Event()
+        await history_passes.reread_whole(SETTINGS, self.user_id)
+        await asyncio.sleep(0.05)
+        shown, = history_passes.progress(self.user_id)
+        self.assertEqual((shown.mode, shown.running, shown.pages, shown.plays, shown.oldest),
+                         (PassMode.WHOLE, True, 3, 2, T))
+        self.port.hold.set()
+        await self.settle()
+        shown, = history_passes.progress(self.user_id)
+        self.assertEqual((shown.running, shown.finished), (False, True))
+        self.assertIsNotNone(shown.written)
+
+    async def test_it_is_there_before_the_pass_has_begun(self):
+        """The answer to the press is drawn before the pass's task first runs, and
+        it draws the status line from this."""
+        await self.first_read()
+        self.port.hold = asyncio.Event()
+        await history_passes.reread_whole(SETTINGS, self.user_id)
+        shown, = history_passes.progress(self.user_id)
+        self.assertEqual((shown.mode, shown.running, shown.pages), (PassMode.WHOLE, True, 0))
+        self.port.hold.set()
+        await self.settle()
+
+    async def test_a_read_that_fails_ends_unfinished(self):
+        await self.first_read()
+        self.port.fail = SourceUnavailable("down")
+        await history_passes.reread_whole(SETTINGS, self.user_id)
+        await self.settle()
+        shown, = history_passes.progress(self.user_id)
+        self.assertEqual((shown.running, shown.finished), (False, False))
+
+    async def test_an_hourly_pass_is_not_drawn(self):
+        await self.first_read()
+        await self.ensure(force=True)
+        self.assertEqual([shown.mode for shown in history_passes.progress(self.user_id)],
+                         [PassMode.FIRST])
+
+    async def test_an_ended_read_leaves_after_a_while(self):
+        await self.first_read()
+        shown, = history_passes.progress(self.user_id)
+        shown.ended -= history_passes.SHOWN_AFTER_SECONDS
+        self.assertEqual(history_passes.progress(self.user_id), [])
 
 
 class TheHourlyPassTests(PassesTestCase):

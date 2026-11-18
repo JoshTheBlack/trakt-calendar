@@ -891,6 +891,18 @@ async def months_with_unkeyed_films(user_id: int) -> list[tuple[str, list[dict]]
     return [(row["month"], list(json.loads(row["movies_json"]) or [])) for row in rows]
 
 
+async def months_with_unnamed_films(user_id: int) -> list[tuple[str, list[dict]]]:
+    """(month, its stored film list) for every month whose list holds a film with
+    no title — film_snapshots.name_untitled's work. Found by how
+    `set_month_movies` spells those (json.dumps' own separators), so a month with
+    every film named costs nothing to skip."""
+    rows = await db.fetch_all(
+        "SELECT month, movies_json FROM distrakt_months WHERE user_id = ? "
+        "AND movies_json LIKE '%\"title\": \"\"%'",
+        (user_id,))
+    return [(row["month"], list(json.loads(row["movies_json"]) or [])) for row in rows]
+
+
 async def set_month_movies(user_id: int, month: str, movies: list[dict]) -> None:
     """Replace just the films a CLOSED month snapshotted, leaving its records and
     its closed flag alone.

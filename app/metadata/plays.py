@@ -484,6 +484,30 @@ async def count(user_id: int, source: str) -> int:
     return await db.run(read)
 
 
+class NotHeldHere(ValueError):
+    """A play of a source the app does not hold alone — one a pass reads back
+    from its service, which no removal here could make stick."""
+
+
+async def remove_held(user_id: int, source: str, title_key: str, watched_at: int) -> int:
+    """Delete the plays `source` holds of one title at one instant, and say how
+    many went — the viewer taking back a play they made here.
+
+    ONLY A SOURCE THE APP HOLDS ALONE (`readable_back` false: the app's own
+    plays, `providers.LOCAL_HISTORY`). A service's play is that service's record
+    and its next pass would read it straight back, so asking to remove one is
+    refused (NotHeldHere) rather than quietly undone later. ONE STATEMENT in the
+    writer's turn, by the viewer, the source, the title and the instant — so a row
+    re-filed meanwhile by a re-key is still the title's, and nothing of another
+    viewer's or another source's can be named."""
+    if providers.history_source(source).declared.readable_back:
+        raise NotHeldHere(f"{source}'s plays are read back from {source}")
+    result = await db.execute(
+        "DELETE FROM watch_plays WHERE user_id = ? AND source = ? AND title_key = ? "
+        "AND watched_at = ?", (int(user_id), str(source), str(title_key), int(watched_at)))
+    return int(result.rowcount or 0)
+
+
 async def forget(user_id: int, source: str) -> int:
     """Every play `source` has stored for `user_id` deleted, and how many went.
 

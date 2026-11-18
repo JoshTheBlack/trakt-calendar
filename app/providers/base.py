@@ -1281,6 +1281,13 @@ class HistorySink(Protocol):
         speaks for."""
         ...
 
+    async def reading(self, *, pages: int, plays: int, oldest: int | None) -> None:
+        """How far a long read has got, for the page to say while it runs: the
+        answers (pages) read so far, the plays in them, and the oldest instant
+        they reached. It says nothing about what is stored and writes nothing; a
+        port whose read is one answer calls it once."""
+        ...
+
 
 @runtime_checkable  # see the note on SyncPort below
 class HistoryPassPort(Protocol):

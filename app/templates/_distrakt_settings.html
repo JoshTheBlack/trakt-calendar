@@ -155,7 +155,7 @@
     would otherwise answer with nothing — no section left for its sentence, or for
     the next answer to land in. -#}
 <div class="auth-list" id="settingsHistory"
-     {%- if not (panel.rereadable or panel.forgettable or history_message) %} hidden{% endif %}>
+     {%- if not (panel.rereadable or panel.forgettable or history_message or panel.progress) %} hidden{% endif %}>
   <div class="row source-row">
     <span class="label">Watch history</span>
     <div class="row-main">
@@ -167,6 +167,7 @@
         stored here, so plays you deleted there go here too. It takes a minute or two, and
         the page carries on meanwhile.</p>
       {% endif %}
+      {{ reading(panel) }}
       {% for entry in panel.forgettable %}
       <div class="settings-forget">
         <button type="button" class="btn-ghost danger" hx-post="/api/distrakt/history/forget"
@@ -181,6 +182,26 @@
       <span class="auth-error{{ ' is-ok' if history_ok }}" role="status">{{ history_message }}</span>
     </div>
   </div>
+</div>
+{% endmacro %}
+
+{# HOW A LONG READ IS GETTING ON — a first read or "Re-read my whole history" —
+   one line per service (tracker_settings.status_lines), with a quip under a
+   running one. WHILE ONE RUNS THE BLOCK ASKS FOR ITSELF AGAIN every two seconds
+   and is replaced by the answer; the answer drawn once every read has ended
+   carries no trigger, so the asking stops on its own — a timer and no filter
+   expression, which is all the CSP admits, and no script. The finished lines stay
+   for ten minutes (history_passes.SHOWN_AFTER_SECONDS), so a viewer who closed
+   the dialog meanwhile still reads how it went. #}
+{% macro reading(panel) %}
+<div id="historyReading" class="history-reading" role="status" aria-live="polite"
+     {%- if panel.reading %} hx-get="/distrakt/fragments/history-reading" hx-trigger="every 2s"
+     hx-swap="outerHTML"{% endif %}{% if not panel.progress %} hidden{% endif %}>
+  {%- for line in panel.progress %}
+  <p class="history-line{{ ' is-ok' if not line.running and line.ok }}{{ ' is-failed' if not line.ok }}">
+    {{- '⏳ ' if line.running else ('✅ ' if line.ok else '⚠️ ') }}{{ line.text }}
+    {%- if line.quip %}<span class="history-quip">{{ line.quip }}</span>{% endif %}</p>
+  {%- endfor %}
 </div>
 {% endmacro %}
 

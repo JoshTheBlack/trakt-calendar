@@ -133,6 +133,7 @@ class MemorySink:
         self.plays = {play.play_id: play for play in plays}
         self.checkpoints: list[dict] = []
         self.listings: list[tuple[set, bool]] = []
+        self.progress: list[tuple[int, int, int | None]] = []
         self.writes = 0
 
     async def upsert(self, plays):
@@ -159,6 +160,9 @@ class MemorySink:
 
     async def listed(self, held, *, whole):
         self.listings.append((set(held), whole))
+
+    async def reading(self, *, pages, plays, oldest):
+        self.progress.append((pages, plays, oldest))
 
     def ids(self) -> set[str]:
         return set(self.plays)
@@ -344,6 +348,18 @@ class AWholeReadTests(TraktPassTestCase):
         kept = await self.run_pass(sink, mode=PassMode.WHOLE)
         self.assertEqual(sink.ids(), {str(e["id"]) for e in events})
         self.assertIn("counts", kept)
+
+    async def test_it_says_how_far_it_has_got_page_by_page(self):
+        """The status line's count: pages read, the DISTINCT plays in them —
+        a page asked by instant repeats the one it shares with the page before
+        — and the oldest instant reached, after every page, before anything is
+        stored."""
+        self.trakt_with(_log(25))
+        sink = MemorySink()
+        await self.run_pass(sink, mode=PassMode.WHOLE)
+        self.assertEqual([(pages, plays) for pages, plays, _oldest in sink.progress],
+                         [(1, 10), (2, 19), (3, 25)])
+        self.assertEqual(sink.progress[-1][2], T0)
 
     async def test_cut_short_it_has_changed_nothing(self):
         trakt = self.trakt_with(_log(30))

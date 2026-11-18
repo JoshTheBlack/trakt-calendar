@@ -394,6 +394,86 @@ class RowsDrawnAreTitlesViewedTests(MonthFragmentTestCase):
                          [("show", 1, 500)])
 
 
+    def test_a_closed_months_films_are_named_too(self):
+        """A frozen month reads no history, and its films were often frozen
+        before anybody described them (a backfill): they are named to the queue
+        like an open month's, so an untitled one is described without its panel
+        being opened — and the next load names it from the store."""
+        month = "2025-08"
+        asyncio.run(distrakt_store.save_month(
+            self.user_id, {**distrakt_store.new_month_doc(month), "closed": True}))
+        asyncio.run(distrakt_store.set_month_movies(self.user_id, month, [
+            {"key": "movie:tmdb:1061474", "ids": {"tmdb": 1061474}, "title": "",
+             "year": None, "watched_at": "2025-08-02T01:00:00.000Z"}]))
+        seen = []
+        with patch.object(metadata_refresh, "viewed",
+                          lambda settings, wanted, **kw: seen.append((list(wanted), kw))):
+            self.client.get("/distrakt/fragments/month?year=2025&month=8")
+        (wanted, kw), = seen
+        self.assertEqual(kw["budget"], metadata_refresh.ROWS_BUDGET)
+        self.assertEqual([(w.media, w.ids.get("tmdb")) for w in wanted], [("movie", 1061474)])
+
+
+class AnUntitledFilmIsWaitedForTests(MonthFragmentTestCase):
+    """A month drawing an untitled film asks every few seconds whether it has
+    been named, and fetches itself again once it has — so the name appears with
+    nobody reloading. No script: the asking is a timer, and stops when an answer
+    carries none."""
+
+    MONTH = "2025-08"
+    FILM = {"key": "movie:tmdb:1061474", "ids": {"tmdb": 1061474}, "title": "",
+            "year": None, "watched_at": "2025-08-02T01:00:00.000Z"}
+
+    def setUp(self):
+        super().setUp()
+        asyncio.run(distrakt_store.save_month(
+            self.user_id, {**distrakt_store.new_month_doc(self.MONTH), "closed": True}))
+        asyncio.run(distrakt_store.set_month_movies(self.user_id, self.MONTH, [self.FILM]))
+        quiet = patch.object(metadata_refresh, "viewed", lambda *a, **kw: None)
+        quiet.start()
+        self.addCleanup(quiet.stop)
+
+    def _asker(self, html: str) -> str:
+        found = re.search(r'<div id="distraktNaming"[^>]*>', html)
+        self.assertIsNotNone(found)
+        url = re.search(r'hx-get="([^"]*)"', found.group(0))
+        return unescape(url.group(1)) if url else ""
+
+    def _name_it(self):
+        from app.metadata import descriptions
+        asyncio.run(db.transaction(lambda conn: descriptions.seed_words(
+            conn, "movie", {"tmdb": 1061474}, title="Superman", year=2025, now=db.now())))
+
+    def test_the_month_asks_while_a_film_is_untitled(self):
+        html = self.client.get("/distrakt/fragments/month?year=2025&month=8").text
+        url = self._asker(html)
+        self.assertEqual(parse_qs(urlsplit(url).query),
+                         {"year": ["2025"], "month": ["8"], "untitled": ["1"], "tries": ["1"]})
+        self.assertIn('hx-trigger="every 3s"', html)
+
+    def test_not_yet_named_it_asks_again_one_try_on(self):
+        resp = self.client.get("/distrakt/fragments/naming?year=2025&month=8&untitled=1&tries=1")
+        self.assertEqual(parse_qs(urlsplit(self._asker(resp.text)).query)["tries"], ["2"])
+        self.assertNotIn("month-changed", resp.headers.get("HX-Trigger", ""))
+
+    def test_named_the_month_fetches_itself_again(self):
+        self._name_it()
+        resp = self.client.get("/distrakt/fragments/naming?year=2025&month=8&untitled=1&tries=4")
+        self.assertIn("month-changed", resp.headers.get("HX-Trigger", ""))
+        self.assertEqual(self._asker(resp.text), "")
+        html = self.client.get("/distrakt/fragments/month?year=2025&month=8").text
+        self.assertIn("Superman", html)
+        self.assertEqual(self._asker(html), "")
+
+    def test_it_stops_asking_after_a_minute(self):
+        from app.distrakt import routes as distrakt_routes
+        last = distrakt_routes.NAMING_TRIES
+        resp = self.client.get(
+            f"/distrakt/fragments/naming?year=2025&month=8&untitled=1&tries={last}")
+        self.assertEqual(self._asker(resp.text), "")
+        self.assertNotIn("month-changed", resp.headers.get("HX-Trigger", ""))
+
+
 class EveryRowReportsADeadPictureTests(MonthFragmentTestCase):
     """A row's picture carries this app's report address as the proxy's default,
     naming the row's title, its season, the service whose picture it is and the

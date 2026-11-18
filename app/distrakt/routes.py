@@ -30,7 +30,8 @@ from urllib.parse import quote
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
-from . import (arrival, backfill, counts, discord_fmt, episode_progress, history_forgetting,
+from . import (arrival, backfill, counts, discord_fmt, episode_progress, film_snapshots,
+               history_forgetting,
                history_passes, lifecycle, live, post_memo, prefs, rollover, slug_repair, tracker_settings,
                unsettled, watch_history, watchlist_writes)
 # The data layer is reached through this package's own public surface, the same
@@ -45,6 +46,7 @@ from ..config import load_settings
 from ..metadata import identity as title_identity
 from ..metadata import panel as metadata_panel
 from ..metadata import pictures as metadata_pictures
+from ..metadata import plays as stored_plays
 from ..metadata import refresh as metadata_refresh
 from ..metadata import rows as title_rows
 from ..metadata import typed_search
@@ -1363,6 +1365,21 @@ async def _distrakt_month_payload(user_id: int, year: int, month: int, settings,
             doc = await distrakt_store.ensure_month(user_id, year, month, settings, today=today)
         month_key = doc["month"]
         if doc.get("closed"):
+            # A film frozen onto the month before anybody had described it was
+            # stored untitled; it is named from the title store before it is drawn.
+            doc["movies"] = await film_snapshots.name_month(user_id, month_key,
+                                                            list(doc.get("movies") or []))
+            # AND ITS ROWS DRAWN ARE TITLES VIEWED, as an open month's are below: a
+            # film still untitled is described behind the page, so a later load
+            # names it without anybody opening its panel (app/metadata/refresh.py).
+            metadata_refresh.viewed(
+                settings,
+                [metadata_refresh.Wanted(str(show.get("media") or Media.SHOW),
+                                         show.get("ids") or {}, show.get("season"))
+                 for show in distrakt_store.frozen_shows(doc)]
+                + [metadata_refresh.Wanted(str(Media.MOVIE), film.get("ids") or {})
+                   for film in doc["movies"]],
+                budget=metadata_refresh.ROWS_BUDGET)
             return _closed_month_payload(doc, month_key, emojis, default_emoji,
                                          link_url, standing), 200
         return await _live_month_payload(
@@ -1630,6 +1647,10 @@ def _month_context(request: Request, payload: dict, year: int, month: int,
         "message_ok": ok,
         "closed": closed,
         "month_query": f"?year={year}&month={month}",
+        # A film drawn untitled is being described behind the page; the month asks
+        # until it is named, and fetches itself again then (`_naming_url`).
+        "naming_url": _naming_url(year, month, payload.get("movies")),
+        "naming_every": NAMING_EVERY_SECONDS,
         # Which networks have a badge is asked once for the whole response rather
         # than once per row, and never of the browser.
         **_emoji_context(emojis, default_emoji, network_logos or {}, is_admin),
@@ -1641,6 +1662,40 @@ def _month_context(request: Request, payload: dict, year: int, month: int,
                                                          show.get("season")), ""),
         **_modal_context(settings, year, month),
     }
+
+
+# HOW OFTEN AND HOW LONG A MONTH WITH AN UNTITLED FILM ASKS WHETHER IT HAS BEEN
+# NAMED. A film drawn with no title is queued for description as the month is
+# drawn (refresh.viewed), and the pass behind the page names it within seconds —
+# MEASURED, a backfilled August's three films five seconds after the first draw.
+# Twenty asks three seconds apart is a minute: a film no service can describe
+# stops asking then, and the next load asks again.
+NAMING_EVERY_SECONDS = 3
+NAMING_TRIES = 20
+
+
+def _naming_url(year: int, month: int, movies, tries: int = 0) -> str:
+    """Where a month drawing untitled films asks whether one has been named —
+    carrying how many it drew untitled, which is what "named since" is measured
+    against — or "" when every film has a title, or after `NAMING_TRIES` asks."""
+    untitled = sum(1 for film in movies or () if not film.get("title"))
+    if not untitled or tries >= NAMING_TRIES:
+        return ""
+    return (f"/distrakt/fragments/naming?year={year}&month={month}"
+            f"&untitled={untitled}&tries={tries + 1}")
+
+
+async def _untitled_films(user_id: int, month_key: str, settings) -> list[dict]:
+    """The films the month on screen draws with no title: a closed month's
+    snapshot (named from the store first, `film_snapshots.name_month`), else the
+    films its plays draw — each in the store's words as they are now."""
+    doc = await distrakt_store.load_month(user_id, month_key)
+    if doc is not None and doc.get("closed"):
+        films = await film_snapshots.name_month(user_id, month_key, list(doc.get("movies") or []))
+    else:
+        films = await watch_history.films_in_month(user_id, month_key,
+                                                   watch_history.viewer_tz(settings))
+    return [film for film in films if not film.get("title")]
 
 
 async def _poster_order(user_id: int) -> tuple[str, ...]:
@@ -1922,6 +1977,40 @@ async def distrakt_month_fragment(request: Request):
         settings = await viewer.settings_for_user(user_id)
         return await _month_answer(request, user_id, year, month, settings,
                                    overlays=False)
+
+
+@guard.get("/distrakt/fragments/naming", AuthLevel.DISTRAKT_APPROVED)
+async def distrakt_naming(request: Request):
+    """Whether a film the month drew untitled has been named since — what the
+    month's naming element asks every few seconds (_distrakt_month.html).
+
+    NAMED, AND THE MONTH FETCHES ITSELF AGAIN (`_and_the_month`): the answer
+    takes the asker away, and the month's own load draws the names — and a new
+    asker, should another film still be untitled. NOT YET, the asker comes back
+    one try further on, until `NAMING_TRIES`, when it stops asking. It reads the
+    month's films and the store's words, and asks no service: the describing is
+    the refresh pass's, started by the month's own drawing."""
+    user_id = await _distrakt_user_id(request)
+    year, month = _viewed_month(request)
+    params = request.query_params
+    drawn = _count_param(params.get("untitled"))
+    tries = _count_param(params.get("tries"))
+    settings = await viewer.settings_for_user(user_id)
+    untitled = await _untitled_films(user_id, distrakt_store.month_key(year, month), settings)
+    if len(untitled) < drawn:
+        return _and_the_month(HTMLResponse('<div id="distraktNaming" hidden></div>'))
+    return templates.TemplateResponse(request, "_distrakt_naming.html", {
+        "naming_url": _naming_url(year, month, untitled, tries),
+        "naming_every": NAMING_EVERY_SECONDS,
+    })
+
+
+def _count_param(value) -> int:
+    """A small non-negative count from the query string; 0 for anything else."""
+    try:
+        return max(0, min(int(str(value or "0")), 1_000))
+    except ValueError:
+        return 0
 
 
 @guard.post("/api/distrakt/refresh", AuthLevel.DISTRAKT_APPROVED)
@@ -2527,6 +2616,21 @@ async def api_distrakt_settings_retired(request: Request):
     settings = await viewer.settings_for_user(user_id)
     message = await tracker_settings.set_retired(user_id, mentioned)
     return await _settings_answer(request, user_id, settings, "retired", message)
+
+
+@guard.get("/distrakt/fragments/history-reading", AuthLevel.DISTRAKT_APPROVED)
+async def distrakt_history_reading(request: Request):
+    """The history section's status block, drawn again — what it asks for every
+    two seconds while one of the viewer's long reads runs. In process alone
+    (history_passes.progress): it reads no table and asks no service, so asking
+    often costs nothing, and the block drawn once every read has ended asks no
+    more."""
+    user_id = await _distrakt_user_id(request)
+    settings = await viewer.settings_for_user(user_id)
+    return templates.TemplateResponse(request, "_distrakt_history_reading.html", {
+        "request": request,
+        "panel": tracker_settings.Reading(tracker_settings.reading_now(user_id, settings)),
+    })
 
 
 @guard.post("/api/distrakt/history/reread", AuthLevel.DISTRAKT_APPROVED)
@@ -3283,6 +3387,46 @@ async def api_distrakt_remove_movie(request: Request):
 
     return await _month_answer(request, user_id, year, month, settings,
                                message="Film removed")
+
+
+@guard.post("/api/distrakt/remove-play", AuthLevel.DISTRAKT_APPROVED)
+async def api_distrakt_remove_play(request: Request):
+    """Take back one play of a film the viewer added here by hand — the ✕ beside
+    it in a details panel's list of plays — answered with the film's block of
+    that panel drawn again (templates/_plays.html's `film_watched`).
+
+    THE APP'S OWN PLAYS ONLY (metadata.plays.remove_held refuses any other): a
+    service's play is that service's record, read back on its next pass, so it is
+    corrected there. THE PLAY IS NAMED BY ITS FILM AND ITS INSTANT, which is how a
+    hand-added play is named (watch_history.record_film), and the delete is the
+    viewer's own rows alone, so a hand-spelled request can remove nothing but
+    this viewer's own hand-added play.
+
+    THE PANEL IS ANY SURFACE'S — the calendar's, the board's, the tracker's — so
+    the answer draws only the block the button sits in, never the surface, AND
+    ASKS THE MONTH TO FETCH ITSELF AGAIN (`_and_the_month`) when a play went: an
+    open month's films are its plays, so a film whose last play in the month this
+    was leaves the list, where it stayed with nothing behind it and its own
+    Remove answered "No such film on record". On a page with no month list the
+    nudge reaches no listener. A closed month's film list is its own record and
+    keeps the film (`remove-movie` edits it)."""
+    user_id = await _distrakt_user_id(request)
+    data = await authz.json_body(request)
+    try:
+        key = parse_item_key(data.get("key"))
+    except ValueError:
+        return details_panel.gap(request, "That play is no longer here.")
+    at = watch_history.watched_at_epoch(str(data.get("at") or ""))
+    if key.media != Media.MOVIE or at is None:
+        return details_panel.gap(request, "That play is no longer here.")
+    removed = await stored_plays.remove_held(user_id, providers.LOCAL_HISTORY, str(key), at)
+    logger.info("tracker: user %s removed %d play(s) of %s at %s by hand", user_id, removed,
+                key, at)
+    known = await title_identity.known(str(key))
+    ids = {key.match_source: key.match_id, **(known.ids if known is not None else {})}
+    plays = await episode_progress.for_film(user_id, key, ids)
+    response = templates.TemplateResponse(request, "_film_plays.html", {"plays": plays})
+    return _and_the_month(response) if removed else response
 
 
 @guard.get("/distrakt/fragments/seasons", AuthLevel.DISTRAKT_APPROVED)

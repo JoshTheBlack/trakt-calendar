@@ -210,6 +210,10 @@ class _Sink:
                                                   news=self.news)
 
     async def replace_titles(self, titles: Mapping[tuple[str, str], Sequence[HistoryPlay]]) -> None:
+        if self.mode is PassMode.WHOLE:
+            shown = _state().progress.get((self.user_id, self.source))
+            if shown is not None:
+                shown.storing = True
         self.written += await stored_plays.replace_titles(self.user_id, self.source, titles,
                                                           news=self.news)
 
@@ -251,6 +255,13 @@ class _Sink:
         await db.execute("UPDATE watch_sweeps SET port_json = ? WHERE user_id = ? AND source = ?",
                          (json.dumps(kept), self.user_id, self.source))
 
+    async def reading(self, *, pages: int, plays: int, oldest: int | None) -> None:
+        """How far this pass's read has got, onto its `Progress` — in process, for
+        the page's status line, and nothing written."""
+        shown = _state().progress.get((self.user_id, self.source))
+        if shown is not None and shown.ended is None:
+            shown.pages, shown.plays, shown.oldest = pages, plays, oldest
+
 
 # ---------------------------------------------------------------------------
 # one pass
@@ -271,6 +282,10 @@ async def _run(settings, user_id: int, source: str, port, mode: PassMode,
             (user_id, source, account.id, account.label))
     sink = _Sink(user_id, source, mode,
                  await _handed_until(user_id, source) if mode is PassMode.FIRST else None)
+    # Recorded by `_start`, so the answer that started the pass already draws it.
+    shown = _state().progress.get((user_id, source)) if title is None else None
+    if shown is not None and (shown.mode is not mode or not shown.running):
+        shown = None
     kept = sweep.kept if sweep else None
     what = str(mode) if title is None else "title re-read"
     begun = time.monotonic()
@@ -285,6 +300,8 @@ async def _run(settings, user_id: int, source: str, port, mode: PassMode,
         logger.warning("history pass: %s %s for user %s could not finish: %s (sent %s)",
                        source, what, user_id, exc, dict(sent))
         _state().failed[(user_id, source)] = time.time()
+        if shown is not None:
+            shown.ended = time.time()
         return False
     _state().failed.pop((user_id, source), None)
     if title is None:
@@ -297,6 +314,8 @@ async def _run(settings, user_id: int, source: str, port, mode: PassMode,
     else:
         await sink.checkpoint(kept)
     written = sink.written
+    if shown is not None:
+        shown.written, shown.finished, shown.ended = written, True, time.time()
     logger.info("history pass: %s %s for user %s in %.1f s — sent %s; %d inserted, %d "
                 "rewritten, %d removed, %d fresh", source, what, user_id,
                 time.monotonic() - begun, dict(sent), written.inserted, written.updated,
@@ -311,6 +330,36 @@ async def _run(settings, user_id: int, source: str, port, mode: PassMode,
 class _Running(NamedTuple):
     mode: PassMode
     task: asyncio.Task
+
+
+# How long a finished read's outcome stays on the page's status line.
+SHOWN_AFTER_SECONDS = 600
+
+
+class Progress:
+    """One long read — a FIRST or a WHOLE pass — as the page's status line draws
+    it while it runs and for a while after (`SHOWN_AFTER_SECONDS`): how far the
+    read has got (`_Sink.reading`, which the port calls per page) and, once it has
+    ended, whether it finished and what it wrote. In process and per event loop,
+    like everything else here: a restart forgets it, and the read it described
+    was stopped by the restart anyway."""
+
+    def __init__(self, source: str, mode: PassMode):
+        self.source, self.mode = source, mode
+        self.started = time.time()
+        self.pages = self.plays = 0
+        self.oldest: int | None = None
+        self.ended: float | None = None
+        self.finished = False
+        self.written: stored_plays.Written | None = None
+
+        # A WHOLE read has finished reading and is writing what it read — the
+        # step after its last page, a while for a large history (`_Sink`).
+        self.storing = False
+
+    @property
+    def running(self) -> bool:
+        return self.ended is None
 
 
 class _State:
@@ -330,12 +379,17 @@ class _State:
         # The (viewer, source) pairs whose history is being deleted: no pass
         # starts for one until the delete is done (`forgetting`).
         self.forgetting: set[tuple[int, str]] = set()
+        # Each viewer's long reads, running or lately ended (`Progress`).
+        self.progress: dict[tuple[int, str], Progress] = {}
 
     def prune(self, now: float) -> None:
         for key in [key for key, at in self.failed.items() if at + RETRY_SECONDS <= now]:
             del self.failed[key]
         for user in [user for user, until in self.quiet_until.items() if until <= now]:
             del self.quiet_until[user]
+        for key in [key for key, shown in self.progress.items()
+                    if shown.ended is not None and shown.ended + SHOWN_AFTER_SECONDS <= now]:
+            del self.progress[key]
 
 
 # LOOP-KEYED, like the transports' pacers and lanes: the suite runs every test on
@@ -355,6 +409,8 @@ def _start(settings, user_id: int, source: str, port, mode: PassMode,
            sweep: Sweep | None, account: Account,
            title: tuple[str, str] | None = None) -> asyncio.Task:
     state = _state()
+    if title is None and mode in (PassMode.FIRST, PassMode.WHOLE):
+        state.progress[(user_id, source)] = Progress(source, mode)
     task = asyncio.ensure_future(_run(settings, user_id, source, port, mode, sweep, account,
                                       title))
     state.running[(user_id, source)] = _Running(mode, task)
@@ -363,6 +419,9 @@ def _start(settings, user_id: int, source: str, port, mode: PassMode,
         held = state.running.get((user_id, source))
         if held is not None and held.task is done:
             del state.running[(user_id, source)]
+        shown = state.progress.get((user_id, source))
+        if shown is not None and shown.ended is None and title is None:
+            shown.ended = time.time()
         if not done.cancelled() and done.exception() is not None:
             logger.error("history pass: %s %s for user %s failed", source, mode, user_id,
                          exc_info=done.exception())
@@ -507,6 +566,17 @@ async def ensure_current(settings, user_id: int, *, force: bool = False,
             if not await _awaited(task):
                 unreadable.append(source)
     return unreadable
+
+
+def progress(user_id: int) -> list[Progress]:
+    """`user_id`'s long reads — running, or ended within `SHOWN_AFTER_SECONDS` —
+    in the registry's order: what the page's status line draws."""
+    state = _state()
+    state.prune(time.time())
+    order = list(providers.history_sources())
+    found = [shown for (user, _source), shown in state.progress.items() if user == user_id]
+    return sorted(found, key=lambda shown: order.index(shown.source)
+                  if shown.source in order else len(order))
 
 
 async def reread_whole(settings, user_id: int) -> tuple[list[str], list[str]]:

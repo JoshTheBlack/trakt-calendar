@@ -1,0 +1,13 @@
+{# A MONTH DRAWING AN UNTITLED FILM ASKS WHETHER IT HAS BEEN NAMED. The film was
+   queued for description as the month was drawn (refresh.viewed); this hidden
+   element asks every few seconds (a timer and no filter expression, which the
+   CSP admits) and is replaced by each answer — again, one try further on, while
+   nothing has been named; with the month fetching itself again once something
+   has (routes.distrakt_naming); and quiet once it has asked NAMING_TRIES times.
+   No script: the asking stops because an answer carries no trigger. #}
+{% if naming_url %}
+<div id="distraktNaming" hidden hx-get="{{ naming_url }}" hx-trigger="every {{ naming_every }}s"
+     hx-swap="outerHTML"></div>
+{% else %}
+<div id="distraktNaming" hidden></div>
+{% endif %}

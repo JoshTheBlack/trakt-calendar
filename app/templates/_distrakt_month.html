@@ -95,4 +95,5 @@
     imported yet, and whether the month is over and draws Backfill instead (see
     _distrakt_import.html). -#}
 {{ imports.button(month_query, import_due, past=as_finished, oob=true) }}
+{% include '_distrakt_naming.html' %}
 {{ toast.flash(message, message_ok) }}

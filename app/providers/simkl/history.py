@@ -210,6 +210,10 @@ async def _whole(settings: Settings, sink: HistorySink, mode: PassMode) -> dict:
     # A whole library is every episode anybody watched (19k on one account) — a
     # walk for a worker thread, not the loop.
     titles = await anyio.to_thread.run_sync(lambda: _titles(document))
+    dated = [play.watched_at for title in titles for play in title.plays
+             if play.watched_at is not None]
+    await sink.reading(pages=1, plays=sum(len(title.plays) for title in titles),
+                       oldest=min(dated) if dated else None)
     if mode is PassMode.FIRST:
         await sink.upsert([play for title in titles for play in title.plays])
     else:

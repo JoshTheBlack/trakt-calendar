@@ -131,6 +131,77 @@ class ReadingTheWholeHistoryAgainTests(_SettingsCase):
         self.assertNotIn("month-changed", resp.headers.get("HX-Trigger", ""))
 
 
+def _read(source="trakt", mode=None, *, pages=0, plays=0, oldest=None, storing=False,
+          ended=None, finished=False, written=None, started=1_000.0):
+    """A history_passes.Progress as a value, for the status words."""
+    return SimpleNamespace(source=source, mode=mode or tracker_settings.PassMode.WHOLE,
+                           pages=pages, plays=plays, oldest=oldest, storing=storing,
+                           ended=ended, finished=finished, written=written, started=started,
+                           running=ended is None)
+
+
+class TheStatusLineSaysHowARunningReadIsGettingOnTests(_SettingsCase):
+    """What the history section says while a long read runs and after: where it
+    has got, a quip that changes as it goes, and how it ended."""
+
+    UTC = __import__("zoneinfo").ZoneInfo("UTC")
+
+    def lines(self, *reads, now=1_000.0):
+        return tracker_settings.status_lines(list(reads), self.UTC, now=now)
+
+    def test_before_the_first_page(self):
+        line, = self.lines(_read())
+        self.assertEqual((line.text, line.running), ("Knocking on Trakt's door…", True))
+        self.assertIn(line.quip, [q.format(label="Trakt") for q in tracker_settings.QUIPS])
+
+    def test_pages_plays_and_how_far_back(self):
+        line, = self.lines(_read(pages=47, plays=11_712, oldest=1_420_070_400))
+        self.assertEqual(line.text, "Reading through your Trakt history: 47 pages read, "
+                                    "11,712 plays so far — back as far as January 2015.")
+
+    def test_the_quip_changes_as_the_read_goes_on(self):
+        quips = {self.lines(_read(pages=1), now=1_000.0 + step * tracker_settings.QUIP_SECONDS)[0].quip
+                 for step in range(4)}
+        self.assertEqual(len(quips), 4)
+
+    def test_writing_what_it_read(self):
+        line, = self.lines(_read(pages=113, plays=26_397, storing=True))
+        self.assertEqual(line.text, "Trakt: filing 26,397 plays where they belong…")
+
+    def test_finished(self):
+        written = SimpleNamespace(inserted=12, updated=0, removed=3, fresh=0)
+        line, = self.lines(_read(source="simkl", pages=1, plays=19_392, ended=2_000.0,
+                                 finished=True, written=written))
+        self.assertEqual((line.text, line.quip, line.ok),
+                         ("Simkl: all done — 19,392 plays read, 12 new, 3 gone.", "", True))
+
+    def test_a_whole_read_cut_short_replaced_nothing(self):
+        line, = self.lines(_read(ended=2_000.0))
+        self.assertFalse(line.ok)
+        self.assertIn("nothing was replaced", line.text)
+
+    def test_the_block_asks_for_itself_while_a_read_runs_and_then_stops(self):
+        with patch.object(history_passes, "progress", lambda user_id: [_read(pages=2, plays=40)]):
+            running = self.client.get("/distrakt/fragments/history-reading")
+        self.assertEqual(running.status_code, 200)
+        self.assertIn('hx-trigger="every 2s"', running.text)
+        self.assertIn("2 pages read, 40 plays so far", running.text)
+        with patch.object(history_passes, "progress",
+                          lambda user_id: [_read(ended=2_000.0, finished=True, plays=40,
+                                                 written=SimpleNamespace(inserted=1, removed=0))]):
+            ended = self.client.get("/distrakt/fragments/history-reading")
+        self.assertNotIn("hx-trigger", ended.text)
+        self.assertIn("all done", ended.text)
+
+    def test_the_dialog_draws_it_under_the_button(self):
+        year, month = self.current
+        with patch.object(history_passes, "progress", lambda user_id: [_read(pages=2, plays=40)]):
+            page = self.client.get(f"/distrakt?year={year}&month={month}").text
+        self.assertIn('id="historyReading"', page)
+        self.assertLess(page.index('hx-post="/api/distrakt/history/reread"'),
+                        page.index('id="historyReading"'))
+
+
 _STEP = re.compile(r'<dialog id="(\w+Ask-\w+)"[^>]*data-open-modal.*?</dialog>', re.S)
 
 
