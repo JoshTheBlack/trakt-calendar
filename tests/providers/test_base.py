@@ -479,8 +479,7 @@ class TestTrackerPort:
 
     def test_the_port_answers_every_question_the_protocol_names(self):
         port = providers.get(Source.TRAKT).sync_port
-        for name in ("fetch_last_activities", "fetch_history", "fetch_progress_details",
-                     "fetch_watched_progress", "watched_progress_from", "movie_plays_from"):
+        for name in ("fetch_last_activities", "fetch_watched_progress"):
             assert callable(getattr(port, name))
 
     def test_the_port_calls_through_the_module_so_a_patch_still_reaches_it(self):

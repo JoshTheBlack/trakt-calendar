@@ -557,6 +557,17 @@ WHERE p.user_id = :user AND p.media = 'movie' AND p.watched_at BETWEEN :start AN
   AND p.source IN (SELECT value FROM json_each(:sources))
 """
 
+# The titles a span's show plays are filed under: the span's plays are read, not
+# its titles' whole histories, so the reader asks for those whole afterwards by
+# key. The user's plays are walked once (no index orders them by instant; one
+# viewer's 26k rows), and the answer is one aggregated row.
+_SHOWS_PLAYED_SQL = """
+SELECT json_group_array(title_key) FROM (
+    SELECT DISTINCT p.title_key FROM watch_plays p
+    WHERE p.user_id = :user AND p.media = 'show' AND p.watched_at BETWEEN :start AND :end
+      AND p.source IN (SELECT value FROM json_each(:sources)))
+"""
+
 # The handful waiting: the partial index on (user_id) WHERE fresh = 1 answers it.
 _FRESH_READ_SQL = f"SELECT {_READ} FROM watch_plays p WHERE p.user_id = ? AND p.fresh = 1"
 _CLEAR_FRESH_SQL = ("UPDATE watch_plays SET fresh = 0 "
@@ -587,6 +598,16 @@ def read_films(conn: db.Connection, user_id: int, sources: Iterable[str],
     return _read(conn, _FILMS_READ_SQL, {
         "user": int(user_id), "sources": json.dumps(sorted(set(map(str, sources)))),
         "start": int(start), "end": int(end)})
+
+
+def shows_played_between(conn: db.Connection, user_id: int, sources: Iterable[str],
+                         start: int, end: int) -> set[str]:
+    """The keys of the shows `sources` hold a play of between `start` and `end`
+    (epoch seconds, inclusive) — one read. A play with no date is in no span."""
+    (found,) = conn.execute(_SHOWS_PLAYED_SQL, {
+        "user": int(user_id), "sources": json.dumps(sorted(set(map(str, sources)))),
+        "start": int(start), "end": int(end)}).fetchone()
+    return set(json.loads(found))
 
 
 def read_fresh(conn: db.Connection, user_id: int) -> list[Stored]:

@@ -847,6 +847,12 @@ IS THE APP'S OWN PLAY (`record_film`, a new UUID, its words seeding the store);
 TAKING ONE OFF A MONTH DELETES NO PLAY OF ANY SOURCE: an open month hides the
 plays up to now (`distrakt_month_film_hides.covered_until`, `hide_film`) and a
 later play in the month shows it again; a frozen month edits its own list. A
+PAST MONTH'S ⤓ BACKFILL (`app/distrakt/backfill.py`, in the Import button's
+place) IS THE SAME READING FOR ONE MONTH: `finished_in` decides, unfloored, by
+`season_completed_map` and `primary_count` — a later run of `passes` holding the
+whole season is a re-watch, unticked, and two in one month are one record — and
+the press surveys again and writes only the ticked ADDRESSES, so there is no
+stored plan, it calls no service for a history and it writes no play. A
 BACKUP (schema 6) carries the plays only this app holds (each source's
 `readable_back`) as a section restored by upsert — twice adds nothing — and the
 hides with the month rows; a service's plays are never in it and a restore leaves

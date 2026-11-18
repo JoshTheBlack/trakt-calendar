@@ -627,8 +627,7 @@ class TheMonthPayloadCarriesTheBannerTests(AppTestCase):
                    new=AsyncMock(return_value=beacon)), \
              patch("app.providers.trakt.sync.fetch_history",
                    new=AsyncMock(return_value=[])), \
-             patch("app.providers.trakt.sync.fetch_progress_details",
-                   new=AsyncMock(return_value={})),              patch("app.providers.trakt.sync.fetch_play_counts",
+             patch("app.providers.trakt.sync.fetch_play_counts",
                    new=AsyncMock(return_value=PlayCounts({}, False))), \
              patch("app.providers.trakt.detail.fetch_season_detail", _boom):
             body = tracker_month(self.user_id, today.year, today.month)
@@ -658,8 +657,7 @@ class TheMonthPayloadCarriesTheBannerTests(AppTestCase):
                    new=AsyncMock(return_value=beacon)), \
              patch("app.providers.trakt.sync.fetch_history",
                    new=AsyncMock(return_value=[])), \
-             patch("app.providers.trakt.sync.fetch_progress_details",
-                   new=AsyncMock(return_value={})),              patch("app.providers.trakt.sync.fetch_play_counts",
+             patch("app.providers.trakt.sync.fetch_play_counts",
                    new=AsyncMock(return_value=PlayCounts({}, False))), \
              patch("app.providers.trakt.detail.fetch_season_detail", _season):
             body = tracker_month(self.user_id, today.year, today.month)
@@ -682,8 +680,8 @@ class SimklOnlyAccountReachesItsOwnTrackerTests(AppTestCase):
 
     EACH ONE NOW ASKS WHAT IT ACTUALLY NEEDS. Importing needs a calendar to
     import from; looking a season up needs the instance's client id, which is
-    what /search and /seasons already ask for; surveying a backfill needs some
-    service that can be asked for a history, which is the question the month
+    what /search and /seasons already ask for; a backfill needs some service
+    whose history it can read, which is the question the month
     list already asks. The repair is the one already made to the month list in
     this same file, applied to the routes it was not applied to.
 
@@ -741,13 +739,13 @@ class SimklOnlyAccountReachesItsOwnTrackerTests(AppTestCase):
         self.assertNotEqual(self.refusal(resp), "Not configured")
         self.assertIn("season", self.refusal(resp).lower())
 
-    def test_surveying_a_backfill_is_not_refused(self):
-        """This one genuinely reads a history — but from whichever service can be
-        asked, and this account has one."""
-        resp = self.client.post("/api/distrakt/backfill/survey",
-                                json={"start": "2026-7", "end": "2026-08"})
-        self.assertNotIn("could be asked", self.refusal(resp))
-        self.assertIn("YYYY-MM", self.refusal(resp))
+    def test_a_backfill_is_not_refused(self):
+        """This one genuinely reads a history — the stored plays of whichever
+        service this account has linked, and it has one."""
+        resp = self.client.get("/distrakt/fragments/backfill?year=2020&month=1")
+        self.assertEqual(resp.status_code, 200, resp.text[:200])
+        self.assertNotIn("No service here can be asked", resp.text)
+        self.assertIn("Nothing to add", resp.text)
 
     def test_saying_yes_to_an_unknown_episode_is_not_refused(self):
         resp = self.client.post("/api/distrakt/unknown-add", json={})
@@ -760,8 +758,7 @@ class SimklOnlyAccountReachesItsOwnTrackerTests(AppTestCase):
         empty = self.make_user("no_tokens", distrakt_approved=True, calendar_approved=True)
         self.link_identity(empty, "simkl", 4343, "")
         self.sign_in_as(empty)
-        resp = self.client.post("/api/distrakt/backfill/survey",
-                                json={"start": "2026-07", "end": "2026-08"})
+        resp = self.client.get("/distrakt/fragments/backfill?year=2020&month=1")
         self.assertIn("No service here can be asked", self.refusal(resp))
 
 

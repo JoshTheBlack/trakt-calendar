@@ -473,18 +473,14 @@ class EveryPathOfItsOwnFilesTheDescriptionTests(_FilesTheDescription, DistraktTe
         self.assert_filed_as_described(got)
 
     async def test_the_backfill(self):
-        port = AsyncMock()
-        port.fetch_history = AsyncMock(return_value=[])
-        port.movie_plays_from = lambda events: []
-        port.watched_progress_from = lambda events: [dict(self.FILING)]
-        port.fetch_progress_details = AsyncMock(return_value={
-            1396: {1: {n: f"2026-01-{n + 10:02d}T20:00:00Z" for n in range(1, 11)}}})
-        from datetime import date
+        from tests.support import store_watches
+        await store_watches(self.user_id, "show:tmdb:1396",
+                            {1: {n: f"2026-01-{n + 10:02d}T20:00:00Z" for n in range(1, 11)}},
+                            ids={"trakt": 1396})
         with _canonical(), patch("app.distrakt.watch_history.tracker_ports",
-                                 AsyncMock(return_value=[("trakt", port)])):
-            plan = await backfill.survey(self.user_id, SETTINGS, "2026-01", "2026-01",
-                                         today=date(2026, 9, 1))
-        self.assert_filed_as_described(plan["months"]["2026-01"][0])
+                                 AsyncMock(return_value=[("trakt", AsyncMock())])):
+            found = await backfill.survey(self.user_id, SETTINGS, "2026-01")
+        self.assert_filed_as_described(found.offers[0].record)
 
 
 class EveryRouteFilesTheDescriptionTests(_FilesTheDescription, _RosterAddCase):

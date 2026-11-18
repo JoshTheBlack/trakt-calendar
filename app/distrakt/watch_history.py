@@ -96,7 +96,7 @@ from .. import db, providers
 from ..metadata import (descriptions, identity as title_identity, labels,
                         plays as stored_plays)
 from ..perftrace import span
-from ..providers.base import ItemKey, Media, collect_ids, parse_item_key, resolve_key
+from ..providers.base import ItemKey, Media, collect_ids, parse_item_key
 from ..sources import prefs as source_prefs
 
 logger = logging.getLogger(__name__)
@@ -376,10 +376,10 @@ def _hides(conn: db.Connection, user_id: int) -> dict[tuple[str, str], int]:
                 "WHERE user_id = ?", (user_id,)).fetchall()}
 
 
-def _span_epochs(first_day: str, last_day: str) -> tuple[int, int]:
+def span_epochs(first_day: str, last_day: str) -> tuple[int, int]:
     """The UTC instants a span of the viewer's own days can hold plays from — a
-    day either side, so a play near midnight anywhere on earth is read and
-    `movies_in_range` decides it in the viewer's zone."""
+    day either side, so a play near midnight anywhere on earth is read and the
+    reader decides it in the viewer's zone (`local_day`)."""
     start = datetime.fromisoformat(first_day[:10]).replace(tzinfo=timezone.utc) - timedelta(days=1)
     end = datetime.fromisoformat(last_day[:10]).replace(tzinfo=timezone.utc) + timedelta(days=2)
     return int(start.timestamp()), int(end.timestamp()) - 1
@@ -415,7 +415,7 @@ def _build(conn: db.Connection, user_id: int, titles: list[Wanted],
                         **collect_ids(title.ids or {})}
     movies: dict = {}
     if films_between is not None:
-        start, end = _span_epochs(*films_between)
+        start, end = span_epochs(*films_between)
         # De-duplicated by row with the films asked about by name, so a play
         # both reads found is one play.
         films.update({play.rowid: play for play in
@@ -536,26 +536,6 @@ def settle_fresh(conn: db.Connection, fresh: Fresh) -> None:
     writes the questions they raised, so a failure before it commits leaves them
     fresh and the next load raises them again."""
     stored_plays.clear_fresh(conn, fresh.rowids)
-
-
-def plays_in(events) -> list[EpisodePlay]:
-    """Every episode play among a service's raw history events, in the order
-    given — for a caller holding events of its own (the backfill's sweep). An
-    event naming no shared id, or no episode, is dropped: there is nothing to
-    file it under."""
-    out = []
-    for event in events or ():
-        if event.get("type") != "episode":
-            continue
-        show = event.get("show") or {}
-        episode = event.get("episode") or {}
-        key = resolve_key(Media.SHOW, collect_ids(show.get("ids") or {}))
-        if key is None or episode.get("season") is None or episode.get("number") is None:
-            continue
-        out.append(EpisodePlay(key, int(episode["season"]), int(episode["number"]),
-                               str(show.get("title") or ""), collect_ids(show.get("ids") or {}),
-                               str(event.get("watched_at") or "")))
-    return out
 
 
 def episode_plays(state: dict) -> list[EpisodePlay]:

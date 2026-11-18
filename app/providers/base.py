@@ -1375,53 +1375,12 @@ class SyncPort(Protocol):
         """
         ...
 
-    async def fetch_history(self, settings: Settings, start_at: str | None = None) -> list[dict]:
-        """This person's watch EVENTS, optionally only those since `start_at`
-        (YYYY-MM-DD). Re-seeing an event already applied must be harmless."""
-        ...
-
-    async def fetch_progress_details(self, settings: Settings,
-                                     show_ids) -> dict[int, dict[int, dict[int, str]]]:
-        """{show_id: {season: {episode: watched_at}}} for several shows at once.
-
-        A batch call rather than one-per-show because pooling the connections is
-        the source's business, not its caller's — the tracker baselines a whole
-        roster at a time and should not have to hold a client to do it.
-
-        AN ID THAT WAS ANSWERED ABOUT IS PRESENT; AN ID THAT COULD NOT BE READ IS
-        ABSENT. That is the one thing this shape has to say beyond the counts, and
-        it has to be said here because every implementation has to uphold it. An
-        empty map against an id is a real answer — this person has seen none of
-        that show — and the caller acts on it by retiring the seasons it had
-        stored. A show whose own request failed has said nothing at all, and
-        flattening the two into one empty map deletes watch history over a
-        transient failure, one show at a time, with nothing on the page to say so.
-        Absence therefore means "I have nothing to tell you about this one" and
-        the caller leaves what it already knew alone.
-
-        A REFUSED CREDENTIAL IS NOT ONE SHOW FAILING and must raise rather than
-        emptying the answer, for the reason SourceUnavailable exists: it is true of
-        every request that token will make, so tolerating it per show composes a
-        whole roster of refusals into a library nobody has watched.
-        """
-        ...
-
     async def fetch_watched_progress(self, settings: Settings,
                                      since_days: int | None = None) -> list[dict]:
         """Recently-active seasons, as candidates for "you seem to be watching
-        this". A recency signal, not a completion record."""
-        ...
-
-    def watched_progress_from(self, events: list[dict]) -> list[dict]:
-        """The same seasons, aggregated out of events the caller already has, as
-        [{ids, season, watched, title, network}]. Pure. Here so a caller that
-        needs both the seasons and the films from one window can sweep the history
-        once, and so reading a source's event shape stays the source's job."""
-        ...
-
-    def movie_plays_from(self, events: list[dict]) -> list[dict]:
-        """The film plays in those same events, as
-        [{ids, title, year, watched_at}]. Pure, for the same reason."""
+        this", as [{ids, season, watched, title, network}]. A recency signal, not
+        a completion record: what a person has watched is their stored plays
+        (HistoryPassPort keeps them), and nothing reads a history through this."""
         ...
 
 
@@ -1500,9 +1459,9 @@ class LibraryRead(NamedTuple):
     Shows only: a film is a play on a day rather than a count out of a total, and
     it arrives through `events` like any other play.
 
-    `events` are the plays inside that same read, in the shape
-    `SyncPort.fetch_history` returns, so one pull answers both questions instead
-    of two pulls answering one each.
+    `events` are the plays inside that same read, in the source's own event
+    shape, so one pull answers both questions instead of two pulls answering one
+    each.
 
     `complete` says whether this read covered the WHOLE library. A partial read
     is what makes skipping unchanged lists safe: a title missing from a complete
@@ -1521,14 +1480,13 @@ class LibraryPort(Protocol):
     the shared title identity.
 
     SEPARATE FROM SyncPort, AND OPTIONAL, because it is a different question
-    rather than a bigger version of the same one. `SyncPort.fetch_progress_details`
-    asks "what has this person seen of the titles I can already name to you",
-    which needs the source's own id for every title before it can be placed. This
-    asks "what does this person's library say", and answers about titles the
-    caller could not have named — which is the only way a roster built entirely
-    from one service ever learns what a second service holds. A source with no
-    endpoint that returns a whole library simply does not implement this and its
-    caller keeps asking per title.
+    rather than a bigger version of the same one. A per-title read asks "what has
+    this person seen of the titles I can already name to you", which needs the
+    source's own id for every title before it can be placed. This asks "what does
+    this person's library say", and answers about titles the caller could not
+    have named — which is the only way a roster built entirely from one service
+    ever learns what a second service holds. A source with no endpoint that
+    returns a whole library simply does not implement this.
 
     THE IDENTITY RULE IS NOT RESTATED HERE OR IN ANY IMPLEMENTATION. `resolve_key`
     above is the one waterfall; an implementation runs its own payload's ids

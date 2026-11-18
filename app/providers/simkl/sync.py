@@ -975,33 +975,6 @@ async def read_library_ids(settings: Settings) -> list[tuple[str, int, str]]:
     return held
 
 
-async def fetch_progress_details(settings: Settings,
-                                 show_ids) -> dict[int, dict[int, dict[int, str]]]:
-    """{simkl_id: {season: {episode: watched_at}}} for several shows at once —
-    always empty, and that is the measured, permanent shape of this call rather
-    than a placeholder for one still being built.
-
-    `POST /sync/watched` — the endpoint this answered from — returns
-    `{"simkl": id, "result": true, "list": ..., "last_watched_at": ...}` with no
-    `seasons` block for any title, measured 2026-08-21 across finished titles,
-    part-watched ones, anime and television alike, `episode_watched_at=yes`
-    notwithstanding: it says WHETHER a title has been watched, never HOW MUCH.
-    Every id therefore always came back absent under SyncPort's own contract (an
-    id this call could not speak to is left out, never reported as "watched by
-    nobody" — see SyncPort.fetch_progress_details), which is exactly what
-    returning nothing, with no request, now says. It also held Simkl's
-    documented 20-second per-user write lock on /sync/watched, spent the 1
-    POST/second budget the tracker's own writes need, and under Simkl's OAuth v2
-    scopes a POST needs media:write even to ask a question with a body that is
-    always the same non-answer.
-
-    A caller that needs Simkl's real per-title progress reads the library
-    instead (app/providers/simkl/history.py's pass, which keeps the stored plays
-    current from it) — the one read that has it.
-    """
-    return {}
-
-
 async def fetch_watched_progress(settings: Settings, since_days: int | None = 60) -> list[dict]:
     """Recently-active seasons, as candidates for "you seem to be watching this".
 
@@ -1021,9 +994,7 @@ async def fetch_watched_progress(settings: Settings, since_days: int | None = 60
 def watched_progress_from(events: list[dict]) -> list[dict]:
     """The seasons in a history sweep, as [{ids, season, watched, title, network}].
 
-    Pure, and split from the fetch for the same reason Trakt's is: a caller that
-    needs both the seasons and the films out of one window sweeps the history once
-    and reads it twice.
+    Pure, and split from the fetch so a sweep's own payload is read in one place.
 
     `network` COMES BACK EMPTY, always. Simkl's library payload does not carry the
     broadcaster, and the field is in the shape because the tracker's records have
@@ -1049,20 +1020,3 @@ def watched_progress_from(events: list[dict]) -> list[dict]:
         "ids": record["ids"], "season": season, "watched": len(record["eps"]),
         "title": record["title"], "network": "",
     } for (_simkl_id, season), record in aggregate.items()]
-
-
-def movie_plays_from(events: list[dict]) -> list[dict]:
-    """The film plays in those same events, as [{ids, title, year, watched_at}].
-    Pure, for the same reason as watched_progress_from."""
-    out: list[dict] = []
-    for event in events:
-        if event.get("type") != "movie":
-            continue
-        movie = event.get("movie") or {}
-        ids = entry_ids(movie) or collect_ids(movie.get("ids") or {})
-        if not ids:
-            continue
-        out.append({"ids": ids, "title": str(movie.get("title") or ""),
-                    "year": movie.get("year"),
-                    "watched_at": str(event.get("watched_at") or "")})
-    return out

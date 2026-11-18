@@ -79,7 +79,6 @@ class MonthFragmentTestCase(AppTestCase):
                 "episodes": {"watched_at": "T1", "removed_at": None},
                 "movies": {"watched_at": "T1", "removed_at": None}}),
             fetch_history=AsyncMock(return_value=[]),
-            fetch_progress_details=AsyncMock(return_value={}),
             fetch_play_counts=AsyncMock(return_value=PlayCounts({}, False)),
         ), patch("app.providers.trakt.detail.fetch_season_detail", season), \
             patch("app.calendar.cache.read_month", new=AsyncMock(return_value=([], None)))
@@ -346,8 +345,7 @@ class EveryConvertedRouteRefusesTests(MonthFragmentTestCase):
         ("/api/distrakt/emoji", {"network": "HBO", "code": ":hbo:"}),
         ("/api/distrakt/emoji-default", {"code": ":tv:"}),
         ("/api/distrakt/network-logo", {"network": "HBO"}),
-        ("/api/distrakt/backfill/survey", {"start": "2026-01", "end": "2026-02"}),
-        ("/api/distrakt/backfill/apply", {}),
+        ("/api/distrakt/backfill", {"pick:show:tmdb:1|1": "1"}),
         ("/api/distrakt/share-link", {"kind": ""}),
         ("/api/distrakt/restore", {"payload": "{}", "ack": "REPLACE MY DATA"}),
     )
@@ -483,9 +481,10 @@ class TheAnswersOneHelperGivesTests(MonthFragmentTestCase):
             self.assertIn(f'{marker}', resp.text)
         self.assertEqual(resp.text.count('hx-swap-oob="outerHTML"'),
                          # the notice, the banner, the two copy blocks, the
-                         # three overlays the add flow uses, the import dialog
-                         # and the Import button whose state is the month's
-                         9)
+                         # three overlays the add flow uses, the import and
+                         # backfill dialogs and the Import button whose state
+                         # is the month's
+                         10)
 
     def test_the_answer_brings_the_add_overlays_back_closed(self):
         """The month answer's default rather than per-route: every way of

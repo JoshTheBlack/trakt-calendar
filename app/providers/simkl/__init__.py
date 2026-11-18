@@ -57,12 +57,6 @@ class _SimklSyncPort:
     async def fetch_last_activities(self, settings: Settings) -> dict:
         return await sync.fetch_last_activities(settings)
 
-    async def fetch_history(self, settings: Settings, start_at: str | None = None) -> list[dict]:
-        return await sync.fetch_history(settings, start_at=start_at)
-
-    async def fetch_progress_details(self, settings: Settings, show_ids):
-        return await sync.fetch_progress_details(settings, show_ids)
-
     async def fetch_library(self, settings: Settings, *, start_at: str | None = None,
                             activities: dict | None = None, since: dict | None = None):
         """Simkl can hand over a whole library at once, so this port is a
@@ -92,12 +86,6 @@ class _SimklSyncPort:
     async def fetch_watched_progress(self, settings: Settings,
                                      since_days: int | None = None) -> list[dict]:
         return await sync.fetch_watched_progress(settings, since_days=since_days)
-
-    def watched_progress_from(self, events: list[dict]) -> list[dict]:
-        return sync.watched_progress_from(events)
-
-    def movie_plays_from(self, events: list[dict]) -> list[dict]:
-        return sync.movie_plays_from(events)
 
 
 class _SimklCalendarPort:

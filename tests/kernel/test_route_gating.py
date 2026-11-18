@@ -221,8 +221,8 @@ class UnauthenticatedTests(GatingTestCase):
                      "/api/distrakt/unknown-add", "/api/distrakt/unknown-resume",
                      "/api/distrakt/unknown-dismiss", "/api/distrakt/unknown-snooze",
                      "/api/distrakt/rewatch-start", "/api/distrakt/rewatch-complete",
-                     "/api/distrakt/add-completed", "/api/distrakt/backfill/survey",
-                     "/api/distrakt/backfill/apply", "/api/distrakt/add-movie",
+                     "/api/distrakt/add-completed", "/api/distrakt/backfill",
+                     "/api/distrakt/add-movie",
                      "/api/distrakt/remove-movie"):
             with self.subTest(path=path):
                 self.assertEqual(self.client.post(path, json={}).status_code, 401)

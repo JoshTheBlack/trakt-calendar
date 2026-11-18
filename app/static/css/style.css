@@ -3024,16 +3024,6 @@ a.ep-check:hover .ep-mark { opacity: 1; filter: none; }
 
 .distrakt-season-list { display: flex; flex-wrap: wrap; gap: 8px; }
 
-/* The backfill plan's month rows. Two elements draw one kind of line: a month
-   with titles to list is a <details>, and a month whose whole content is a count
-   is a paragraph, because a disclosure triangle that opens onto an empty list is
-   a promise the row cannot keep. They are padded to the same left edge so a plan
-   holding both does not read as two kinds of thing. */
-.distrakt-backfill-month { margin: 4px 0; font-size: 0.86rem; }
-.distrakt-backfill-month summary { cursor: pointer; }
-.distrakt-backfill-month.flat { padding-left: 1.1em; color: var(--text-dim); }
-.distrakt-backfill-month ul { margin: 4px 0 8px 0; padding-left: 2.2em; }
-
 /* Month-nav + frozen (past-month) banner */
 /* Sits inside .hero-lead beside the wordmark, exactly like the calendar's own
    month nav — so `justify-self` (a grid property) no longer applies. */

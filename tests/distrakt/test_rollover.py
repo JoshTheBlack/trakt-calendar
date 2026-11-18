@@ -1066,7 +1066,6 @@ class WhatAMonthThatHasNotBegunTakesTests(RolloverTestCase):
         year, month = _months_ahead(self.today, offset)
         with patch("app.calendar.cache.read_month", side_effect=fake_read_month), \
              patch("app.providers.trakt.sync.fetch_watched_progress", side_effect=fake_progress), \
-             patch("app.providers.trakt.sync.fetch_progress_details", return_value={}), \
              patch("app.providers.trakt.sync.fetch_last_activities", return_value={}), \
              patch("app.providers.trakt.sync.fetch_history", return_value=[]), \
              patch("app.providers.trakt.sync.fetch_play_counts",
@@ -1192,8 +1191,7 @@ class AMonthOnlyShowsWhatItCanShowTests(RolloverTestCase):
             return [], None
 
         settings = SimpleNamespace(**vars(SETTINGS), public_base_url="")
-        with patch("app.providers.trakt.sync.fetch_progress_details", return_value={}), \
-             patch("app.providers.trakt.sync.fetch_last_activities", return_value={}), \
+        with patch("app.providers.trakt.sync.fetch_last_activities", return_value={}), \
              patch("app.providers.trakt.sync.fetch_history", return_value=[]), \
              patch("app.providers.trakt.sync.fetch_play_counts",
                    return_value=PlayCounts({}, False)), \
@@ -1238,8 +1236,7 @@ class AMonthOnlyShowsWhatItCanShowTests(RolloverTestCase):
             return [_cal_item(301, 1, "Learned Since")], None
 
         settings = SimpleNamespace(**vars(SETTINGS), public_base_url="")
-        with patch("app.providers.trakt.sync.fetch_progress_details", return_value={}), \
-             patch("app.providers.trakt.sync.fetch_last_activities", return_value={}), \
+        with patch("app.providers.trakt.sync.fetch_last_activities", return_value={}), \
              patch("app.providers.trakt.sync.fetch_history", return_value=[]), \
              patch("app.providers.trakt.sync.fetch_play_counts",
                    return_value=PlayCounts({}, False)), \

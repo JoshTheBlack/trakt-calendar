@@ -77,8 +77,7 @@ DISTRAKT_POSTS = (
     "/api/distrakt/restore",
     "/api/distrakt/share-link",
     "/api/distrakt/add-completed",
-    "/api/distrakt/backfill/survey",
-    "/api/distrakt/backfill/apply",
+    "/api/distrakt/backfill",
     "/api/distrakt/add-movie",
     "/api/distrakt/remove-movie",
     "/api/distrakt/watchlist",
@@ -356,7 +355,7 @@ class RequestingUsersTokenTests(DistraktTestCase):
         recorder = RecordingClient()
         settings = asyncio.run(auth_viewer.settings_for_user(user_id))
         with patch("app.providers.trakt.transport.shared_client", return_value=recorder):
-            asyncio.run(trakt_sync.fetch_show_progress_detail(settings, 7))
+            asyncio.run(trakt_sync.fetch_watched_map(settings, [7]))
         self.assertTrue(recorder.urls)
         for url in recorder.urls:
             with self.subTest(url=url):

@@ -494,7 +494,6 @@ async def distrakt(request: Request):
         })
     month = route_params.valid_month(request.query_params.get("month"), today.month)
     _network_emojis, default_network_emoji = await distrakt_store.get_emoji_prefs(user.user_id)
-    backfill_start, backfill_end = backfill.default_range(today)
     settings = await viewer.settings_for_user(user.user_id)
     context = {
         "request": request,
@@ -516,11 +515,6 @@ async def distrakt(request: Request):
         "default_network_emoji": default_network_emoji,
         # The rest of that dialog: the orders and the retired list, as stored.
         "settings_panel": await tracker_settings.load(user.user_id, settings),
-        # The range the backfill dialog opens on. Rendered rather than fetched:
-        # the server decides it and used to answer a request whose only job was
-        # to fill in two inputs.
-        "backfill_start": backfill_start,
-        "backfill_end": backfill_end,
         "restore_ack": RESTORE_ACK,
         # Which share-link forms would actually resolve, so the selector offers
         # only the ones that produce a working link.
@@ -3735,110 +3729,97 @@ async def api_distrakt_add_completed(request: Request):
         message=_added_message(pick.title, seasons, finished=True))
 
 
-def _backfill_answer(request: Request, *, plan: dict | None = None,
-                     warning: str = "", done: str = "") -> Response:
-    """The backfill panel's answer, in whichever of its states this is: a plan to
-    confirm, a line saying it wrote them, or a refusal.
-
-    ONE PARTIAL FOR ALL OF THEM because each replaces the same block, and a state
-    drawn anywhere else is one the next answer cannot replace — the shape
-    _add_all.html established. It also means "Write these months" only exists
-    while there is a plan to write, which is what the browser was keeping a
-    `backfillReady` flag for.
-
-    THE PLAN IS THE SERVER'S AND STAYS THERE. This route surveys and keeps what
-    it found; the page confirms a summary of it and never hands records back to
-    be stored.
-    """
-    return templates.TemplateResponse(request, "_distrakt_backfill.html", {
-        "request": request,
-        "plan": plan,
-        "warning": warning,
-        "done": done,
-    })
+# The backfill dialog's field prefix for one offered record — see api_distrakt_backfill.
+_BACKFILL_PICK = "pick:"
 
 
-def _requested_month(value, fallback: str) -> str | None:
-    """A "YYYY-MM" out of the backfill form: `fallback` when nothing was sent,
-    the value when it is a real month key, and None when it is neither.
+async def _backfill_refusal(user_id: int, settings, month_key: str) -> str:
+    """Why `month_key` cannot be backfilled for this viewer, or "".
 
-    ABSENT AND MALFORMED ARE DIFFERENT ANSWERS, and collapsing them is the bug
-    this exists to stop. Substituting the default for a value somebody actually
-    typed means a request for two months quietly runs as eight — the user sees a
-    plausible result and no sign that what they asked for was discarded. Nothing
-    typed at all is the only case a default belongs in.
-    """
-    if value is None or not str(value).strip():
-        return fallback
-    return backfill.valid_month(value)
-
-
-@guard.post("/api/distrakt/backfill/survey", AuthLevel.DISTRAKT_APPROVED)
-async def api_distrakt_backfill_survey(request: Request):
-    """Work out what a backfill of {start, end} would write, and write nothing.
-
-    The expensive half: one history sweep plus a lookup per show and per season.
-    The plan it produces is kept server-side for /apply, so the summary the user
-    confirms is the same set of records that gets written, and the client never
-    hands records back to be stored.
-    """
-    user_id = await _distrakt_user_id(request)
-    settings = await viewer.settings_for_user(user_id)
-    # WHETHER ANY SERVICE CAN BE ASKED FOR A HISTORY, which is the same question
-    # the month list asks and for the same reason — a survey with nothing to
-    # sweep has nothing to report. Naming one service refused the whole backfill
-    # to an account whose history is perfectly readable from the other.
+    A MONTH THAT IS OVER, because everything a backfill writes is a season
+    finished inside the month, onto a month marked closed — and neither can be
+    said of a month still running. AND A SERVICE TO HAVE READ THE HISTORY FROM,
+    asked of `tracker_ports` — the linked services a history is read from, less a
+    changed account nothing may be read from until the viewer answers whether its
+    history replaces the old one — so the dialog and the press refuse alike."""
+    if distrakt_store.month_standing(month_key) is not distrakt_store.MonthStanding.PAST:
+        return "Backfill fills in a month that is over."
     if not await watch_history.tracker_ports(settings, user_id):
-        return _backfill_answer(request, warning="No service here can be asked for a watch history.")
-    data = await authz.json_body(request)
-    default_start, default_end = backfill.default_range()
-    start = _requested_month(data.get("start"), default_start)
-    end = _requested_month(data.get("end"), default_end)
-    if start is None or end is None:
-        return _backfill_answer(
-            request,
-            warning="Months go in as YYYY-MM, with the month padded — 2026-07, not 2026-7.")
-    if not backfill.month_range(start, end):
-        return _backfill_answer(request, warning="That range covers no months — check the order.")
-    try:
-        plan = await backfill.survey(user_id, settings, start, end)
-    except SourceUnavailable as exc:
-        # WHICHEVER SOURCE THE SURVEY ASKED, not Trakt by name. A backfill reads
-        # the account's primary source (see backfill.survey), which for an
-        # account that has not linked Trakt is not Trakt at all — and a survey
-        # that cannot read the history has to SAY so rather than come back with
-        # an empty plan the viewer would confirm as "there was nothing there".
-        return _backfill_answer(request,
-                                warning=f"Your watch history could not be read: {exc}")
-    # THE VIEWER'S OWN TIMEZONE DECIDES WHICH MONTH A PLAY FALLS IN. Summarising
-    # in UTC put a film watched late on the 31st on the following month.
-    return _backfill_answer(
-        request, plan=backfill.summarize(plan, watch_history.viewer_tz(settings)))
+        return "No service here can be asked for a watch history."
+    return ""
 
 
-@guard.post("/api/distrakt/backfill/apply", AuthLevel.DISTRAKT_APPROVED)
-async def api_distrakt_backfill_apply(request: Request):
-    """Write the surveyed plan. Refuses if there isn't one — the survey is the
-    only thing that can produce records, and it expires."""
+@guard.get("/distrakt/fragments/backfill", AuthLevel.DISTRAKT_APPROVED)
+async def backfill_fragment(request: Request):
+    """What the Backfill dialog offers for the month on screen: each season the
+    stored history finished in it, each season watched right through again in it
+    and each film watched in it, with what writing it would do — and how many the
+    month already records exactly (app/distrakt/backfill.py decides all of it).
+
+    IT CALLS NO SERVICE FOR A HISTORY: the plays are stored and kept current by
+    the passes. Describing a season (its total) is the one lookup, the same one
+    every way onto the tracker makes, the title store's answer first.
+    """
     user_id = await _distrakt_user_id(request)
-    await authz.json_body(request)
+    year, month = _viewed_month(request)
+    month_key = distrakt_store.month_key(year, month)
     settings = await viewer.settings_for_user(user_id)
-    try:
-        written = await backfill.apply(user_id, settings)
-    except backfill.BackfillExpired as exc:
-        return _backfill_answer(request, warning=str(exc))
-    # WHAT WAS ACTUALLY WRITTEN, and only mentioning films when it wrote some.
-    # The sentence used to be composed in the browser and named a control on
-    # another screen ("switch What to import to Movies") unconditionally,
-    # including on runs that found no films at all — the label of another page's
-    # field is not a fact a script can keep true.
-    films = written.get("movies") or 0
-    said = (f"Wrote {len(written.get('months') or [])} month(s), "
-            f"{written.get('shows') or 0} finished season(s)"
-            + (f", {films} film(s)." if films else ".")
-            + (" Films are on your watch record now; bringing them into a board is a"
-               " separate import from Rankings." if films else ""))
-    return _and_the_month(_backfill_answer(request, done=said))
+    # `ticked=all` / `ticked=none` are the dialog's Tick all / Untick all, the
+    # same list drawn again; with neither, each box starts as its offer says.
+    context = {"request": request, "month_query": f"?year={year}&month={month}",
+               "survey": None, "ticked": request.query_params.get("ticked") or "",
+               "note": await _backfill_refusal(user_id, settings, month_key)}
+    if not context["note"]:
+        context["survey"] = await backfill.survey(user_id, settings, month_key)
+    return templates.TemplateResponse(request, "_distrakt_backfill_list.html", context)
+
+
+@guard.post("/api/distrakt/backfill", AuthLevel.DISTRAKT_APPROVED)
+async def api_distrakt_backfill(request: Request):
+    """Write onto the past month on screen what the Backfill dialog's ticked
+    boxes name, answered with the month.
+
+    WHICH RECORDS, BY REFERENCE: one `pick:<address>` field per ticked row
+    (backfill.Offer.ref). The month is surveyed again here and only what those
+    name is written, so nothing arrives here as data — and a ticked address the
+    fresh survey no longer offers is skipped and said."""
+    user_id = await _distrakt_user_id(request)
+    settings = await viewer.settings_for_user(user_id)
+    data = await authz.json_body(request)
+    chosen = [name[len(_BACKFILL_PICK):] for name, value in data.items()
+              if name.startswith(_BACKFILL_PICK) and value]
+    year, month = _viewed_month(request)
+    month_key = distrakt_store.month_key(year, month)
+    refusal = await _backfill_refusal(user_id, settings, month_key)
+    if refusal:
+        return _month_refusal(request, refusal)
+    if not chosen:
+        return _month_refusal(request, "Tick at least one record to backfill.")
+    applied = await backfill.apply(user_id, settings, month_key, chosen)
+    said = _backfilled_message(applied)
+    if not applied.seasons and not applied.films:
+        return _month_refusal(request, said)
+    return await _month_answer(request, user_id, year, month, settings, message=said)
+
+
+def _backfilled_message(applied: backfill.Applied) -> str:
+    """What a press wrote, and what it ticked that it could not: an address the
+    fresh survey no longer holds is a no-op, and saying so is the difference
+    between that and a write that silently lost something."""
+    def plural(count: int, word: str) -> str:
+        return f"{count} {word}{'' if count == 1 else 's'}"
+
+    wrote = [plural(count, word) for count, word in
+             ((applied.seasons, "finished season"), (applied.films, "film")) if count]
+    parts = [f"Backfilled {' and '.join(wrote)}." if wrote else "Nothing written."]
+    if applied.gone:
+        parts.append(f"{plural(applied.gone, 'record')} you ticked "
+                     f"{'is' if applied.gone == 1 else 'are'} no longer in your history; "
+                     "nothing written for them.")
+    if applied.already:
+        parts.append(f"{plural(applied.already, 'record')} you ticked "
+                     f"{'was' if applied.already == 1 else 'were'} already on this month.")
+    return " ".join(parts)
 
 
 @guard.post("/api/distrakt/abandon", AuthLevel.DISTRAKT_APPROVED)

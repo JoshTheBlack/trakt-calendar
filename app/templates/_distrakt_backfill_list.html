@@ -1,0 +1,71 @@
+{# WHAT THE BACKFILL DIALOG OFFERS — routes.backfill_fragment's answer, decided
+   by app/distrakt/backfill.py.
+
+   ONE ROW PER RECORD THE MONTH WOULD GAIN, each saying what writing it does:
+   "New" starts ticked; "Replaces the record on this month" and a "Re-watch" do
+   not, because an overwrite can undo a correction made by hand and recording a
+   season finished again is the viewer's call. A box posts `pick:<address>` only
+   while ticked (htmx's json encoding leaves an unchecked one out), and the route
+   surveys again and writes only what those name. What the month already records
+   exactly is COUNTED, never offered.
+
+   Context: `survey` (backfill.Survey, or None with `note` saying why there is
+   nothing to offer), `ticked` ("all", "none", or "" for each box as its offer
+   says), `month_query`. #}
+{%- macro standing(offer) -%}
+{%- if offer.rewatch %}Re-watch (pass {{ offer.rewatch }}){% if offer.standing.value == 'replaces' %} · replaces the record on this month{% endif %}
+{%- elif offer.standing.value == 'replaces' %}Replaces the record on this month
+{%- else %}New{% endif -%}
+{%- endmacro -%}
+{% if note %}
+<p class="distrakt-note distrakt-warn">{{ note }}</p>
+{% else %}
+{% if survey.reading %}
+{#- Said, not hidden: until a service's first read finishes its plays are not
+    stored, so this month cannot be judged from them yet. -#}
+<p class="distrakt-note distrakt-import-pending">Your {{ survey.reading | join(' and ') }}
+    history is still being read for the first time, so this list may be missing what
+    it holds. Open Backfill again once it has finished.</p>
+{% endif %}
+{% set already = survey.identical | length %}
+{% if not survey.offers %}
+<p class="distrakt-note">Nothing to add: your watch history finished no season and
+    holds no film in this month{% if already %} that the month does not already record
+    ({{ already }} already here){% endif %}.</p>
+{% else %}
+<form hx-post="/api/distrakt/backfill{{ month_query }}" hx-json-enc hx-boost="false"
+      hx-target="#distraktShowList"
+      hx-swap="innerHTML swapEmpty:false show:top">
+    <p class="distrakt-note"><strong>{{ survey.offers | length }}</strong>
+        record{{ '' if survey.offers | length == 1 else 's' }} from your watch history
+        {{ 'is' if survey.offers | length == 1 else 'are' }} not on this month
+        yet{% if already %}; {{ already }} already here{% endif %}. Each season was
+        finished in this month; each film was watched in it. Nothing is written until
+        you press the button, and nothing on the month is taken off.</p>
+    {#- TICK ALL / UNTICK ALL ARE THE LIST DRAWN AGAIN, as the Import dialog's
+        are, and `hx-json-enc="false"` for the reason given there: the form
+        around them carries it, and a GET has no body to encode. -#}
+    <p class="distrakt-import-toggle">
+        <button type="button" class="btn-ghost small" hx-get="/distrakt/fragments/backfill{{ month_query }}&amp;ticked=all"
+                hx-json-enc="false" hx-target="#backfillBody" hx-swap="innerHTML">Tick all</button>
+        <button type="button" class="btn-ghost small" hx-get="/distrakt/fragments/backfill{{ month_query }}&amp;ticked=none"
+                hx-json-enc="false" hx-target="#backfillBody" hx-swap="innerHTML">Untick all</button>
+    </p>
+    <ul class="distrakt-import-list">
+        {%- for offer in survey.offers %}
+        {%- set checked = ticked == 'all' or (ticked != 'none' and offer.ticked) %}
+        <li><label>
+            <input type="checkbox" name="pick:{{ offer.ref }}" value="1"{{ " checked" if checked }} autocomplete="off">
+            {% if offer.film %}🎬 <strong>{{ offer.title }}</strong>
+            {%- else %}<strong>{{ offer.title or 'Untitled' }}</strong> S{{ '%02d' % offer.season }}{% endif %}
+            <span class="distrakt-import-meta">{{ standing(offer) }}</span>
+        </label></li>
+        {%- endfor %}
+    </ul>
+    <div class="modal-foot">
+        <button type="button" class="btn-ghost" command="close" commandfor="backfillModal">Cancel</button>
+        <button type="submit" class="btn-primary">Backfill selected</button>
+    </div>
+</form>
+{% endif %}
+{% endif %}

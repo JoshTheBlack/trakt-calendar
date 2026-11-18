@@ -289,29 +289,13 @@ class TestThePrivateReadsRefuseToLookEmpty:
         with patch.object(transport, "cached_get", _cached_get(None)):
             assert asyncio.run(trakt_sync.fetch_last_activities(SETTINGS)) == {}
 
-    def test_a_show_that_could_not_be_read_is_absent_rather_than_empty(self):
-        """The one that overwrites data. An empty map against an id means "this
-        person has watched none of it" and retires the stored seasons; a show
-        whose own call failed has said nothing, so its id is left out entirely
-        and the caller keeps what it had."""
-        with patch.object(transport, "cached_get", _cached_get(TraktError("gone", 404))), \
-             patch.object(transport, "shared_client", lambda: None):
-            assert asyncio.run(trakt_sync.fetch_progress_details(SETTINGS, [7])) == {}
-
-    def test_a_show_with_nothing_watched_is_present_and_empty(self):
-        """The other side of the same rule, and the reason absence had to be
-        reserved: a real "none of it" still has to reach the caller."""
-        with patch.object(transport, "cached_get", _cached_get({"seasons": []})), \
-             patch.object(transport, "shared_client", lambda: None):
-            assert asyncio.run(trakt_sync.fetch_progress_details(SETTINGS, [7])) == {7: {}}
-
     def test_a_refused_credential_is_not_one_show_failing(self):
         """It is true of every request this token will make, so tolerating it per
         show composes a whole roster of refusals into a library nobody watched."""
         with patch.object(transport, "cached_get", _cached_get(TraktError("nope", 401))), \
              patch.object(transport, "shared_client", lambda: None):
             with pytest.raises(TraktError):
-                asyncio.run(trakt_sync.fetch_progress_details(SETTINGS, [7, 8]))
+                asyncio.run(trakt_sync.fetch_watched_map(SETTINGS, [7, 8]))
 
     def test_a_403_is_a_credential_failure_too(self):
         """Both say the request was refused over WHO asked rather than WHAT was

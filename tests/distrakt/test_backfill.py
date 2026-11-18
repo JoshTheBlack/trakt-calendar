@@ -1,64 +1,44 @@
-"""Backfilling months the tracker was never running for, from watch history.
+"""Backfilling ONE past month from the stored watch history.
 
-The rule under test is the same one the live Completed bucket uses: a season
-belongs to the month its FINALE was watched in, and only if every episode was
-watched. Everything expensive is mocked at the Trakt boundary; the sweep,
-the bucketing, the plan and the writes are all real.
+The rules under test are the tracker's own: a season is the month's when it
+became whole in it (watch_history.season_completed_map) and every episode is
+watched by the count the tracker settles on; a later run watched right through
+in the month is offered as a re-watch; a film watched in it is offered; what the
+month already records exactly is counted, never offered. The plays are stored
+through the app's own writer, the season totals answered at Trakt's detail
+boundary, and the survey, the decision and the writes are all real.
 """
 from __future__ import annotations
 
 import asyncio
-import os
 import unittest
 from zoneinfo import ZoneInfo
-from datetime import date, timedelta
+from datetime import date
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from fastapi.responses import Response
 from fastapi.testclient import TestClient
 
-from app import auth, clock, db, distrakt
+from app import auth, db, distrakt
 from app.distrakt import backfill, watch_history
+from app.metadata import descriptions, plays as stored_plays
 from app.providers import title_search
 from app.calendar import state as calendar_state
 from app.providers.base import ItemKey, Media, PlayCounts
 from app.config import Settings
 from tests.support import save_settings, settling
 from app.main import app
-from tests.support import ORIGIN, migrated_db, store_film_play, tracker_month
+from tests.support import ORIGIN, mark_swept, migrated_db, store_film_play, tracker_month
 
-# The two credential flags the tracker's source selection reads. A fake
-# settings object has to answer both, because the selector asks every
-# registered source whether this request carries a usable credential for it
-# — see app/auth/viewer.py's settings_for_user.
-#
-# THE CATALOGUE PAIR IS A DIFFERENT QUESTION AND HAS TO BE ANSWERED TOO: before
-# a season is looked up, live.detail_source asks which of the sources a record
-# names this INSTANCE can actually ask (a client id, not an account's token), and
-# a record whose only source is unconfigured is never asked about at all. Both on
-# here, so which service answers stays decided by the record's own ids.
+# The two credential flags the tracker's source selection reads, and the
+# catalogue pair a season lookup asks: a fake settings object answers all of
+# them, so which service describes a season stays decided by the title's ids.
 SETTINGS = SimpleNamespace(configured=True, timezone="UTC",
                            trakt_configured=True, simkl_configured=False, tmdb_account_configured=False,
                            trakt_catalogue_configured=True,
                            simkl_catalogue_configured=True,
                            tmdb_configured=False)
-
-
-def _ep_event(trakt_id, season, number, watched_at, title="Show", network="Net"):
-    return {
-        "type": "episode",
-        "watched_at": watched_at,
-        "show": {"title": title, "network": network,
-                 "ids": {"trakt": trakt_id, "slug": f"slug-{trakt_id}", "tmdb": 900 + trakt_id}},
-        "episode": {"season": season, "number": number},
-    }
-
-
-def _mv_event(trakt_id, title, year, watched_at):
-    return {"type": "movie", "watched_at": watched_at,
-            "movie": {"title": title, "year": year,
-                      "ids": {"trakt": trakt_id, "tmdb": trakt_id}}}
 
 
 async def _make_user(username: str) -> int:
@@ -71,414 +51,293 @@ async def _make_user(username: str) -> int:
     return result.lastrowid
 
 
-class MonthMathTests(unittest.TestCase):
-    def test_month_range_is_inclusive_and_ordered(self):
-        self.assertEqual(backfill.month_range("2026-01", "2026-03"),
-                         ["2026-01", "2026-02", "2026-03"])
-        self.assertEqual(backfill.month_range("2025-12", "2026-01"), ["2025-12", "2026-01"])
+async def _plays(user_id: int, trakt_id: int, plays, title: str = "Show") -> str:
+    """Trakt's log of one show: plays as [(season, episode, instant)], every
+    play its own, the show registered by its Trakt id and TMDB id 900 + it,
+    and named by the title given. Returns the show's key."""
+    key = f"show:tmdb:{900 + trakt_id}"
+    ids = {"tmdb": 900 + trakt_id, "trakt": trakt_id}
+    await stored_plays.upsert(user_id, "trakt", [
+        stored_plays.Play(f"{trakt_id}:{index}", "show", watch_history.watched_at_epoch(when),
+                          ids=ids, own_id=str(trakt_id), season=season, number=number,
+                          title_key=key)
+        for index, (season, number, when) in enumerate(plays)], news=False)
+    await db.transaction(lambda conn: descriptions.seed_words(
+        conn, "show", ids, title=title, year=None, now=db.now()))
+    await mark_swept(user_id, "trakt")
+    return key
 
-    def test_a_backwards_or_unusable_range_covers_no_months(self):
-        for start, end in (("2026-06", "2026-01"), ("2026-13", "2026-06"),
-                           ("", "2026-06"), ("2026-01", "nonsense")):
-            with self.subTest(start=start, end=end):
-                self.assertEqual(backfill.month_range(start, end), [])
 
-    def test_a_range_is_bounded(self):
-        """One button must not sweep an entire viewing life."""
-        self.assertEqual(len(backfill.month_range("2000-01", "2026-12")), backfill.MAX_MONTHS)
-
-    def test_the_default_range_is_this_year_up_to_last_month(self):
-        self.assertEqual(backfill.default_range(today=date(2026, 7, 28)),
-                         ("2026-01", "2026-06"))
-
-    def test_the_default_range_does_not_shrink_as_months_fill_up(self):
-        """It used to stop before the earliest tracked month, which made sense
-        when this could only run once. A re-run picks up films across the whole
-        range and refills emptied months, so the default has to still reach
-        them."""
-        self.assertEqual(backfill.default_range(today=date(2026, 12, 1)),
-                         ("2026-01", "2026-11"))
-
-    def test_the_default_range_never_reaches_the_current_month(self):
-        self.assertEqual(backfill.default_range(today=date(2026, 1, 15)),
-                         ("2026-01", "2026-01"))
+def _season(*days: str, season: int = 1, start: int = 1):
+    """One run through a season: the first episode on the first day, the next
+    on the second, and so on."""
+    return [(season, start + index, f"{day}T20:00:00Z") for index, day in enumerate(days)]
 
 
 class BackfillTestCase(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         migrated_db("backfill")
         self.user_id = await _make_user("tracker")
+        self.totals: dict[tuple[int, int], int] = {}
 
     async def asyncTearDown(self):
         db.close_thread_connection()
 
-    async def _survey(self, events, progress, totals, start="2026-01", end="2026-06"):
-        """Run a real survey with Trakt mocked at its three call sites."""
-        async def fake_history(settings, start_at=None, limit=100, max_pages=50):
-            return events
-
-        async def fake_progress(settings, trakt_id, client=None):
-            return progress.get(int(trakt_id), {})
-
+    def _described(self):
         async def fake_season(settings, trakt_id, season, fresh=False, client=None):
-            return totals.get((int(trakt_id), int(season)), {"total": 0})
+            return {"total": self.totals.get((int(trakt_id), int(season)), 0)}
+        return patch("app.providers.trakt.detail.fetch_season_detail", side_effect=fake_season)
 
-        with patch("app.providers.trakt.sync.fetch_history", side_effect=fake_history), \
-             patch("app.providers.trakt.sync.fetch_play_counts",
-                   return_value=PlayCounts({}, False)), \
-             patch("app.providers.trakt.sync.fetch_show_progress_detail", side_effect=fake_progress), \
-             patch("app.providers.trakt.detail.fetch_season_detail", side_effect=fake_season):
-            return await backfill.survey(self.user_id, SETTINGS, start, end,
-                                         today=date(2026, 7, 28))
+    async def _survey(self, month: str, settings=SETTINGS) -> backfill.Survey:
+        with self._described():
+            return await backfill.survey(self.user_id, settings, month)
+
+    async def _apply(self, month: str, chosen) -> backfill.Applied:
+        with self._described():
+            return await backfill.apply(self.user_id, SETTINGS, month, chosen)
+
+    @staticmethod
+    def _rows(found: backfill.Survey):
+        return [(offer.title, offer.season, offer.standing, offer.rewatch, offer.ticked)
+                for offer in found.offers]
 
 
-class SurveyTests(BackfillTestCase):
-    """What the sweep decides, before anything is written."""
+NEW, REPLACES = backfill.Standing.NEW, backfill.Standing.REPLACES
 
-    async def test_a_season_lands_in_the_month_its_last_episode_was_watched(self):
-        events = [_ep_event(101, 1, 3, "2026-03-14T20:00:00Z", title="Finished In March")]
-        progress = {101: {1: {1: "2026-02-27T00:00:00Z", 2: "2026-03-02T00:00:00Z",
-                              3: "2026-03-14T20:00:00Z"}}}
-        plan = await self._survey(events, progress, {(101, 1): {"total": 3}})
 
-        self.assertEqual(list(plan["months"]), ["2026-03"])
-        row = plan["months"]["2026-03"][0]
-        self.assertEqual((row["title"], row["season"], row["kind"]),
-                         ("Finished In March", 1, distrakt.RecordKind.COMPLETED))
+class WhatAMonthIsOfferedTests(BackfillTestCase):
+    """The decision, from stored plays alone."""
+
+    async def test_a_season_is_the_month_it_became_whole_in(self):
+        await _plays(self.user_id, 101, _season("2026-02-27", "2026-03-02", "2026-03-14"),
+                     title="Finished In March")
+        self.totals[(101, 1)] = 3
+        march = await self._survey("2026-03")
+        self.assertEqual(self._rows(march), [("Finished In March", 1, NEW, None, True)])
+        record = march.offers[0].record
         # A frozen month's counts are never recomputed, so they have to be right now.
-        self.assertEqual((row["watched"], row["total"]), (3, 3))
-        self.assertEqual(row["added_by"], distrakt.ADDED_BY_HISTORY)
-        # The whole id map the sweep reported travels into the record, so the row
-        # it becomes is keyed on the shared id and not on Trakt's own — less the
-        # ambiguous bare `slug`, which no way onto the tracker files any more
-        # (arrival.canonical_ids): Trakt's name for it rides as `trakt_slug`.
-        self.assertEqual(row["ids"], {"trakt": 101, "tmdb": 1001, "trakt_slug": "slug-101"})
+        self.assertEqual((record["kind"], record["watched"], record["total"], record["added_by"]),
+                         (distrakt.RecordKind.COMPLETED, 3, 3, distrakt.ADDED_BY_HISTORY))
+        self.assertEqual((await self._survey("2026-02")).offers, [])
 
     async def test_an_unfinished_season_belongs_to_no_month(self):
-        events = [_ep_event(102, 1, 2, "2026-03-14T20:00:00Z")]
-        progress = {102: {1: {1: "2026-03-01T00:00:00Z", 2: "2026-03-14T20:00:00Z"}}}
-        plan = await self._survey(events, progress, {(102, 1): {"total": 8}})
-        self.assertEqual(plan["months"], {})
+        await _plays(self.user_id, 102, _season("2026-03-01", "2026-03-14"))
+        self.totals[(102, 1)] = 8
+        self.assertEqual((await self._survey("2026-03")).offers, [])
 
-    async def test_episodes_watched_before_the_range_still_count_towards_finishing(self):
-        """The sweep only sees plays inside the range, but a season whose earlier
-        episodes were watched in December and whose last landed in January IS
-        finished in January — which is why the completed set comes from progress
-        rather than from the sweep."""
-        events = [_ep_event(103, 1, 4, "2026-01-06T00:00:00Z")]
-        progress = {103: {1: {1: "2025-12-20T00:00:00Z", 2: "2025-12-27T00:00:00Z",
-                              3: "2026-01-02T00:00:00Z", 4: "2026-01-06T00:00:00Z"}}}
-        plan = await self._survey(events, progress, {(103, 1): {"total": 4}})
-        self.assertEqual(list(plan["months"]), ["2026-01"])
-
-    async def test_a_season_finished_outside_the_range_is_not_written(self):
-        events = [_ep_event(104, 1, 2, "2026-01-05T00:00:00Z")]
-        progress = {104: {1: {1: "2026-01-04T00:00:00Z", 2: "2026-01-05T00:00:00Z"}}}
-        plan = await self._survey(events, progress, {(104, 1): {"total": 2}},
-                                  start="2026-02", end="2026-06")
-        self.assertEqual(plan["months"], {})
-
-    async def test_a_month_that_is_already_tracked_is_surveyed_too(self):
-        """A month with something on it is no longer a month that cannot be
-        imported. The write merges record by record, so there is nothing for the
-        survey to protect by refusing to look."""
-        await distrakt.add_month_record(self.user_id, "2026-03", {
-            "ids": {"trakt": 999, "tmdb": 999, "slug": "mine"}, "season": 1, "title": "Mine",
-            "kind": distrakt.RecordKind.SERIES_PREMIERE})
-        events = [_ep_event(105, 1, 2, "2026-03-14T00:00:00Z")]
-        progress = {105: {1: {1: "2026-03-01T00:00:00Z", 2: "2026-03-14T00:00:00Z"}}}
-        plan = await self._survey(events, progress, {(105, 1): {"total": 2}})
-
-        self.assertEqual(list(plan["months"]), ["2026-03"])
-        # Nothing it found sits at the address of the record already there — a
-        # different title, and a premiere rather than a completion.
-        self.assertEqual(plan["replacing"], {})
-
-    async def test_a_record_the_month_already_holds_is_counted_as_a_replacement(self):
-        """The viewer is agreeing to overwrite as well as to add, so the plan has
-        to be able to say which of the two each row is."""
-        events = [_ep_event(107, 1, 2, "2026-03-14T00:00:00Z", title="Doubled")]
-        progress = {107: {1: {1: "2026-03-01T00:00:00Z", 2: "2026-03-14T00:00:00Z"}}}
-        # The same season, already filed completed on the same month.
-        await distrakt.add_month_record(self.user_id, "2026-03", {
-            "ids": {"trakt": 107, "tmdb": 1007, "slug": "slug-107"}, "season": 1,
-            "title": "Doubled", "kind": distrakt.RecordKind.COMPLETED,
-            "watched": 2, "total": 2})
-        plan = await self._survey(events, progress, {(107, 1): {"total": 2}})
-
-        self.assertEqual(plan["replacing"], {"2026-03": 1})
-        self.assertEqual(backfill.summarize(plan, ZoneInfo("UTC"))["replacing"], 1)
-
-    async def test_the_current_month_is_never_surveyed(self):
-        """Everything this writes is a season finished inside a month, onto a
-        month marked closed, and the month still running is neither."""
-        events = [_ep_event(108, 1, 2, "2026-07-14T00:00:00Z")]
-        progress = {108: {1: {1: "2026-07-01T00:00:00Z", 2: "2026-07-14T00:00:00Z"}}}
-        # The fixture's clock stands in July, so a range asked for through July
-        # reports back through June and the finished season falls outside it.
-        plan = await self._survey(events, progress, {(108, 1): {"total": 2}},
-                                  start="2026-01", end="2026-07")
-
-        self.assertEqual(plan["months"], {})
-        self.assertEqual(plan["range"], ["2026-01", "2026-06"])
+    async def test_a_season_with_no_total_is_finished_nowhere(self):
+        """A lookup that failed reads as no total, and nothing is guessed."""
+        await _plays(self.user_id, 103, _season("2026-03-01"))
+        self.assertEqual((await self._survey("2026-03")).offers, [])
 
     async def test_an_episode_watched_again_later_does_not_move_the_season(self):
-        """Measured on a real account: a finale watched on 2 February and episode
-        four watched again on 5 July filed the season under July, because the
-        month came from the latest play of any episode. The finale's day decides."""
-        events = [_ep_event(110, 1, 5, "2026-02-02T21:00:00Z", title="Watched Again"),
-                  _ep_event(110, 1, 4, "2026-05-05T21:00:00Z", title="Watched Again")]
-        progress = {110: {1: {1: "2026-01-20T00:00:00Z", 2: "2026-01-21T00:00:00Z",
-                              3: "2026-01-22T00:00:00Z", 4: "2026-05-05T21:00:00Z",
-                              5: "2026-02-02T21:00:00Z"}}}
-        plan = await self._survey(events, progress, {(110, 1): {"total": 5}})
-        self.assertEqual(list(plan["months"]), ["2026-02"])
-        self.assertEqual(plan["replayed"], {}, "a middle episode is not the finale")
+        """Measured on a real account: an episode watched again months later
+        filed a season finished in February under the replay's month. The day it
+        became whole decides, and the replay — one episode — is no whole run."""
+        await _plays(self.user_id, 110, [*_season("2026-01-20", "2026-01-21", "2026-02-02"),
+                                         (1, 2, "2026-05-05T21:00:00Z")], title="Watched Again")
+        self.totals[(110, 1)] = 3
+        self.assertEqual([offer.title for offer in (await self._survey("2026-02")).offers],
+                         ["Watched Again"])
+        self.assertEqual((await self._survey("2026-05")).offers, [])
 
-    async def test_a_finale_watched_again_is_filed_on_its_first_viewing_and_said(self):
-        """Progress keeps one date per episode — the latest — so the replay is
-        all it can see. The sweep lists both plays, and the confirmation names
-        the second rather than choosing silently."""
-        events = [_ep_event(111, 1, 3, "2026-02-14T21:00:00Z", title="Finale Twice"),
-                  _ep_event(111, 1, 3, "2026-05-20T21:00:00Z", title="Finale Twice")]
-        progress = {111: {1: {1: "2026-02-01T00:00:00Z", 2: "2026-02-07T00:00:00Z",
-                              3: "2026-05-20T21:00:00Z"}}}
-        plan = await self._survey(events, progress, {(111, 1): {"total": 3}})
-        self.assertEqual(list(plan["months"]), ["2026-02"])
-        rows = {row["month"]: row for row in backfill.summarize(plan, ZoneInfo("UTC"))["months"]}
-        self.assertEqual(rows["2026-02"]["titles"], ["Finale Twice S01"])
-        # Said on the month the replay happened, which is the month being asked about.
-        self.assertEqual(rows["2026-05"]["replays"],
-                         ["Finale Twice S01 — finale watched again 20 May 2026 (finished in 2026-02)"])
-        self.assertEqual(rows["2026-05"]["count"], 0, "a replay was filed as a finish")
+    async def test_a_season_watched_right_through_again_is_a_rewatch_unticked(self):
+        await _plays(self.user_id, 111, [*_season("2026-01-01", "2026-01-02"),
+                                         *_season("2026-04-10", "2026-04-11")], title="Twice")
+        self.totals[(111, 1)] = 2
+        self.assertEqual(self._rows(await self._survey("2026-04")),
+                         [("Twice", 1, NEW, 2, False)])
+        self.assertEqual(self._rows(await self._survey("2026-01")),
+                         [("Twice", 1, NEW, None, True)])
 
-    async def test_a_second_play_of_the_finale_in_the_same_month_is_not_named(self):
-        events = [_ep_event(113, 1, 3, "2026-05-10T21:00:00Z", title="Twice In May"),
-                  _ep_event(113, 1, 3, "2026-05-20T21:00:00Z", title="Twice In May")]
-        progress = {113: {1: {1: "2026-05-01T00:00:00Z", 2: "2026-05-07T00:00:00Z",
-                              3: "2026-05-20T21:00:00Z"}}}
-        plan = await self._survey(events, progress, {(113, 1): {"total": 3}})
-        self.assertEqual(list(plan["months"]), ["2026-05"])
-        self.assertEqual(plan["replayed"], {})
+    async def test_two_runs_ending_in_one_month_are_one_record(self):
+        await _plays(self.user_id, 112, [*_season("2026-03-01", "2026-03-02"),
+                                         *_season("2026-03-20", "2026-03-21"),
+                                         *_season("2026-06-01", "2026-06-02"),
+                                         *_season("2026-06-20", "2026-06-21")], title="Busy")
+        self.totals[(112, 1)] = 2
+        # The month it first became whole: once, as completed — not a re-watch too.
+        self.assertEqual(self._rows(await self._survey("2026-03")), [("Busy", 1, NEW, None, True)])
+        # Two re-watches in one later month: one record, named by the last run.
+        self.assertEqual(self._rows(await self._survey("2026-06")), [("Busy", 1, NEW, 4, False)])
 
-    async def test_a_replay_of_a_season_already_recorded_finished_is_said_not_filed(self):
-        """MEASURED: A Knight of the Seven Kingdoms was finished in February, and
-        its finale watched again on 8 July. A July survey sees only the July play,
-        so it read as the finish and would have filed the season completed a
-        second time, on July. The tracker already records it finished in
-        February, so the July play is a replay: named on July, written nowhere."""
-        await distrakt.add_month_record(self.user_id, "2026-02", {
-            "ids": {"trakt": 112, "tmdb": 1012, "slug": "slug-112"}, "season": 1,
-            "title": "Seen Before", "kind": distrakt.RecordKind.COMPLETED,
-            "watched": 3, "total": 3})
-        events = [_ep_event(112, 1, 3, "2026-05-20T21:00:00Z", title="Seen Before")]
-        progress = {112: {1: {1: "2026-02-01T00:00:00Z", 2: "2026-02-07T00:00:00Z",
-                              3: "2026-05-20T21:00:00Z"}}}
-        plan = await self._survey(events, progress, {(112, 1): {"total": 3}},
-                                  start="2026-05", end="2026-05")
-        self.assertEqual(plan["months"], {}, "the replay was filed as a second finish")
-        summary = backfill.summarize(plan, ZoneInfo("UTC"))
-        self.assertEqual([(r["month"], r["replays"]) for r in summary["months"]],
-                         [("2026-05", ["Seen Before S01 — finale watched again 20 May 2026 "
-                                       "(finished in 2026-02)"])])
-        self.assertEqual(summary["to_write"], 0, "a note alone offered to write a month")
+    async def test_a_first_viewing_split_by_a_replay_raises_no_rewatch(self):
+        """E1, E2, E1 again, E3: the run that follows the replay holds part of
+        the season, so it finishes nothing; the season became whole once."""
+        await _plays(self.user_id, 113, [(1, 1, "2026-05-01T20:00:00Z"),
+                                         (1, 2, "2026-05-02T20:00:00Z"),
+                                         (1, 1, "2026-05-10T20:00:00Z"),
+                                         (1, 3, "2026-05-11T20:00:00Z")], title="Split")
+        self.totals[(113, 1)] = 3
+        self.assertEqual(self._rows(await self._survey("2026-05")), [("Split", 1, NEW, None, True)])
 
-    async def test_the_summary_carries_no_records(self):
-        """The client's job is to say yes, not to hand back what to store."""
-        events = [_ep_event(106, 2, 1, "2026-04-02T00:00:00Z", title="Season Two")]
-        progress = {106: {2: {1: "2026-04-02T00:00:00Z"}}}
-        plan = await self._survey(events, progress, {(106, 2): {"total": 1}})
+    async def test_the_survey_and_the_tracker_agree_on_the_month(self):
+        """A season finished at 23:30 in New York on 31 January is January's for
+        that viewer — the tracker's finish day, in their zone — though the instant
+        is February's in UTC."""
+        settings = SimpleNamespace(**{**vars(SETTINGS), "timezone": "America/New_York"})
+        key = await _plays(self.user_id, 114, [(1, 1, "2026-01-30T20:00:00Z"),
+                                               (1, 2, "2026-02-01T04:30:00Z")], title="Late")
+        self.totals[(114, 1)] = 2
+        january = await self._survey("2026-01", settings)
+        february = await self._survey("2026-02", settings)
+        state = await watch_history.load_state(self.user_id, [watch_history.Wanted(key, {})])
+        tracker = watch_history.season_completed_map(state, ZoneInfo("America/New_York"))
+        self.assertEqual(tracker[(key, 1)][:7], "2026-01")
+        self.assertEqual([offer.title for offer in january.offers], ["Late"])
+        self.assertEqual(february.offers, [])
 
-        summary = backfill.summarize(plan, ZoneInfo("UTC"))
-        self.assertEqual(summary["months"], [{"month": "2026-04", "count": 1,
-                                              "titles": ["Season Two S02"], "replays": [],
-                                              "movie_count": 0, "movie_titles": [],
-                                              "movie_known": 0,
-                                              "replacing": 0}])
-        self.assertEqual(summary["to_write"], 1)
-        self.assertNotIn("trakt_id", repr(summary))
+    async def test_a_film_watched_in_the_month_is_offered(self):
+        await store_film_play(self.user_id, "movie:tmdb:50", "2026-02-14T00:00:00Z",
+                              ids={"trakt": 50}, title="A Film", year=2026)
+        await store_film_play(self.user_id, "movie:tmdb:51", "2025-11-01T00:00:00Z",
+                              ids={"trakt": 51}, title="Out Of Month", year=2025)
+        found = await self._survey("2026-02")
+        self.assertEqual(self._rows(found), [("A Film (2026)", None, NEW, None, True)])
+        self.assertEqual(found.offers[0].ref, "movie:tmdb:50")
+
+    async def test_two_surveys_of_one_history_are_one_offer(self):
+        await _plays(self.user_id, 115, _season("2026-03-01", "2026-03-02"))
+        self.totals[(115, 1)] = 2
+        self.assertEqual(await self._survey("2026-03"), await self._survey("2026-03"))
+
+    async def test_a_source_whose_first_read_is_running_is_said(self):
+        await _plays(self.user_id, 116, _season("2026-03-01"))
+        await db.execute("UPDATE watch_sweeps SET completed_at = NULL WHERE user_id = ?",
+                         (self.user_id,))
+        self.assertEqual((await self._survey("2026-03")).reading, ["Trakt"])
+
+    async def test_no_service_is_asked_for_a_history(self):
+        """Every play is stored; the survey reads them and calls nothing for one."""
+        await _plays(self.user_id, 117, _season("2026-03-01"))
+        self.totals[(117, 1)] = 1
+        refused = AssertionError("a history was fetched")
+        with patch("app.providers.trakt.sync.fetch_history", side_effect=refused), \
+             patch("app.providers.trakt.sync.fetch_play_counts", side_effect=refused), \
+             patch("app.providers.trakt.history.pass_history", side_effect=refused):
+            self.assertEqual(len((await self._survey("2026-03")).offers), 1)
 
 
-class ApplyTests(BackfillTestCase):
-    """What gets written, and what refuses to be."""
+class AgainstWhatTheMonthHoldsTests(BackfillTestCase):
+    """New, Replaces and identical, against the month's own records."""
 
-    async def test_writing_produces_closed_months_the_ranker_can_read(self):
-        events = [_ep_event(201, 1, 2, "2026-02-10T00:00:00Z", title="Feb Show"),
-                  _ep_event(202, 1, 1, "2026-05-04T00:00:00Z", title="May Show")]
-        progress = {201: {1: {1: "2026-02-01T00:00:00Z", 2: "2026-02-10T00:00:00Z"}},
-                    202: {1: {1: "2026-05-04T00:00:00Z"}}}
-        await self._survey(events, progress,
-                           {(201, 1): {"total": 2}, (202, 1): {"total": 1}})
+    async def _held(self, trakt_id: int, watched: int, total: int, *, title="Held"):
+        await distrakt.add_month_record(self.user_id, "2026-03", {
+            "ids": {"trakt": trakt_id, "tmdb": 900 + trakt_id}, "season": 1, "title": title,
+            "kind": distrakt.RecordKind.COMPLETED, "watched": watched, "total": total})
 
-        written = await backfill.apply(self.user_id, SETTINGS)
-        self.assertEqual(written["months"], ["2026-02", "2026-05"])
+    async def test_a_record_at_the_same_address_is_replaced_and_starts_unticked(self):
+        """An overwrite can undo a correction made by hand, so it takes a tick."""
+        await _plays(self.user_id, 201, _season("2026-03-01", "2026-03-02", "2026-03-03"),
+                     title="Stale")
+        self.totals[(201, 1)] = 3
+        await self._held(201, 1, 3, title="Stale")
+        self.assertEqual(self._rows(await self._survey("2026-03")),
+                         [("Stale", 1, REPLACES, None, False)])
 
+    async def test_a_record_the_month_already_holds_exactly_is_counted_not_offered(self):
+        await _plays(self.user_id, 202, _season("2026-03-01", "2026-03-02"), title="Same")
+        self.totals[(202, 1)] = 2
+        await self._held(202, 2, 2, title="Same")
+        found = await self._survey("2026-03")
+        self.assertEqual(found.offers, [])
+        self.assertEqual(found.identical, ["show:tmdb:1102|1"])
+
+    async def test_another_kind_of_record_of_the_season_is_left_beside_it(self):
+        """A month's records are addressed by kind too: a premiere of the same
+        season is not what a completion would write over."""
+        await _plays(self.user_id, 203, _season("2026-03-01"), title="Premiered")
+        self.totals[(203, 1)] = 1
+        await distrakt.add_month_record(self.user_id, "2026-03", {
+            "ids": {"trakt": 203, "tmdb": 1103}, "season": 1, "title": "Premiered",
+            "kind": distrakt.RecordKind.SERIES_PREMIERE})
+        self.assertEqual(self._rows(await self._survey("2026-03")),
+                         [("Premiered", 1, NEW, None, True)])
+
+    async def test_a_closed_months_film_list_decides_its_films(self):
+        await store_film_play(self.user_id, "movie:tmdb:71", "2026-03-14T00:00:00Z",
+                              ids={"trakt": 71}, title="Seen It", year=2026)
+        await distrakt.set_month_closed(self.user_id, "2026-03")
+        [film] = (await self._survey("2026-03")).offers
+        await distrakt.add_month_movie(self.user_id, "2026-03", film.record)
+        found = await self._survey("2026-03")
+        self.assertEqual((found.offers, found.identical), ([], ["movie:tmdb:71"]))
+        await distrakt.add_month_movie(self.user_id, "2026-03",
+                                       {**film.record, "watched_at": "2026-03-01T00:00:00Z"})
+        self.assertEqual(self._rows(await self._survey("2026-03")),
+                         [("Seen It (2026)", None, REPLACES, None, False)])
+
+
+class ThePressTests(BackfillTestCase):
+    """What a press writes, from a fresh survey and the ticked addresses alone."""
+
+    async def test_it_writes_what_was_ticked_and_closes_the_month(self):
+        await _plays(self.user_id, 301, _season("2026-02-01", "2026-02-10"), title="Feb Show")
+        await _plays(self.user_id, 302, _season("2026-02-03"), title="Unticked")
+        self.totals.update({(301, 1): 2, (302, 1): 1})
+        applied = await self._apply("2026-02", ["show:tmdb:1201|1"])
+        self.assertEqual(applied, backfill.Applied(1, 0, 0, 0))
         doc = await distrakt.load_month(self.user_id, "2026-02")
         self.assertTrue(doc["closed"])
         self.assertEqual([(s["title"], s["kind"]) for s in doc["shows"]],
                          [("Feb Show", distrakt.RecordKind.COMPLETED)])
 
-    async def test_applying_twice_does_not_double_a_month(self):
-        events = [_ep_event(203, 1, 1, "2026-02-10T00:00:00Z")]
-        progress = {203: {1: {1: "2026-02-10T00:00:00Z"}}}
-        await self._survey(events, progress, {(203, 1): {"total": 1}})
-        await backfill.apply(self.user_id, SETTINGS)
+    async def test_an_address_the_history_no_longer_holds_is_skipped_and_counted(self):
+        await _plays(self.user_id, 303, _season("2026-02-01"), title="Kept")
+        self.totals[(303, 1)] = 1
+        applied = await self._apply("2026-02", ["show:tmdb:1203|1", "show:tmdb:4040|1",
+                                                "movie:tmdb:404"])
+        self.assertEqual(applied, backfill.Applied(1, 0, 2, 0))
 
-        with self.assertRaises(backfill.BackfillExpired):
-            await backfill.apply(self.user_id, SETTINGS)
+    async def test_a_press_whose_every_address_has_gone_touches_no_month(self):
+        applied = await self._apply("2026-02", ["show:tmdb:4040|1"])
+        self.assertEqual(applied, backfill.Applied(0, 0, 1, 0))
+        self.assertIsNone(await distrakt.load_month(self.user_id, "2026-02"))
+
+    async def test_pressing_twice_writes_once_and_says_so(self):
+        await _plays(self.user_id, 304, _season("2026-02-01"))
+        self.totals[(304, 1)] = 1
+        await self._apply("2026-02", ["show:tmdb:1204|1"])
+        self.assertEqual(await self._apply("2026-02", ["show:tmdb:1204|1"]),
+                         backfill.Applied(0, 0, 0, 1))
+        self.assertEqual(len((await distrakt.load_month(self.user_id, "2026-02"))["shows"]), 1)
+
+    async def test_a_record_kept_by_hand_stays_and_one_at_its_address_is_overwritten(self):
+        await distrakt.add_month_record(self.user_id, "2026-02", {
+            "ids": {"trakt": 998, "tmdb": 998}, "season": 1, "title": "Kept By Hand",
+            "kind": distrakt.RecordKind.SERIES_PREMIERE})
+        await distrakt.add_month_record(self.user_id, "2026-02", {
+            "ids": {"trakt": 305, "tmdb": 1205}, "season": 1, "title": "Stale Counts",
+            "kind": distrakt.RecordKind.COMPLETED, "watched": 1, "total": 3})
+        await _plays(self.user_id, 305, _season("2026-02-01", "2026-02-05", "2026-02-10"),
+                     title="Stale Counts")
+        self.totals[(305, 1)] = 3
+        await self._apply("2026-02", ["show:tmdb:1205|1"])
         doc = await distrakt.load_month(self.user_id, "2026-02")
-        self.assertEqual(len(doc["shows"]), 1)
+        self.assertEqual(sorted(s["title"] for s in doc["shows"]), ["Kept By Hand", "Stale Counts"])
+        stale = next(s for s in doc["shows"] if s["title"] == "Stale Counts")
+        self.assertEqual((stale["watched"], stale["total"]), (3, 3))
 
-    async def test_applying_without_a_survey_refuses(self):
-        """The survey is the only thing that can produce records to write."""
-        with self.assertRaises(backfill.BackfillExpired):
-            await backfill.apply(self.user_id, SETTINGS)
-
-    async def test_a_written_month_carries_the_films_its_plays_hold(self):
-        """A film is already a stored play — a service's pass keeps them — so the
-        backfill writes none: the month it closes carries its own **Movies**
-        section, written from the plays, as a month tracked and frozen would."""
+    async def test_a_backfill_writes_no_plays(self):
+        """A film it files is already a play; the month's list is written from them."""
         await store_film_play(self.user_id, "movie:tmdb:50", "2026-02-14T00:00:00Z",
                               ids={"trakt": 50}, title="A Film", year=2026)
-        await store_film_play(self.user_id, "movie:tmdb:51", "2025-11-01T00:00:00Z",
-                              ids={"trakt": 51}, title="Out Of Range", year=2025)
-        events = [_ep_event(204, 1, 1, "2026-02-10T00:00:00Z")]
-        progress = {204: {1: {1: "2026-02-10T00:00:00Z"}}}
-        await self._survey(events, progress, {(204, 1): {"total": 1}})
-        plays_before = await db.fetch_value("SELECT COUNT(*) FROM watch_plays")
-        await backfill.apply(self.user_id, SETTINGS)
+        await _plays(self.user_id, 306, _season("2026-02-10"))
+        self.totals[(306, 1)] = 1
+        before = await db.fetch_value("SELECT COUNT(*) FROM watch_plays")
+        applied = await self._apply("2026-02", ["show:tmdb:1206|1", "movie:tmdb:50"])
+        self.assertEqual(applied, backfill.Applied(1, 1, 0, 0))
         doc = await distrakt.load_month(self.user_id, "2026-02")
         self.assertEqual([m["title"] for m in doc["movies"]], ["A Film"])
-        self.assertEqual(await db.fetch_value("SELECT COUNT(*) FROM watch_plays"),
-                         plays_before, "a backfill writes no plays")
+        self.assertEqual(await db.fetch_value("SELECT COUNT(*) FROM watch_plays"), before)
 
-    async def test_a_film_the_plays_already_hold_is_not_offered_again(self):
-        """A run offers what is missing, not everything it can see."""
-        await store_film_play(self.user_id, "movie:tmdb:71", "2026-02-14T00:00:00Z",
-                              ids={"trakt": 71})
-        plan = await self._survey([_mv_event(71, "Seen It", 2026, "2026-02-14T00:00:00Z")],
-                                  {}, {})
-        self.assertEqual(plan["movies"], [])
-
-    async def test_a_closed_month_that_gains_films_has_its_own_list_topped_up(self):
-        """Otherwise the plan says "February: 1 film" and February goes on
-        showing none — its verdicts stay settled, its record of what was
-        watched does not."""
-        events = [_ep_event(211, 1, 1, "2026-02-10T00:00:00Z")]
-        progress = {211: {1: {1: "2026-02-10T00:00:00Z"}}}
-        await self._survey(events, progress, {(211, 1): {"total": 1}})
-        await backfill.apply(self.user_id, SETTINGS)
-        before = await distrakt.load_month(self.user_id, "2026-02")
-        self.assertEqual(before.get("movies") or [], [])
-
-        await store_film_play(self.user_id, "movie:tmdb:72", "2026-02-20T00:00:00Z",
-                              ids={"trakt": 72}, title="Topped Up", year=2026)
-        events.append(_mv_event(72, "Topped Up", 2026, "2026-02-21T00:00:00Z"))
-        await self._survey(events, progress, {(211, 1): {"total": 1}})
-        await backfill.apply(self.user_id, SETTINGS)
-
-        after = await distrakt.load_month(self.user_id, "2026-02")
-        self.assertEqual([m["title"] for m in after["movies"]], ["Topped Up"])
-        self.assertTrue(after["closed"])
-        # its roster is untouched
-        self.assertEqual([s["ids"]["trakt"] for s in after["shows"]], [211])
-
-    async def test_the_plan_lists_films_month_by_month(self):
-        """A count with nothing behind it is not something to confirm."""
-        events = [_ep_event(207, 1, 1, "2026-02-10T00:00:00Z", title="Feb Show"),
-                  _mv_event(61, "Feb Film", 2026, "2026-02-14T00:00:00Z"),
-                  _mv_event(62, "May Film", 2025, "2026-05-02T00:00:00Z")]
-        progress = {207: {1: {1: "2026-02-10T00:00:00Z"}}}
-        plan = await self._survey(events, progress, {(207, 1): {"total": 1}})
-
-        summary = backfill.summarize(plan, ZoneInfo("UTC"))
-        by_month = {m["month"]: m for m in summary["months"]}
-        self.assertEqual(by_month["2026-02"]["movie_titles"], ["Feb Film (2026)"])
-        self.assertEqual(by_month["2026-02"]["titles"], ["Feb Show S01"])
-        # A month with films but no finished season still appears, or its films
-        # would be written without ever having been shown.
-        self.assertEqual(by_month["2026-05"]["count"], 0)
-        self.assertEqual(by_month["2026-05"]["movie_titles"], ["May Film (2025)"])
-
-    async def test_a_month_emptied_by_hand_can_be_built_again(self):
-        """Taking the last row off a month leaves the MONTH behind, so judging
-        "already tracked" by the month row meant a month you had cleared out
-        could never be refilled — and clearing one out is exactly how someone
-        asks for it to be built again."""
-        events = [_ep_event(212, 1, 1, "2026-01-10T00:00:00Z", title="January Show")]
-        progress = {212: {1: {1: "2026-01-10T00:00:00Z"}}}
-        await self._survey(events, progress, {(212, 1): {"total": 1}})
-        await backfill.apply(self.user_id, SETTINGS)
-
-        await distrakt.remove_season_everywhere(
-            self.user_id, ItemKey("show", "tmdb", "1112"), 1)
-        emptied = await distrakt.load_month(self.user_id, "2026-01")
-        self.assertEqual(emptied["shows"], [])  # the month row itself survives
-
-        plan = await self._survey(events, progress, {(212, 1): {"total": 1}})
-        self.assertEqual(plan["replacing"], {})
-        self.assertEqual(list(plan["months"]), ["2026-01"])
-
-        await backfill.apply(self.user_id, SETTINGS)
-        again = await distrakt.load_month(self.user_id, "2026-01")
-        self.assertEqual([s["ids"]["trakt"] for s in again["shows"]], [212])
-        self.assertTrue(again["closed"])
-
-    async def test_a_month_that_still_holds_something_is_merged_into(self):
-        """WHAT THE REFUSAL COST. A month with one row on it could not be
-        imported by any route the app offers, so an account whose month held
-        something wrong had no way back. The write is per record now, so the row
-        kept by hand stays and the sweep's finding lands beside it."""
-        await distrakt.add_month_record(self.user_id, "2026-01", {
-            "ids": {"trakt": 998, "tmdb": 998, "slug": "kept"}, "season": 1,
-            "title": "Kept By Hand", "kind": distrakt.RecordKind.SERIES_PREMIERE})
-        events = [_ep_event(213, 1, 1, "2026-01-10T00:00:00Z", title="Swept Up")]
-        progress = {213: {1: {1: "2026-01-10T00:00:00Z"}}}
-        plan = await self._survey(events, progress, {(213, 1): {"total": 1}})
-
-        self.assertEqual(list(plan["months"]), ["2026-01"])
-        await backfill.apply(self.user_id, SETTINGS)
-
-        doc = await distrakt.load_month(self.user_id, "2026-01")
-        self.assertEqual(sorted(s["title"] for s in doc["shows"]),
-                         ["Kept By Hand", "Swept Up"])
-        self.assertTrue(doc["closed"])
-
-    async def test_a_record_at_the_same_address_is_overwritten_not_doubled(self):
-        """"Overwrites the records of the same items" — one row per (kind, title,
-        season), carrying what the sweep just proved rather than both answers."""
-        await distrakt.add_month_record(self.user_id, "2026-02", {
-            "ids": {"trakt": 214, "tmdb": 1114, "slug": "slug-214"}, "season": 1,
-            "title": "Stale Counts", "kind": distrakt.RecordKind.COMPLETED,
-            "watched": 1, "total": 3})
-        events = [_ep_event(214, 1, 3, "2026-02-10T00:00:00Z", title="Stale Counts")]
-        progress = {214: {1: {1: "2026-02-01T00:00:00Z", 2: "2026-02-05T00:00:00Z",
-                              3: "2026-02-10T00:00:00Z"}}}
-        await self._survey(events, progress, {(214, 1): {"total": 3}})
-        await backfill.apply(self.user_id, SETTINGS)
-
-        doc = await distrakt.load_month(self.user_id, "2026-02")
-        self.assertEqual(len(doc["shows"]), 1)
-        self.assertEqual((doc["shows"][0]["watched"], doc["shows"][0]["total"]), (3, 3))
-
-    async def test_a_month_created_since_the_survey_is_merged_into_as_well(self):
-        """A month somebody else filled in between the two halves is no longer a
-        reason to drop the plan on the floor: the write cannot destroy what
-        landed first, so there is nothing to protect it from."""
-        events = [_ep_event(205, 1, 1, "2026-02-10T00:00:00Z", title="Surveyed")]
-        progress = {205: {1: {1: "2026-02-10T00:00:00Z"}}}
-        await self._survey(events, progress, {(205, 1): {"total": 1}})
-
-        # Someone (another tab, the tracker itself) creates it in between.
-        await distrakt.add_month_record(self.user_id, "2026-02", {
-            "ids": {"trakt": 999, "tmdb": 999, "slug": "first"}, "season": 1,
-            "title": "Landed First", "kind": distrakt.RecordKind.SERIES_PREMIERE})
-
-        written = await backfill.apply(self.user_id, SETTINGS)
-        self.assertEqual(written["months"], ["2026-02"])
-        doc = await distrakt.load_month(self.user_id, "2026-02")
-        self.assertEqual(sorted(s["title"] for s in doc["shows"]),
-                         ["Landed First", "Surveyed"])
+    async def test_a_month_emptied_by_hand_can_be_filled_again(self):
+        await _plays(self.user_id, 307, _season("2026-01-10"), title="January Show")
+        self.totals[(307, 1)] = 1
+        await self._apply("2026-01", ["show:tmdb:1207|1"])
+        await distrakt.remove_season_everywhere(self.user_id, ItemKey("show", "tmdb", "1207"), 1)
+        self.assertEqual(self._rows(await self._survey("2026-01")),
+                         [("January Show", 1, NEW, None, True)])
 
 
 class ManualCompletedRouteTests(unittest.TestCase):
@@ -749,8 +608,7 @@ class FilmsAreVisibleTests(unittest.TestCase):
              patch("app.providers.trakt.sync.fetch_last_activities", return_value={}), \
              patch("app.providers.trakt.sync.fetch_history", side_effect=no_events), \
              patch("app.providers.trakt.sync.fetch_play_counts",
-                   return_value=PlayCounts({}, False)), \
-             patch("app.providers.trakt.sync.fetch_progress_details", return_value={}):
+                   return_value=PlayCounts({}, False)):
             body = tracker_month(self.user_id, 2020, 5)
         self.assertEqual(body["movies"], [])
 
@@ -973,8 +831,7 @@ class RemovingAFilmTests(unittest.TestCase):
 
 
 class BackfillRouteTests(unittest.TestCase):
-    """The two-step route pair: the survey writes nothing, and apply writes only
-    what the survey worked out."""
+    """The dialog and its press, through the routes."""
     def setUp(self):
         migrated_db("backfill-api")
         save_settings(Settings(trakt_client_id="id", trakt_access_token="tok"))
@@ -985,195 +842,83 @@ class BackfillRouteTests(unittest.TestCase):
             access_token="user-token")))
         session = asyncio.run(auth.create_session(self.user_id))
         self.client.cookies.set(auth.COOKIE_NAME_SECURE, session)
+        asyncio.run(_plays(self.user_id, 401, _season("2026-02-01", "2026-02-10"),
+                           title="Route Show"))
 
     def tearDown(self):
         self.client.close()
         db.close_thread_connection()
 
-    def _survey(self, events=None, start="2026-01", end="2026-06"):
-        events = events if events is not None else [
-            _ep_event(301, 1, 2, "2026-02-10T00:00:00Z", title="Route Show")]
-        progress = {301: {1: {1: "2026-02-01T00:00:00Z", 2: "2026-02-10T00:00:00Z"}}}
-
-        async def fake_history(settings, start_at=None, limit=100, max_pages=50):
-            return events
-
-        async def fake_progress(settings, trakt_id, client=None):
-            return progress.get(int(trakt_id), {})
-
+    def _described(self):
         async def fake_season(settings, trakt_id, season, fresh=False, client=None):
             return {"total": 2}
+        return patch("app.providers.trakt.detail.fetch_season_detail", side_effect=fake_season)
 
-        with patch("app.providers.trakt.sync.fetch_history", side_effect=fake_history), \
-             patch("app.providers.trakt.sync.fetch_play_counts",
-                   return_value=PlayCounts({}, False)), \
-             patch("app.providers.trakt.sync.fetch_show_progress_detail", side_effect=fake_progress), \
-             patch("app.providers.trakt.detail.fetch_season_detail", side_effect=fake_season):
-            return self.client.post("/api/distrakt/backfill/survey",
-                                    json={"start": start, "end": end})
-
-    def test_the_survey_reports_without_writing_anything(self):
-        resp = self._survey()
-        self.assertEqual(resp.status_code, 200, resp.text)
-        self.assertIn("<strong>2026-02</strong>", resp.text)
-        self.assertIn("1 finished", resp.text)
-        self.assertIn("Route Show S01", resp.text)
-        self.assertIn("Nothing has been written yet.", resp.text)
-        self.assertEqual(asyncio.run(distrakt.list_months(self.user_id)), [])
-
-    def test_the_button_that_writes_them_exists_only_while_there_is_a_plan(self):
-        """One partial for every state is what makes a `backfillReady` flag in
-        the browser unnecessary: the control that commits is drawn beside the
-        plan it commits, or not at all."""
-        self.assertIn("/api/distrakt/backfill/apply", self._survey().text)
-        resp = self.client.post("/api/distrakt/backfill/survey",
-                                json={"start": "2026-06", "end": "2026-01"})
-        self.assertNotIn("/api/distrakt/backfill/apply", resp.text)
-
-    def test_a_month_with_nothing_to_list_is_not_drawn_as_openable(self):
-        """A <details> that opens onto an empty <ul> is a promise the row cannot
-        keep, and it is the shape a month whose films the account already holds
-        takes: those are COUNTED and never listed, because what is already there
-        is not part of a plan.
-
-        It also must not carry the button. Every month in this range holds only
-        what the account already has, so "Write these months" would spend a
-        confirmation on a write of nothing.
-        """
-        asyncio.run(distrakt.add_month_record(self.user_id, "2026-02", {
-            "ids": {"trakt": 900, "tmdb": 900}, "season": 1,
-            "title": "Decided By Hand", "kind": distrakt.RecordKind.ABANDONED}))
-        # A film the sweep sees in that month and this account already has as a
-        # stored play — which is what puts the month on the list at all.
-        asyncio.run(store_film_play(self.user_id, "movie:tmdb:71", "2026-02-14T00:00:00Z",
-                                    ids={"trakt": 71}))
-        seen = [_mv_event(71, "Seen It", 2026, "2026-02-14T00:00:00Z")]
-        html = self._survey(seen).text
-
-        self.assertIn("<strong>2026-02</strong>", html)
-        self.assertIn("1 film already here", html)
-        self.assertNotIn("<details", html)
-        self.assertNotIn("/api/distrakt/backfill/apply", html)
-        self.assertIn("Nothing to write", html)
-        # AND NO COUNT OF SEASONS AT ALL, in either of the two spellings that got
-        # it wrong: "0 finished season(s)" claimed the sweep found none, and
-        # "read 0 season(s)" claimed it looked. Five months here WERE read, so
-        # the sentence says so.
-        self.assertNotIn("0 finished season(s)", html)
-        self.assertNotIn("0 season(s)", html)
-        # A month that already holds something is READ now rather than stepped
-        # over, so every month in the range counts towards this.
-        self.assertIn("named no finished season in the 6 month(s) that were read",
-                      " ".join(html.split()))
-
-    def test_a_range_with_no_month_to_read_says_so_instead_of_counting_zero(self):
-        """THE REPORTED SENTENCE, and the reason `months_read` is stated rather
-        than inferred. A range holding nothing the sweep may read — here the
-        month still under way, which a survey never touches — is not the same as
-        a range that was read and held no finished season, and a reader told
-        "0 season(s)" cannot tell the two apart.
-
-        THE CLOCK IS PINNED INSIDE SEPTEMBER, because "the month still under way"
-        is a fact about today: written against the real date, this passed while
-        September was current and failed for ever after."""
-        with patch.dict(os.environ, {clock.FAKE_TODAY_ENV: "2026-09-15"}):
-            html = " ".join(self._survey([], start="2026-09", end="2026-09").text.split())
-
-        self.assertIn("No month in that range was read for seasons", html)
-        self.assertNotIn("season(s) ", html)
-        self.assertNotIn("/api/distrakt/backfill/apply", html)
-
-    def test_apply_writes_what_the_survey_found(self):
-        self._survey()
-        resp = self.client.post("/api/distrakt/backfill/apply", json={})
-        self.assertEqual(resp.status_code, 200, resp.text)
-        self.assertIn("Wrote 1 month(s), 1 finished season(s).", resp.text)
-        self.assertEqual(asyncio.run(distrakt.list_months(self.user_id)), ["2026-02"])
-        # AND THE MONTH ON SCREEN IS ASKED TO REDRAW ITSELF, because writing whole
-        # months is exactly the kind of change the list is showing.
-        self.assertIn("month-changed", resp.headers["HX-Trigger"])
-
-    def test_apply_without_a_survey_is_refused(self):
-        resp = self.client.post("/api/distrakt/backfill/apply", json={})
-        self.assertEqual(resp.status_code, 200)
-        self.assertIn("Nothing surveyed to write", resp.text)
-        self.assertEqual(asyncio.run(distrakt.list_months(self.user_id)), [])
-
-    def test_a_backwards_range_is_refused(self):
-        resp = self.client.post("/api/distrakt/backfill/survey",
-                                json={"start": "2026-06", "end": "2026-01"})
-        self.assertEqual(resp.status_code, 200)
-        self.assertIn("covers no months", resp.text)
-
-    def test_a_malformed_month_is_refused_rather_than_replaced(self):
-        """A month somebody typed wrong must not be swapped for a default.
-
-        It used to be: an unpadded "2026-7" failed validation, fell through
-        `or default_start`, and the survey ran on January-to-last-month instead.
-        The user asked for two months, got a plausible-looking result covering
-        eight, and nothing anywhere said their input had been discarded.
-        """
-        for start, end in (("2026-7", "2026-8"),      # both unpadded
-                           ("2026-7", "2026-08"),     # only one
-                           ("2026-01", "2026-99"),    # not a month at all
-                           ("nonsense", "2026-06")):
-            with self.subTest(start=start, end=end):
-                resp = self.client.post("/api/distrakt/backfill/survey",
-                                        json={"start": start, "end": end})
-                self.assertEqual(resp.status_code, 200, resp.text)
-                self.assertIn("YYYY-MM", resp.text)
-                self.assertEqual(asyncio.run(distrakt.list_months(self.user_id)), [])
-
-    def test_an_omitted_month_still_falls_back_to_the_default(self):
-        """The other half of the rule: absent is not malformed. Sending nothing
-        is how the dialog asks for the offered range, so it must still work."""
-        with patch("app.distrakt.backfill.survey") as surveyed:
-            surveyed.return_value = backfill._empty_plan("2026-01", "2026-06")
-            resp = self.client.post("/api/distrakt/backfill/survey", json={})
-        self.assertEqual(resp.status_code, 200, resp.text)
-        self.assertEqual(surveyed.call_args.args[2:], backfill.default_range())
-
-    def test_an_empty_string_counts_as_omitted(self):
-        # An untouched form field arrives as "" rather than being left out.
-        with patch("app.distrakt.backfill.survey") as surveyed:
-            surveyed.return_value = backfill._empty_plan("2026-01", "2026-06")
-            resp = self.client.post("/api/distrakt/backfill/survey",
-                                    json={"start": "", "end": "  "})
-        self.assertEqual(resp.status_code, 200, resp.text)
-        self.assertEqual(surveyed.call_args.args[2:], backfill.default_range())
-
-    def test_the_dialog_opens_on_january_to_last_month_whatever_is_tracked(self):
-        """The offered range is January of the current year up to last month, and
-        it is NOT clamped to stop before whatever is already tracked — see
-        backfill.default_range, which says so and gives its reasons. A tracked
-        month inside the range is skipped by the SURVEY, not withheld from the
-        offer.
-
-        Both the range and the month it tracks are derived from today rather than
-        written as literals. A fixed pair of months only agrees with that rule for
-        as long as the calendar stays inside one month: this test asserted the end
-        was "2026-06" and passed all July 2026 purely because last-month and
-        tracked-month-minus-one were the same string that month, then went red on
-        1 August having never checked the rule it was named for.
-        """
+    def test_a_past_month_draws_backfill_and_the_current_month_import(self):
+        past = self.client.get("/distrakt?year=2026&month=2").text
+        self.assertIn("⤓ Backfill</button>", past)
+        self.assertIn('hx-get="/distrakt/fragments/backfill?year=2026&amp;month=2"', past)
+        self.assertNotIn("⤓ Import</button>", past)
         today = date.today()
-        start = f"{today.year:04d}-01"
-        previous = date(today.year, today.month, 1) - timedelta(days=1)
-        # max() because January has no last month within the current year, and the
-        # range must not run backwards; default_range makes the same clamp.
-        end = max(start, f"{previous.year:04d}-{previous.month:02d}")
-        # Tracking the range's own end month is what makes the "not clamped" half
-        # a real assertion: the tracked month is inside the offered range by
-        # construction, on any date this ever runs.
-        asyncio.run(distrakt.add_month_record(self.user_id, end, {
-            "ids": {"trakt": 1, "tmdb": 1, "slug": "t"}, "season": 1, "title": "T",
-            "kind": distrakt.RecordKind.SERIES_PREMIERE}))
-        # DRAWN WITH THE PAGE now rather than fetched: the server decides the
-        # range and used to answer a request whose only job was to fill in two
-        # inputs.
-        page = self.client.get("/distrakt?year=2026&month=7").text
-        self.assertIn(f'id="backfillStart" name="start" value="{start}"', page)
-        self.assertIn(f'id="backfillEnd" name="end" value="{end}"', page)
+        now = self.client.get(f"/distrakt?year={today.year}&month={today.month}").text
+        self.assertIn("⤓ Import</button>", now)
+        self.assertNotIn("⤓ Backfill</button>", now)
+
+    def test_the_range_form_is_gone(self):
+        page = self.client.get("/distrakt?year=2026&month=2").text
+        self.assertNotIn("backfillStart", page)
+        self.assertNotIn("/api/distrakt/backfill/survey", page)
+        for path in ("/api/distrakt/backfill/survey", "/api/distrakt/backfill/apply"):
+            self.assertIn(self.client.post(path, json={}).status_code, (404, 405), path)
+
+    def test_the_dialog_lists_the_month_and_writes_nothing(self):
+        with self._described():
+            html = self.client.get("/distrakt/fragments/backfill?year=2026&month=2").text
+        self.assertIn('name="pick:show:tmdb:1301|1" value="1" checked', html)
+        self.assertIn("Route Show", html)
+        self.assertEqual(asyncio.run(distrakt.list_months(self.user_id)), [])
+        with self._described():
+            cleared = self.client.get(
+                "/distrakt/fragments/backfill?year=2026&month=2&ticked=none").text
+        self.assertIn('name="pick:show:tmdb:1301|1"', cleared)
+        self.assertNotIn(" checked", cleared)
+
+    def test_the_press_writes_and_answers_with_the_month(self):
+        with self._described():
+            resp = self.client.post("/api/distrakt/backfill?year=2026&month=2",
+                                    json={"pick:show:tmdb:1301|1": "1",
+                                          "pick:show:tmdb:4040|1": "1"})
+        self.assertEqual(resp.status_code, 200, resp.text)
+        said = " ".join(resp.text.split())
+        self.assertIn("Backfilled 1 finished season.", said)
+        self.assertIn("1 record you ticked is no longer in your history; nothing written for them.",
+                      said)
+        doc = asyncio.run(distrakt.load_month(self.user_id, "2026-02"))
+        self.assertTrue(doc["closed"])
+        self.assertEqual([s["title"] for s in doc["shows"]], ["Route Show"])
+
+    def test_nothing_ticked_is_refused(self):
+        resp = self.client.post("/api/distrakt/backfill?year=2026&month=2", json={})
+        self.assertIn("Tick at least one record", resp.text)
+
+    def test_a_month_not_over_is_refused_by_the_dialog_and_the_press(self):
+        today = date.today()
+        query = f"?year={today.year}&month={today.month}"
+        self.assertIn("month that is over",
+                      self.client.get(f"/distrakt/fragments/backfill{query}").text)
+        resp = self.client.post(f"/api/distrakt/backfill{query}",
+                                json={"pick:show:tmdb:1301|1": "1"})
+        self.assertIn("month that is over", resp.text)
+
+    def test_a_service_linked_to_another_account_is_not_read_from(self):
+        """Linked to a different account than its history was read from, the
+        service is withheld until the viewer answers the Replace question — and
+        with no other service, there is nothing to backfill from."""
+        asyncio.run(db.execute(
+            "UPDATE linked_identities SET provider_user_id = 'someone-else' WHERE user_id = ?",
+            (self.user_id,)))
+        html = self.client.get("/distrakt/fragments/backfill?year=2026&month=2").text
+        self.assertIn("No service here can be asked for a watch history.", html)
 
 
 if __name__ == "__main__":
