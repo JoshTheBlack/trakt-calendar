@@ -1,0 +1,4 @@
+{# The history section's status block on its own — what it asks for every two
+   seconds while a read runs (_distrakt_settings.html's `reading`). #}
+{% import '_distrakt_settings.html' as tracker_settings with context %}
+{{- tracker_settings.reading(panel) -}}

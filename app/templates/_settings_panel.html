@@ -70,6 +70,11 @@
                        matches where the operator is browsing. Winning silently would
                        move the trap, so while it is set the field says so — and shows
                        the value in force, so saving it makes the rescue permanent. #}
+                    {% if server.saves_refused_for %}
+                    <span class="hint warn">This page is open on {{ server.this_host }}, not
+                        {{ server.saves_refused_for }}, so saving from here is refused — see the note
+                        beside Save.</span>
+                    {% endif %}
                     {% if server.base_url_overridden %}
                     <span class="hint warn">The PUBLIC_BASE_URL environment variable is set and it overrides
                         this field. Save the value you want here, then remove the variable and restart —
@@ -372,7 +377,14 @@
             </div>
         </div>
         <div class="modal-foot">
-            <p id="settingsNotice" class="settings-notice" role="alert"></p>
+            {#- DRAWN BEFORE ANY SAVE, because the refusal never can be: a page open on
+                another host than the public base URL has every save refused ahead of
+                the route (authz.refused_page_origin says why), so it says where to
+                open Settings instead. -#}
+            <p id="settingsNotice" class="settings-notice" role="alert">
+                {%- if server.saves_refused_for %}Saving won't work from {{ server.this_host }}: this app only
+                accepts changes from its public base URL, {{ server.saves_refused_for }}. Open Settings there
+                to change it, or set the PUBLIC_BASE_URL environment variable and restart.{% endif -%}</p>
             <button type="button" class="btn-ghost" command="close" commandfor="settingsModal">Cancel</button>
             <button type="submit" class="btn-primary" form="settingsForm">Save &amp; reload</button>
         </div>

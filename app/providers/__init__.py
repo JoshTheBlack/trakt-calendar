@@ -20,8 +20,13 @@ from .base import (
     ID_KEYS,
     CalendarPort,
     Capabilities,
+    HistoryDeclaration,
+    HistoryPassPort,
+    HistoryPlay,
+    HistorySink,
     Item,
     Media,
+    PassMode,
     Provider,
     Record,
     SearchCatalogue,
@@ -33,12 +38,16 @@ from .base import (
     SyncPort,
     WatchlistPort,
     collect_ids,
+    entry_play_id,
     parse_media,
     render,
 )
 
 __all__ = [
-    "CalendarPort", "Capabilities", "ID_KEYS", "Item", "Media", "Provider",
+    "CalendarPort", "Capabilities", "HistoryDeclaration", "HistoryPassPort", "HistoryPlay",
+    "HistorySink", "HistorySource", "ID_KEYS", "Item",
+    "LOCAL_HISTORY", "Media", "PassMode", "Provider", "UnknownHistorySource", "entry_play_id",
+    "history_source", "history_sources", "remote_history",
     "AskedCatalogue", "Record", "SearchCatalogue", "SearchHit", "SearchPage",
     "SearchPlan", "SearchPort", "SeasonsAnswer",
     "Source", "SyncPort", "UnknownSearchService", "WatchlistPort", "collect_ids",
@@ -238,6 +247,85 @@ def tracker_sources() -> frozenset[str]:
         str(source) for source, provider in registered().items()
         if provider.capabilities.private_user_data and provider.sync_port is not None
     )
+
+
+# ---------------------------------------------------------------------------
+# history sources: whose plays are stored and counted
+# ---------------------------------------------------------------------------
+
+# THE APP'S OWN HISTORY: plays made here — today a film the viewer says they
+# watched on a day — which no service holds. Not a `Source`: it lists no
+# calendar, describes no title and has no port, and a `Source` member would be
+# offered on every surface that walks the enum. It is a history source and
+# nothing else, so it is declared here, beside the services that are.
+LOCAL_HISTORY = "local"
+
+
+class HistorySource(NamedTuple):
+    """One source whose plays the app stores: its name (`watch_plays.source`),
+    what a page calls it, and what it declares itself to be."""
+    name: str
+    label: str
+    declared: HistoryDeclaration
+
+
+class UnknownHistorySource(ValueError):
+    """A history source nothing declares. Never read as one that is: a play
+    filed under a guessed source would be counted by another source's rules."""
+
+
+def _local_history() -> HistorySource:
+    # A play made here is one viewing (a log); nothing reads it from anywhere, so
+    # no pass, no sweep row; and nothing but this app holds it, so a backup must.
+    from .. import chrome
+    return HistorySource(LOCAL_HISTORY, chrome.PRODUCT_NAME,
+                         HistoryDeclaration(keeps_play_log=True, has_remote_pass=False,
+                                            readable_back=False))
+
+
+def history_sources() -> dict[str, HistorySource]:
+    """EVERY SOURCE WHOSE PLAYS MAY BE STORED, by name: each registered service
+    that reads one person's viewing (private data, a port to read it with —
+    `tracker_sources`' test) as its port declares it, in declared order, then the
+    app's own (`LOCAL_HISTORY`).
+
+    THE ONE ANSWER TO "IS THIS A HISTORY SOURCE, AND WHAT KIND". A writer of
+    plays checks a source here and never against a list, and a reader asks the
+    declaration — a log or a stand-in, read back or held here alone — rather
+    than naming a service, so a source registered later is stored, counted and
+    backed up by what it declares. Which of them count for one ACCOUNT (the
+    services it has linked) is a narrower question its callers ask on top."""
+    out = {str(source): HistorySource(str(source), provider.label, provider.sync_port.history)
+           for source, provider in registered().items()
+           if provider.capabilities.private_user_data and provider.sync_port is not None}
+    local = _local_history()
+    out[local.name] = local
+    return out
+
+
+def history_source(name: str) -> HistorySource:
+    """The history source called `name`; UnknownHistorySource for any other."""
+    found = history_sources().get(str(name))
+    if found is None:
+        raise UnknownHistorySource(f"no history source is called {name!r}")
+    return found
+
+
+def remote_history(settings) -> list[tuple[str, HistoryPassPort]]:
+    """The history sources a pass reads for ONE viewer, in declared order: each
+    one whose port declares a remote pass (`has_remote_pass`) and that `settings`
+    — the VIEWER's, from auth.viewer.settings_for_user — holds a credential for
+    (`is_configured`, the private question: a pass reads one person's viewing
+    with their own token). A source with no remote pass (the app's own plays) is
+    never here: it has nothing to read."""
+    out = []
+    for source, provider in registered().items():
+        port = provider.sync_port
+        if (not provider.capabilities.private_user_data or port is None
+                or not port.history.has_remote_pass or not provider.is_configured(settings)):
+            continue
+        out.append((str(source), port))
+    return out
 
 
 def for_tracker_ports(prefs, linked, settings) -> list[tuple[Source, SyncPort]]:

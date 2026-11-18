@@ -23,12 +23,22 @@ SO THIS KEYS THEM, cheapest answer first:
     already on the month;
   - a film Trakt cannot answer for is left exactly as it was, and not asked
     about again for a day.
+
+AND IT NAMES THEM (`name_untitled`). A snapshot keeps the words it was written
+with, and a film nobody had described when its month was frozen — a backfill
+writes a past month's films from the plays, often before any service has been
+asked about them — was written with no title and drawn "Untitled" for good,
+though the panel it opens names it. An empty title is not a word the snapshot
+chose to keep; it is a gap, so it is filled from the title store's words
+(metadata/labels.py's `title_words`, the rule a month's open films are drawn by)
+once the store has them. A title the snapshot does hold is never replaced.
 """
 from __future__ import annotations
 
 import logging
 
-from .. import cache
+from .. import cache, db
+from ..metadata import labels
 from ..providers.base import Media, resolve_key
 from ..providers.trakt import TraktError, detail as trakt_detail
 from . import store
@@ -52,6 +62,49 @@ async def repair(user_id: int, settings) -> int:
                         month, user_id, len(films), len(fixed))
             changed += 1
     return changed
+
+
+async def name_untitled(user_id: int) -> int:
+    """Fill every frozen month's film that has no title from the title store's
+    words — its year too, where that is missing — once the store has them.
+    Returns how many months changed; one read when no film is unnamed."""
+    changed = 0
+    for month, films in await store.months_with_unnamed_films(user_id):
+        if await name_month(user_id, month, films) != films:
+            changed += 1
+    return changed
+
+
+async def name_month(user_id: int, month: str, films: list[dict]) -> list[dict]:
+    """One frozen month's `films` with every untitled one named from the title
+    store where it can be, stored when anything changed — what a frozen month's
+    drawing asks before it draws, since drawing one reads no history and so never
+    passes `name_untitled`. Costs nothing when every film has a title."""
+    keys = [str(film["key"]) for film in films if film.get("key") and not film.get("title")]
+    if not keys:
+        return films
+    words = await db.run(lambda conn: labels.title_words(conn, keys))
+    named = [_named(film, words.get(str(film.get("key") or ""))) for film in films]
+    if named != films:
+        await store.set_month_movies(user_id, month, named)
+        logger.info("tracker films: %s for user %s — named %d stored film(s) from the "
+                    "title store", month, user_id,
+                    sum(1 for old, new in zip(films, named) if old != new))
+    return named
+
+
+def _named(film: dict, words: tuple[str, int | None] | None) -> dict:
+    """`film`, untitled, with its title and a missing year taken from `words`;
+    what it holds is kept, and a titled film is left as it is."""
+    if not words or film.get("title"):
+        return film
+    title, year = words
+    filled = dict(film)
+    if not filled.get("title") and title:
+        filled["title"] = title
+    if filled.get("year") in (None, "") and year is not None:
+        filled["year"] = year
+    return filled
 
 
 async def keyed(settings, films: list[dict]) -> list[dict]:

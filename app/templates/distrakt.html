@@ -33,8 +33,9 @@
                         calendar_href='/calendar?year=' ~ year ~ '&month=' ~ month,
                         calendar_available=calendar_available,
                         ranker_available=ranker_available, is_admin=is_admin) %}
-        {#- Drawn plain; the month's own answer redraws it with its state. -#}
-        {{ imports.button(month_query) }}
+        {#- Drawn plain; the month's own answer redraws it with its state. A
+            month that is over draws Backfill in its place from the start. -#}
+        {{ imports.button(month_query, past=as_finished) }}
         <button type="button" class="pill-btn" command="show-modal" commandfor="addShowModal">➕ Add show</button>
         <button type="button" class="pill-btn" command="show-modal" commandfor="addMovieModal">🎬 Add film</button>
         {#- The tracker's own settings — see _distrakt_settings.html. -#}
@@ -212,39 +213,6 @@
                     <button type="submit" class="btn-ghost small btn-danger">Replace my data</button>
                 </form>
                 <p class="distrakt-note" id="restoreStatus"></p>
-            </div>
-
-            {# Not a backup, but it belongs with them: it is the other way data
-               that predates this tracker gets into it. #}
-            <div class="distrakt-copy-block">
-                <div class="distrakt-copy-head"><span>Backfill months from watch history</span></div>
-                <p class="distrakt-note">Months from before you started tracking are empty — the
-                    tracker only ever grows forward. This reads your watch history and fills
-                    them in with the <strong>seasons you finished during each one, and the films you
-                    watched</strong>, in one pass — both count towards Rankings imports, which take
-                    shows and movies separately. Each month it writes is closed, like any past month.
-                    Months already tracked keep their own decisions; only their films are topped up,
-                    so this is safe to run again.</p>
-                {# The range the dialog opens on is rendered rather than fetched:
-                   the server decides it (backfill.default_range) and used to
-                   answer a request whose only job was to fill in two inputs. #}
-                <form hx-post="/api/distrakt/backfill/survey" hx-json-enc hx-boost="false"
-                      hx-target="#backfillResult" hx-swap="outerHTML">
-                    <div class="two-col">
-                        <div class="field">
-                            <label for="backfillStart">From</label>
-                            <input type="month" id="backfillStart" name="start" value="{{ backfill_start }}">
-                        </div>
-                        <div class="field">
-                            <label for="backfillEnd">To</label>
-                            <input type="month" id="backfillEnd" name="end" value="{{ backfill_end }}">
-                        </div>
-                    </div>
-                    <button type="submit" class="btn-ghost small">Check what's there</button>
-                    <span class="htmx-indicator distrakt-note">Reading your watch history… this one takes a while.</span>
-                </form>
-                {#- The same block the survey answers with, in its empty state. -#}
-                {% with plan = none, warning = '', done = '' %}{% include '_distrakt_backfill.html' %}{% endwith %}
             </div>
         </section>
 

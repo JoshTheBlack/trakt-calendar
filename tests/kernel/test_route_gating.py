@@ -39,10 +39,10 @@ SECRET_VALUES = {name: f"SEKRIT-{name}-VALUE" for name in config.SECRET_FIELDS}
 # token/key field without redacting it a failure rather than an oversight.
 CREDENTIAL_NAME_RE = re.compile(r"secret|token|password|_key")
 
-# A DISTRAKT_APPROVED read that touches neither the database nor the network — it
-# spells one date — so a test of who the tracker's level admits is testing the
+# A DISTRAKT_APPROVED read that asks no service — the add box's as-you-type list,
+# with nothing typed — so a test of who the tracker's level admits is testing the
 # level and nothing behind it.
-TRACKER_PROBE = "/distrakt/fragments/day-label"
+TRACKER_PROBE = "/distrakt/fragments/search-stored"
 
 
 def _request(*, host: str, origin: str | None = None, client: str = "127.0.0.1",
@@ -204,7 +204,7 @@ class UnauthenticatedTests(GatingTestCase):
         """Tested route by route rather than as a group: a gap here exposes one
         specific user's private watch history."""
         for path in ("/distrakt", "/distrakt/fragments/month",
-                     "/distrakt/fragments/day-label", "/distrakt/fragments/details",
+                     "/distrakt/fragments/details",
                      "/distrakt/fragments/details/season", "/distrakt/fragments/search",
                      "/distrakt/fragments/seasons",
                      "/distrakt/fragments/search-movie", "/distrakt/fragments/import",
@@ -221,8 +221,8 @@ class UnauthenticatedTests(GatingTestCase):
                      "/api/distrakt/unknown-add", "/api/distrakt/unknown-resume",
                      "/api/distrakt/unknown-dismiss", "/api/distrakt/unknown-snooze",
                      "/api/distrakt/rewatch-start", "/api/distrakt/rewatch-complete",
-                     "/api/distrakt/add-completed", "/api/distrakt/backfill/survey",
-                     "/api/distrakt/backfill/apply", "/api/distrakt/add-movie",
+                     "/api/distrakt/add-completed", "/api/distrakt/backfill",
+                     "/api/distrakt/add-movie",
                      "/api/distrakt/remove-movie"):
             with self.subTest(path=path):
                 self.assertEqual(self.client.post(path, json={}).status_code, 401)

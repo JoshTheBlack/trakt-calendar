@@ -180,6 +180,29 @@ class ARekeyMergesEachServicesGroupTests(DatabaseTestCase):
         self.assertEqual([(r["at"], r["entry"]) for r in json.loads(row["simkl_repeats_json"])],
                          [(at("2026-10-09"), "66")])
 
+    async def test_which_season_an_entry_is_survives_a_rekey(self):
+        """A mark is the entry's own word and often the only thing on its season's
+        row; a re-key that kept only described rows forgot it."""
+        def _hold(conn):
+            put_title(conn, "simkl", "show", "55", OLD)
+            conn.execute(f"INSERT INTO {tables.SERVICE_IDS} (source, media, service_id, "
+                         "title_key, is_primary) VALUES ('simkl', 'show', '77', ?, 0)", (OLD,))
+            descriptions.write_named(conn, "simkl", [(OLD, "77", 3)])
+
+        await db.transaction(_hold)
+        await self.merge()
+        self.assertEqual(await db.run(lambda conn: descriptions.named_season(
+            conn, "simkl", "show", "77")), 3)
+
+    async def test_the_other_entrys_marks_are_kept_beside_the_winners(self):
+        await self._two_simkl_entries()
+        await db.transaction(lambda conn: descriptions.write_named(
+            conn, "simkl", [(NEW, "66", 2)]))
+        with self.assertLogs("app.metadata.merge", "WARNING"):
+            await self.merge()
+        self.assertEqual(await db.run(lambda conn: descriptions.named_seasons(
+            conn, "simkl", "show", ["55", "66"])), {"66": 2})
+
     async def test_a_listing_naming_no_full_episode_is_redecided_against_the_merged_title(self):
         """Alone under its key it was a day's row; beside the other title's
         numbered episode that day it is that episode."""

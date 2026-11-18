@@ -1,20 +1,27 @@
 """Per-user JSON export / restore of the whole tracker dataset.
 
-The export is one user's complete distrakt data — every month, roster row,
-watch-state row, per-season progress, movie watch, emoji mapping and the shows
-each month's share picture features — as a single
-document carrying a schema version. Restore is the inverse: REPLACE (not merge),
-in one transaction, scoped to the requesting user.
+The export is one user's complete distrakt data — every month, roster row, the
+films each open month hides, emoji mapping, the shows each month's share picture
+features, and every play only this app holds — as a single document carrying a
+schema version. Restore is the inverse: REPLACE (not merge), in one transaction,
+scoped to the requesting user — except the plays, which are ADDED (below).
+
+A SERVICE'S PLAYS ARE NOT BACKED UP. They are tens of thousands of rows (26k for
+one real viewer) and every one can be read from the service again: a restore
+leaves the stored plays as they are, and a source with nothing stored is read
+whole by its next pass. THE PLAYS ONLY THIS APP HOLDS ARE — a film the viewer
+said they watched — because nothing could give them back. Which sources those
+are is each source's declaration (`readable_back`), never a name here.
 """
 from __future__ import annotations
 
-import json
 import logging
 
-from .. import db, metadata
+from .. import db, metadata, providers
 from ..calendar import share_highlights
 from ..metadata import descriptions
 from ..metadata import labels as title_labels
+from ..metadata import plays as stored_plays
 from ..providers.base import Media, collect_ids, item_key, parse_item_key, resolve_key
 from . import store
 from .store import IDENTITY_COLUMNS, MONTH_RECORD_COLUMNS, USER_RECORD_COLUMNS
@@ -27,22 +34,27 @@ logger = logging.getLogger(__name__)
 # two caches onto (media, match_source, match_id) — see MIGRATION_18 in app/db.py.
 # 4 split the single roster table into month records and user records — see
 # MIGRATION_19. 5 gave every cached row and every sync cursor the SERVICE that
-# reported it — see MIGRATION_22. Version 1, 2, 3 and 4 documents still restore;
-# see _upgrade_legacy for what that takes and what it cannot carry across.
-EXPORT_SCHEMA = 5
-SUPPORTED_EXPORT_SCHEMAS = (1, 2, 3, 4, 5)
+# reported it — see MIGRATION_22. 6 stopped carrying those caches (the watch
+# state, per-season progress and film watches — what the stored plays replaced;
+# a service's plays are read from the service again) and carries the plays only
+# this app holds (`plays`) and the films an open month hides instead. Version 1
+# to 5 documents still restore; see _upgrade_legacy for what that takes and what
+# it cannot carry across — a version-5 document's caches are dropped as caches.
+EXPORT_SCHEMA = 6
+SUPPORTED_EXPORT_SCHEMAS = (1, 2, 3, 4, 5, 6)
 
-# The service every row in a pre-5 document came from. Nothing else has ever
-# written the tracker's caches, so this is a statement of fact rather than a
-# guess — the same one MIGRATION_22 writes into a live database, deliberately, so
-# a backup and a database of the same vintage come out the same.
-_LEGACY_SOURCE = "trakt"
+# The tables a document before 6 carried that held nothing but a copy of what a
+# service had said — the watch state, per-season progress and film watches. Their
+# rows are DROPPED from such a document rather than restored: the stored plays
+# replaced them, and a service's plays are read from the service again.
+_CACHE_TABLES = ("distrakt_watch_state", "distrakt_show_progress", "distrakt_movie_watches")
 
-# The tables that hold nothing but a cache of a provider's own answers. A legacy
-# document's copies of these are DROPPED rather than migrated: their rows are
-# keyed on the provider's id and carry no shared id to re-key from, and the next
-# tracker load re-fetches them anyway.
-_CACHE_TABLES = ("distrakt_show_progress", "distrakt_movie_watches")
+# Where a document carries the plays only this app holds: a section of its own,
+# not a table — a restore ADDS them (by each play's own id, so restoring twice
+# adds nothing) rather than replacing anything, and leaves every play a service
+# reported alone.
+_PLAYS = "plays"
+_PLAY_FIELDS = ("source", "play_id", "media", "title_key", "season", "number", "watched_at")
 
 # (table, columns-excluding-user_id). The export lists rows verbatim so an
 # export -> restore round trip is an identity; restore always writes user_id from
@@ -63,20 +75,17 @@ _EXPORT_TABLES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("distrakt_prompt_dismissals", (*IDENTITY_COLUMNS, "season", "created_at", "kind",
                                     "covered_json")),
     # THE QUESTIONS STILL OUTSTANDING, and they are backed up because they CANNOT
-    # BE REBUILT. The plays behind them never reach storage at all (watch_history's
-    # _PLAYS is in-memory by design), so a restore without these is a tracker that
+    # BE REBUILT. The plays behind them were acted on when the questions were
+    # written (watch_plays.fresh), so a restore without these is a tracker that
     # has quietly forgotten every question the viewer had not got round to
     # answering, with nothing anywhere to raise them again until the show is
     # watched some more. A handful of rows against losing them for good.
     ("distrakt_open_prompts", (*IDENTITY_COLUMNS, "season", "number", "title",
                                "ids_json", "watched_at", "created_at")),
-    # `play_counts_json` is DELIBERATELY not here — see the declaration in
-    # tests/distrakt/test_backup.py and the reasoning in tests/kernel/test_db.py.
-    ("distrakt_watch_state", ("cursors_json", "beacons_json")),
-    ("distrakt_show_progress", (*IDENTITY_COLUMNS, "season", "source",
-                                "watched_episodes_json", "trakt_id", "simkl_id")),
-    ("distrakt_movie_watches", (*IDENTITY_COLUMNS, "source", "watched_at", "title",
-                                "year", "trakt_id", "simkl_id")),
+    # THE FILMS AN OPEN MONTH HIDES, with the month rows they belong to: the
+    # viewer's own decisions about what a month shows, which nothing could make
+    # again (watch_history.hide_film). A document without them leaves them alone.
+    ("distrakt_month_film_hides", ("month", "title_key", "covered_until", "created_at")),
     # The emoji map travels with the backup: it is the only copy there is now
     # that nothing seeds it, so a restore that dropped it would lose work that
     # cannot be recovered from anywhere else.
@@ -141,7 +150,18 @@ async def export_user_data(user_id: int) -> dict:
                        **({word: row[f"label_{word}"] for word in WORDS_FROM_THE_STORE}
                           if words else {})}
                       for row in rows]
+    doc[_PLAYS] = [{"source": name, **{field: play[field] for field in _PLAY_FIELDS
+                                       if field != "source"}}
+                   for name in _held_here_alone()
+                   for play in await stored_plays.of_source(user_id, name)]
     return doc
+
+
+def _held_here_alone() -> list[str]:
+    """The history sources whose plays nothing but this app holds — what a backup
+    must carry, by each source's own declaration."""
+    return [name for name, source in providers.history_sources().items()
+            if not source.declared.readable_back]
 
 
 def _rekey_roster(doc: dict) -> list[dict]:
@@ -283,23 +303,13 @@ def _split_legacy_roster(doc: dict, upgraded: dict) -> None:
     Each step is applied only to the documents that need it, so a schema-3 backup
     is split without being re-keyed and a schema-1 one gets both.
 
-    The two CACHE tables cannot be re-keyed (they never recorded a shared id for
-    anything) and are dropped from a pre-3 document, with the sync cursor cleared
-    so the next sync re-seeds them from the start of the current month. That is a
-    re-fetch, not a loss: films in months that were already FROZEN live on the
-    month row, which this carries across untouched.
+    Films in months that were already FROZEN live on the month row, which this
+    carries across untouched.
     """
     schema = doc.get("schema")
     rows = list(doc.get("distrakt_shows") or [])
     if schema < 3:
         rows = _rekey_roster(doc)
-        for table in _CACHE_TABLES:
-            upgraded.pop(table, None)
-        if doc.get("distrakt_watch_state"):
-            upgraded["distrakt_watch_state"] = [
-                {**dict(row), "last_synced": None} for row in doc["distrakt_watch_state"]
-                if isinstance(row, dict)
-            ]
     for row in rows:
         if not isinstance(row, dict):
             raise RestoreError("distrakt_shows rows must be objects")
@@ -314,63 +324,17 @@ def _split_legacy_roster(doc: dict, upgraded: dict) -> None:
     )
 
 
-def _name_the_source(upgraded: dict) -> None:
-    """The pre-5 half: every cached row and both stored blobs gain their service.
-
-    A pre-5 document's rows are all Trakt's, so this NAMES what was already true
-    rather than choosing anything. It is done here as well as in MIGRATION_22
-    because a document is not a database and neither form can call the other;
-    when the rule changes, both change.
-    """
-    for table in _CACHE_TABLES:
-        rows = upgraded.get(table)
-        if isinstance(rows, list):
-            upgraded[table] = [
-                {**row, "source": row.get("source") or _LEGACY_SOURCE}
-                for row in rows if isinstance(row, dict)
-            ]
-    states = upgraded.get("distrakt_watch_state")
-    if isinstance(states, list):
-        upgraded["distrakt_watch_state"] = [
-            {"cursors_json": _nest(row.get("last_synced")),
-             "beacons_json": _nest(_parsed(row.get("beacons_json")))}
-            for row in states if isinstance(row, dict)
-        ]
-
-
-def _parsed(document):
-    """A stored JSON blob read back, or None if it is absent or unreadable.
-
-    Unreadable reads as absent for the same reason the loader treats it that way:
-    a beacon is a cache of a service's "something changed" marker, and the cost of
-    dropping one is a single extra call after the restore.
-    """
-    if not document:
-        return None
-    try:
-        return json.loads(document)
-    except (TypeError, ValueError):
-        return None
-
-
-def _nest(value) -> str | None:
-    """One value as the {source: value} document the column now holds."""
-    return None if value is None else json.dumps({_LEGACY_SOURCE: value})
-
-
 def _upgrade_legacy(doc: dict) -> dict:
-    """A schema 1, 2, 3 or 4 document read into the current shape.
-
-    Each half is applied only to the documents that need it, and they are
-    separate because they are separate changes: a schema-4 backup already holds
-    the two record tables and only wants its cached rows named.
-    """
+    """A schema 1 to 5 document read into the current shape: a roster from before
+    4 split into its two record tables, and the caches every document before 6
+    carried dropped as caches (`_CACHE_TABLES`) — the plays a service holds are
+    read from it again, and a restore leaves the stored ones alone."""
     schema = doc.get("schema")
     upgraded = dict(doc)
     if schema < 4:
         _split_legacy_roster(doc, upgraded)
-    if schema < 5:
-        _name_the_source(upgraded)
+    for table in _CACHE_TABLES:
+        upgraded.pop(table, None)
     return upgraded
 
 
@@ -404,6 +368,7 @@ async def restore_user_data(user_id: int, doc: dict) -> None:
         payload[table] = rows
     if "share_highlights" in payload:
         payload["share_highlights"] = _restored_highlights(payload["share_highlights"])
+    plays = _restored_plays(doc.get(_PLAYS))
     titles = _restored_titles(payload)
 
     def _work(conn: db.Connection) -> None:
@@ -450,6 +415,47 @@ async def restore_user_data(user_id: int, doc: dict) -> None:
                                         network=str(row.get("network") or ""), now=now)
 
     await db.transaction(_work)
+    # THE PLAYS ONLY THIS APP HOLDS, ADDED after the tables: through the plays'
+    # own writer (each title registered through the store's one way in, in its
+    # bounded turns), by each play's id — so restoring twice adds nothing — and
+    # history, not news: a restored play raises no question.
+    for source, held in plays.items():
+        await stored_plays.upsert(user_id, source, held, news=False)
+
+
+def _restored_plays(rows) -> dict[str, list[stored_plays.Play]]:
+    """A document's `plays` section, by source — refused where it names a source
+    whose plays are not this app's alone to hold (a service's are read from the
+    service), or a play the store could not hold. None (a document before 6, or
+    one without the section) restores none and leaves the stored plays alone."""
+    if rows is None:
+        return {}
+    if not isinstance(rows, list):
+        raise RestoreError(f"{_PLAYS} must be a list")
+    allowed = set(_held_here_alone())
+    out: dict[str, list[stored_plays.Play]] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            raise RestoreError(f"{_PLAYS} rows must be objects")
+        source = str(row.get("source") or "")
+        if source not in allowed:
+            raise RestoreError(f"a backup's plays come only from this app, not {source!r}")
+        if not row.get("play_id") or not row.get("title_key") or row.get("media") not in ("show", "movie"):
+            raise RestoreError(f"a play in this backup does not say what it is: {row!r}")
+        try:
+            spelled = parse_item_key(str(row["title_key"]))
+        except ValueError:
+            raise RestoreError(f"a play in this backup names no title: {row!r}") from None
+        # The key is a shared id in its own space ("movie:tmdb:603" is tmdb 603),
+        # which is what the store registers the title by on an instance that has
+        # never seen it.
+        out.setdefault(source, []).append(stored_plays.Play(
+            str(row["play_id"]), str(row["media"]),
+            None if row.get("watched_at") is None else int(row["watched_at"]),
+            ids={spelled.match_source: spelled.match_id}, title_key=str(spelled),
+            season=None if row.get("season") is None else int(row["season"]),
+            number=None if row.get("number") is None else int(row["number"])))
+    return out
 
 
 # The id columns a restored row may carry, and the id space each is in.
@@ -462,9 +468,9 @@ def _restored_titles(payload: dict[str, list]) -> dict[str, tuple[str, dict]]:
     """{key a restored row is filed under: (media, every id those rows state)}.
 
     A FEATURED SHOW is filed by its title key alone (share_highlights.title_key),
-    and that key is a shared id in its own space — "show:tmdb:1396" is tmdb
-    1396 — so it is registered by the id it spells, beside whatever the tracker's
-    own rows state of the same title."""
+    and so is a film a month hides; that key is a shared id in its own space —
+    "show:tmdb:1396" is tmdb 1396 — so it is registered by the id it spells,
+    beside whatever the tracker's own rows state of the same title."""
     out: dict[str, tuple[str, dict]] = {}
     for rows in payload.values():
         for row in rows:
@@ -475,7 +481,10 @@ def _restored_titles(payload: dict[str, list]) -> dict[str, tuple[str, dict]]:
             for column, name in _RESTORED_IDS.items():
                 if row.get(column) not in (None, ""):
                     held.setdefault(name, row[column])
-    for row in payload.get("share_highlights") or []:
+    for row in [*(payload.get("share_highlights") or []),
+                *(payload.get("distrakt_month_film_hides") or [])]:
+        if not isinstance(row, dict):
+            continue
         try:
             spelled = parse_item_key(row.get("title_key"))
         except ValueError:

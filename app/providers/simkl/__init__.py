@@ -12,15 +12,15 @@ every caller that writes it is saying "Simkl could not answer".
 """
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timezone
 
 from ...config import Settings
 from ...endpoints import Endpoint
 from .. import register
 from ..base import (EPISODE_KEEPING, EPISODE_LISTING, SEASON_KEEPING, TITLE_KEEPING,
-                    Capabilities, DrawnFrom, Media, Reach, Record, SearchCatalogue, SearchPage,
+                    Capabilities, DrawnFrom, HistoryDeclaration, Media, Reach, Record, SearchCatalogue, SearchPage,
                     SeasonsAnswer, Source, StoreColumns, TitleFacts, Video)
-from . import by_id, calendar, detail, search, sync, titles, watchlist
+from . import by_id, calendar, detail, history, search, sync, titles, watchlist
 from .transport import SimklBlockedError, SimklError, SimklRateLimitError
 
 __all__ = ["SimklError", "SimklRateLimitError", "SimklBlockedError"]
@@ -37,14 +37,25 @@ class _SimklSyncPort:
     actually the thing that gets called.
     """
 
+    # NOT A LOG: Simkl's library keeps ONE date per episode, so it can say an
+    # episode was watched and never how often. Its placeholder for "I don't
+    # remember when" is any timestamp before sync.UNREMEMBERED_BEFORE (Simkl's own
+    # documented reading), read from there as an instant.
+    history = HistoryDeclaration(
+        keeps_play_log=False, has_remote_pass=True, readable_back=True,
+        unknown_before=int(datetime.fromisoformat(sync.UNREMEMBERED_BEFORE)
+                           .replace(tzinfo=timezone.utc).timestamp()))
+
+    async def pass_history(self, settings: Settings, sink, kept, *, mode):
+        """app/providers/base.py's HistoryPassPort — history.py's to run."""
+        return await history.pass_history(settings, sink, kept, mode=mode)
+
+    async def reread_title(self, settings: Settings, sink, kept, *, media: str, own_id: str):
+        """app/providers/base.py's HistoryPassPort — history.py's to run."""
+        return await history.reread_title(settings, sink, kept, media=media, own_id=own_id)
+
     async def fetch_last_activities(self, settings: Settings) -> dict:
         return await sync.fetch_last_activities(settings)
-
-    async def fetch_history(self, settings: Settings, start_at: str | None = None) -> list[dict]:
-        return await sync.fetch_history(settings, start_at=start_at)
-
-    async def fetch_progress_details(self, settings: Settings, show_ids):
-        return await sync.fetch_progress_details(settings, show_ids)
 
     async def fetch_library(self, settings: Settings, *, start_at: str | None = None,
                             activities: dict | None = None, since: dict | None = None):
@@ -75,12 +86,6 @@ class _SimklSyncPort:
     async def fetch_watched_progress(self, settings: Settings,
                                      since_days: int | None = None) -> list[dict]:
         return await sync.fetch_watched_progress(settings, since_days=since_days)
-
-    def watched_progress_from(self, events: list[dict]) -> list[dict]:
-        return sync.watched_progress_from(events)
-
-    def movie_plays_from(self, events: list[dict]) -> list[dict]:
-        return sync.movie_plays_from(events)
 
 
 class _SimklCalendarPort:

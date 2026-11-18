@@ -22,10 +22,10 @@ from datetime import date
 
 from .. import register
 from ..base import (EPISODE_KEEPING, EPISODE_LISTING, SEASON_KEEPING, TITLE_KEEPING,
-                    Capabilities, Media, Reach, Record, SearchCatalogue, SearchHit,
-                    SearchPage, SeasonsAnswer, Source, StoreColumns, TitleFacts, Video,
+                    Capabilities, HistoryDeclaration, Media, Reach, Record, SearchCatalogue,
+                    SearchHit, SearchPage, SeasonsAnswer, Source, StoreColumns, TitleFacts, Video,
                     status_spoken)
-from . import calendar, detail, sync, watchlist
+from . import calendar, detail, history, sync, watchlist
 from .transport import TraktError, TraktRateLimitError
 
 __all__ = ["TraktError", "TraktRateLimitError"]
@@ -218,14 +218,23 @@ class _TraktSyncPort:
     at import would quietly become a second, unpatchable reference.
     """
 
+    # A LOG: every viewing is a history entry of its own, with an id of its own,
+    # and every one can be read back. A play Trakt was told about with no day is
+    # dated 1970 (measured: 7 of one viewer's 26,353), so anything before 1971 is
+    # "watched, day unknown" — no real play predates the service by forty years.
+    history = HistoryDeclaration(keeps_play_log=True, has_remote_pass=True,
+                                 readable_back=True, unknown_before=31_536_000)
+
+    async def pass_history(self, settings: Settings, sink, kept, *, mode):
+        """app/providers/base.py's HistoryPassPort — history.py's to run."""
+        return await history.pass_history(settings, sink, kept, mode=mode)
+
+    async def reread_title(self, settings: Settings, sink, kept, *, media: str, own_id: str):
+        """app/providers/base.py's HistoryPassPort — history.py's to run."""
+        return await history.reread_title(settings, sink, kept, media=media, own_id=own_id)
+
     async def fetch_last_activities(self, settings: Settings) -> dict:
         return await sync.fetch_last_activities(settings)
-
-    async def fetch_history(self, settings: Settings, start_at: str | None = None) -> list[dict]:
-        return await sync.fetch_history(settings, start_at=start_at)
-
-    async def fetch_progress_details(self, settings: Settings, show_ids) -> dict:
-        return await sync.fetch_progress_details(settings, show_ids)
 
     async def fetch_play_counts(self, settings: Settings):
         """app/providers/base.py's PlayCountPort, which this port also satisfies.
@@ -241,12 +250,6 @@ class _TraktSyncPort:
     async def fetch_watched_progress(self, settings: Settings,
                                      since_days: int | None = None) -> list[dict]:
         return await sync.fetch_watched_progress(settings, since_days=since_days)
-
-    def watched_progress_from(self, events: list[dict]) -> list[dict]:
-        return sync.watched_progress_from(events)
-
-    def movie_plays_from(self, events: list[dict]) -> list[dict]:
-        return sync.movie_plays_from(events)
 
 
 class _TraktWatchlistPort:

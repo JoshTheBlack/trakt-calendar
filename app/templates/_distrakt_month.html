@@ -28,6 +28,7 @@
 
 {#- The questions stand on an otherwise empty month: they come from viewing,
     not from anything the month holds. -#}
+{%- for question in replacing or () %}{{ row.replace_row(question) }}{% endfor %}
 {%- for ask in asks %}{{ row.ask_row(ask) }}{% endfor %}
 
 {%- if not sections and not films %}
@@ -91,6 +92,8 @@
 {{ modals.all(catalogue_sources, as_finished, film_day, film_max, month_query, oob=true) }}
 {% endif %}
 {#- The Import button's state is the month's: whether it has had anything
-    imported yet (see _distrakt_import.html). -#}
-{{ imports.button(month_query, import_due, oob=true) }}
+    imported yet, and whether the month is over and draws Backfill instead (see
+    _distrakt_import.html). -#}
+{{ imports.button(month_query, import_due, past=as_finished, oob=true) }}
+{% include '_distrakt_naming.html' %}
 {{ toast.flash(message, message_ok) }}

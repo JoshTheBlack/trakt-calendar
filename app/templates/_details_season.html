@@ -21,9 +21,11 @@
 
    Context it reads: `d` (one source's detail answer, already scoped to `season`
    by the provider), `media`, `season` (already reconciled by
-   app/details_panel.py) and `progress` — this viewer's own record of the season,
-   or nothing. Given none, the rows are the plain num/title/rating/date. #}
+   app/details_panel.py) and `progress` — this viewer's own record of the season
+   (or, for a film, its plays), or nothing. Given none, the rows are the plain
+   num/title/rating/date. #}
 {% import '_source_logo.html' as src with context %}
+{% import '_plays.html' as playlist %}
 
 {# ONE TICK. A link where the row carries an id for that service and plain text
    where it does not, because a tick is what you press to go and correct the count
@@ -80,6 +82,11 @@
 <div class="details-overview season">{{ d.season_overview }}</div>
 {% endif %}
 
+{#- A FILM THIS VIEWER HAS WATCHED says how many times, and when: for a film the
+    surface hands `progress` as its plays (episode_progress.for_film), and none
+    where it was never watched. -#}
+{% if media == 'movie' and progress %}{{ playlist.film_watched(progress) }}{% endif %}
+
 {% if d.cast %}
 <div class="details-section-title">🎭 Cast</div>
 <div class="cast-grid">
@@ -120,6 +127,8 @@
         <span class="ep-num">E{{ '%02d' | format(ep.number | int) }}</span>
         <span class="ep-title">{{ ep.title }}
             {%- if ep.mark_label %} <span class="ep-place">{{ ep.mark_label }}</span>{% endif %}</span>
+        {%- set played = progress.plays(ep.number) if progress else none %}
+        {%- if played %}{{ playlist.plays_menu(played, 'epPlays-' ~ season ~ '-' ~ loop.index) }}{% endif %}
         {#- WHO WAS ASKED, on every row. The ticks beside it say who answered
             yes; without this, "the other service does not have this episode" and
             "the other service was never asked" look the same. -#}

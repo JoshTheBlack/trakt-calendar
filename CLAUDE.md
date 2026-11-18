@@ -37,7 +37,10 @@ by exact type match. It is CSRF defence-in-depth behind the session cookie's
 text/plain, so the check makes that POST unreachable. Do not re-check it in a
 route, and do not call `await request.json()` in one — `authz.json_body()` is
 the shared guard (413 over the size cap, 400 malformed, 400 non-object), and
-`authz.error()` is the refusal shape the front end reads.
+`authz.error()` is the refusal shape the front end reads. Its cross-origin refusal
+is a 4xx no page draws (htmx swaps none), so a page open on another host than the
+configured public base URL is TOLD before it saves: the Settings panel asks
+`authz.refused_page_origin` and says where saving works.
 
 **The Content-Security-Policy is strict on script AND style, and it is enforced.**
 `app/csp.py` owns it; `content_security_policy` in `app/main.py` sets it on every
@@ -304,7 +307,7 @@ at once outside a request. Every starter of background work a request reaches
 goes through it — a stale week's refill, a pending answer's follow-up, the
 enrichment drain a fill asks for, the title store's refresh after a view, a
 page's network-logo warm-up, a share page's poster warm, a lapsed library read,
-TMDB's season-premieres worker — each checking again as it starts what it
+TMDB's season-premieres worker, a tracker viewer's history passes — each checking again as it starts what it
 checked before. Started during the page, they ran beside it: a filter save's
 logo look-ups ran beside its 718-card render. The tracker's watchlist pass is
 the one exception and says why: it rides on Starlette's background task, which
@@ -625,9 +628,9 @@ SERVICE — an outbound button — reads EVERY id the store knows, the services'
 included (`identity.every_id`; a calendar listing's `Record.known_ids`), and those
 never enter the ids a card is keyed by: a service's own id is that service's to
 state. ONE THING OUTRANKS THAT for the
-watch tracker: a service's play or library entry lands on the tracked title
-holding THAT SERVICE'S OWN id, when exactly one does
-(`watch_history._tracked_by_own_id`), because a service re-points its shared ids
+watch tracker: a service's play lands on the tracked title holding THAT
+SERVICE'S OWN id, when exactly one of the titles a reader asks about does
+(`watch_history._owned_by`), because a service re-points its shared ids
 and never its own — Simkl moved The Great British Bake Off between TMDB's two
 titles, and its episodes stopped reaching the season the tracker held. THE STORE
 FOLLOWS THE SAME OWN ID, BY THE SERVICE'S OWN ANSWER: a description — the
@@ -699,6 +702,219 @@ kept whole and nothing reads (`tables.RETIRED`, dropped in a later release once 
 production copy has been checked against them), and
 tests/metadata/test_conversion_agreement.py holds its frozen fold and the live
 writers to the same rows on the same input.
+
+**Every play a history source reports is ONE ROW, written by one of TWO writes.**
+`app/metadata/plays.py` owns `watch_plays` (migration 52): a source's own spelling
+of the play (`play_id`, the unique key, so every import is idempotent), the title
+store's key plus the coordinate — never a required `episodes` row — the source's
+own id for the title (`own_id`, NULL for a source with none), and the date
+(NULL is "day unknown": `plays.known_date` is the ONE place a source's placeholder
+becomes no date, by what the source declares). `upsert` and `replace_titles` (a
+title's plays for one source made exactly these, by own id) are the writes; a
+sweep, a mark and a scrobble are callers. The one delete a viewer makes of a
+single play is `remove_held` — the details panel's ✕, by title and instant —
+and it refuses any source whose plays are read back from its service
+(`readable_back`): only the app's own may be taken back here. Both register every title through
+`metadata.plan_registering` — a play the service named by its own id files where
+the store files that ENTRY (`Registering.entry`, the listing rule: shared ids
+naming another title taught to neither) and its entry is filed in `service_ids`
+— decide before the lock in bounded turns (`TURN_PLAYS`, a title never split),
+write a fixed number of statements a turn, and WRITE ONLY WHAT WOULD CHANGE: an
+unchanged import takes no turn at all. `fresh` (news the tracker has not acted
+on) is set only when the caller says the write is news AND a play was inserted
+or its date moved later, and never cleared there. A play is a holder: a re-key
+moves it (title_key is not in its unique key, so nothing collides) and
+`merge.entry` moves a service's plays with its entry, by own id. AN ENTRY THAT
+IS ONE SEASON OF ITS TITLE (Simkl's anime) is filed in the TITLE's numbering —
+the coordinate the service states, else the season the store names
+(`descriptions.named_seasons`) — and where neither is known and the entry is not
+its title's group, HELD with no season, drawn and counted nowhere, until
+`descriptions.write_named` learns it (`plays.refile_named`, reading the entry's
+own coordinate back from `providers.entry_play_id`'s spelling, which every port
+spells its plays with). WHETHER AN ENTRY IS ITS TITLE'S GROUP CAN CHANGE AFTER:
+both merges end by deciding again every play of the entries whose standing they
+changed (`plays.redecide_entries`), in both directions — and a re-key keeps
+which season each entry is (`merge._named_marks`: the entry's own word, often on
+a season row with nothing else on it). WHICH SOURCES' PLAYS MAY
+BE STORED is `providers.history_sources` — every service whose sync port reads a
+person's viewing, as its port's `HistoryDeclaration` says (a log or a stand-in, a
+remote pass or none, readable back or held here alone, where its placeholder
+dates end), plus `LOCAL_HISTORY`, the app's own — and an unknown name is
+`UnknownHistorySource`, never a fallback. `watch_sweeps` (a remote source's
+passes) and `distrakt_month_film_hides` (a film taken off an open month: a
+removal deletes no play, of any source) arrive in the same migration;
+`tests/metadata/test_plays.py` holds the writes.
+
+**A source's stored plays are kept current by its PORT's pass, at most hourly,
+started by the viewer's own page loads — never a timer.** `app/distrakt/
+history_passes.py` decides which pass and when; the PORT decides what a pass is
+(`base.HistoryPassPort`: `app/providers/trakt/history.py`, `app/providers/
+simkl/history.py`), writes through a sink made for that one pass (`HistorySink`,
+`history_passes._Sink`), and keeps what it needs between passes in
+`watch_sweeps.port_json`, which nothing else reads. THREE MODES (`base.PassMode`).
+FIRST: the whole history, RESUMABLE, behind the page and never waited for — the
+snapshot the next pass compares with (Trakt's gate and BOTH play-count sweeps,
+Simkl's activities) taken BEFORE the first page; Trakt asks every page by
+INSTANT (`end_at`, MEASURED inclusive), never by page number, so a play removed
+mid-read skips nothing, an instant larger than a page is paged within, and a cut
+resumes at the oldest stored instant. NEWS: GATED (one call when nothing moved),
+and a tracker month waits for it; Trakt reads its log from the newest stored play
+less a day, then compares the count sweeps with the PREVIOUS sweep — never with
+the stored plays: Trakt's counter is permanently off for some titles — and each
+title whose count moved has its own history REPLACE its plays (a removal, a
+backdated add); Simkl reads only the lists that moved, each from its own stamp,
+replaces every title they name whole, and finds removals with the ids-only
+listing. WHOLE ("Re-read my whole history" in the tracker's settings): read whole
+into memory, then stored as exactly that — cut short, nothing changed. A FIRST or
+WHOLE read SAYS HOW FAR IT HAS GOT (`HistorySink.reading`, per page — distinct
+plays, the oldest instant reached), held in process beside the passes
+(`history_passes.progress`, kept ten minutes after it ends) and drawn under the
+button by a block that asks for itself every two seconds while one runs and stops
+when none does (`tracker_settings.status_lines`, with a quip). AND ONE
+TITLE (`HistoryPassPort.reread_title`, through `history_passes.reread_title`):
+what an add and "work this out again" wait for — Trakt's title history replacing
+its plays (which is how a date a bulk import stuck is put back), Simkl's NEWS
+pass made whatever the hour; news, and it moves no clock. ONE PASS AT
+A TIME PER (viewer, source) (`_running`), the title re-read included — the plays
+writer's no-turn-when-unchanged shortcut decides outside the writer queue and
+relies on it; a second visit joins a NEWS pass and never waits for a FIRST or
+WHOLE one. A LIBRARY READ IS WHERE REMOVAL MARKS LEARN WHAT A LIBRARY HOLDS
+(`HistorySink.listed` into app/distrakt/removals.py): titles a delta names clear
+their mark, and the ids-only listing of the whole library also marks. A PASS SPENDS AT
+MOST HALF A PERSON'S TRAKT READS (`trakt/history.py`'s pass pacer, half of
+`transport.GET_LIMIT` and of its burst); Simkl's calls are one at a time and its
+`400 max_items` a failed read (sync.read_whole_library). `fresh`: a NEWS pass
+writes news, a WHOLE one history, a FIRST one history except plays from the day
+the tracker's old cursor had reached (`distrakt_watch_state.cursors_json`). A
+whole read naming NONE of the stored titles removes nothing (`_Sink.
+retire_absent`), and a different account linked at a service is never read over
+the stored one. THE TRIGGER is `app/distrakt/history_trigger.py`, PURE ASGI between
+perftrace and after_response: a 200 HTML GET that is not an htmx fragment, for a
+viewer with tracker access that the page's own access check left on the request
+state, calls `start_due`, which starts a check behind the answer unless the
+viewer's in-process quiet time says nothing is owed. MEASURED on a copy of dev,
+user 1: Trakt's first read 94 s at the half-budget pace, 122 requests (113 pages,
+26,357 plays); the next pass 1 request, 10 past the gate; cut inside a 38-play
+instant and resumed, nothing missed; Simkl's first pull 2 requests, 2.3 s, 19,354
+plays.
+
+**The tracker reads the stored plays, for the titles a reader names, and acts on
+what is fresh once.** `app/distrakt/watch_history.py` owns the reading, and makes
+no call and writes no service's play. `load_state` takes the titles it is asked
+about — REQUIRED, never every play (26k for one viewer) — and builds the one
+in-memory shape every pure reader reads (watched_map, season_completed_map,
+movies_in_range, ...), on a worker thread (db.run): each episode's latest play
+per source, and beside it EVERY PLAY (`plays`, read by `season_plays`; a film's
+by `film_plays`, a film named among the titles read whole) — how many times and
+on which days, and where a re-watch began, are questions the latest cannot
+answer, and the floor cuts both alike. HOW MANY TIMES is `times_watched`: within
+one source that logs each viewing, ONE VIEWING LOGGED TWICE COUNTED ONCE — a play
+within `SAME_VIEWING_SECONDS` (an hour) of the one before it, mostly a scrobble
+and then a "watched" mark (MEASURED: 1,129 of one viewer's repeats); across
+sources, VIEWINGS ON THE SAME DAY OF THE VIEWER'S ARE ONE (each day counts the
+most any one source logged on it, and the days add up — a 2013 play at one
+service and a 2026 one at another are twice); a library date never adds. Every details panel
+draws it (`episode_progress`'s `Plays`: ×N and
+a `popovertarget` list of every play, its day and source, a library date labelled
+as one, the app's own named by its history source) for any title the viewer
+watched, tracked or not — the rankings board's too, through its one adapter
+(`ranker/imports.viewer_plays`), for an account with the tracker. A SEASON'S FINISH DAY
+IS WHEN IT BECAME WHOLE (`became_whole`, the one rule `season_completed_map` and
+`season_dates_by_source` both read): from a log, the latest of its episodes'
+FIRST plays — inside the viewer's floor where one is set — so a finale watched
+again no longer moves the month a season is recorded on (266 of one viewer's
+1,941 seasons did); a season no log dated keeps the finale's day, the limit of a
+record holding one (latest) date per episode. Frozen months are snapshots and
+never move. THE RE-WATCH QUESTION OFFERS EVERY RUN (`passes`, read UNFLOORED,
+since its answer is the floor): a log is cut where a play goes back onto an
+episode its run already holds — out-of-order viewing is one run, a single
+replayed episode a run of its own, one viewing logged twice within the hour
+neither, and a cut stands only where the run it interrupted or the run it began
+is WHOLE (every episode that log holds), so episodes replayed on the way through
+a first viewing fold back into it — per source, never interleaved; a season only a log-less source holds
+keeps the order test (its last drop), at most two runs. One radio per run plus
+"Start fresh from today", nothing pre-chosen, `required`; the radio's value is
+the run's first day and IS the `history_from` written, and a run holding every
+episode files the season as finished on the month being looked at
+(`routes._rewatch_question` reads that back from the history under the floor it
+chose; an answer naming no run is asked again). A PLAY'S DAY IS THE
+VIEWER'S on every reader (`local_day` — the per-service days and the floor
+included; a day cut from the UTC instant drew an evening's season finish a day
+late beside its own "finished"). A SOURCE WHOSE FIRST READ HAS
+NOT FINISHED (`watch_sweeps.completed_at` NULL, or no row) is read from the
+tables the plays replaced, which nothing writes any more and which go in the
+deferred-drop release; the app's own plays (`LOCAL_HISTORY`), which no pass
+reads, are always read from their plays. A source read whole SPEAKS about a title
+it holds a play of — every season asked about gets its zero — and a play-log
+source about one whose record carries its own id too; a library-date source
+(Simkl) does not speak about a title it holds nothing of, and the module says
+the price. `current_state` is a page's read: `history_passes.ensure_current`
+first (waited for; `force` is Refresh and the freeze — a closed month's films are
+never recomputed, so the freeze owes a pass whatever the hour), then the state,
+the viewer's floors applied. `history_sources(settings, user)` is the per-account
+answer to which sources count: the linked services in the viewer's order, then
+the app's own where it holds a show's play. THE FRESH PLAYS (`watch_plays.fresh`)
+replace the in-memory plays a sync used to hand over: `fresh_plays` reads them,
+keyed as the tracker files their titles, and `lifecycle.reconcile_history`
+writes the questions they raise and clears them IN ONE TRANSACTION
+(`settle=`; `store.open_prompts_in`), so a failure before it commits raises them
+again — and raising one again changes nothing (an open question keeps its play, a
+refusal covers what it answered, an answered one is placed). A FILM ADDED BY HAND
+IS THE APP'S OWN PLAY (`record_film`, named by the film and its instant so a re-add on the same day is
+the same play, its words seeding the store);
+TAKING ONE OFF A MONTH DELETES NO PLAY OF ANY SOURCE: an open month hides the
+plays up to now (`distrakt_month_film_hides.covered_until`, `hide_film`) and a
+later play in the month shows it again; a frozen month edits its own list. A
+PAST MONTH'S ⤓ BACKFILL (`app/distrakt/backfill.py`, in the Import button's
+place) IS THE SAME READING FOR ONE MONTH: `finished_in` decides, unfloored, by
+`season_completed_map` and `primary_count` — a later run of `passes` holding the
+whole season is a re-watch, unticked, and two in one month are one record — and
+the press surveys again and writes only the ticked ADDRESSES, so there is no
+stored plan, it calls no service for a history and it writes no play. A FILM
+FROZEN ONTO A MONTH UNTITLED (nobody had described it yet) IS A GAP, NOT A WORD:
+a closed month queues its rows for description as it is drawn, names its films
+from the store first (`film_snapshots.name_month`), and while it draws one
+untitled it asks every few seconds whether it has been named
+(`/distrakt/fragments/naming`, a timer of `NAMING_TRIES` asks and no script),
+fetching itself again once it has — MEASURED in all three engines, named on the
+page 3.5–4 s after it opened. A
+BACKUP (schema 6) carries the plays only this app holds (each source's
+`readable_back`) as a section restored by upsert — twice adds nothing — and the
+hides with the month rows; a service's plays are never in it and a restore leaves
+them alone.
+
+**Deleting a stored history is only ever the viewer's own act, pressed twice;
+unlinking stops every call and deletes nothing unless asked.** Three ways in, one
+delete (`app/distrakt/history_forgetting.py`'s `forget`): the account page's unlink
+with "also delete my <service> watch history here" ticked; the tracker's Replace
+question; and "Forget <service>'s history" in its settings for an unlinked
+service. EACH IS TWO PRESSES (`app/auth/second_press.py`): the first writes
+nothing and is answered with `_second_press.html`'s dialog carrying a token sealed
+for exactly that question — viewer, act, service, its accounts and the count shown
+— and only a request carrying the token acts, read against what is true NOW (a
+count that moved is asked again). The unlink route reads any request carrying a
+`forget:` box as a first press, whatever else it carries, so no one request both
+asks and deletes (tests/auth/test_unlink_and_forget.py, mutation-checked). AUTH
+NAMES NO FEATURE: what an unlink leaves is DECLARED INTO
+`app/auth/unlink_consequences.py` (held / stop / forget) and app/main.py registers
+the tracker's; `identities.unlink_identity` — every unlink, the admin's too —
+calls each declaration's `stop`, which stops a running pass
+(`history_passes.stop`). The delete runs in bounded turns of ONE statement
+(`metadata.plays.forget`, rows read before the lock), then one last fixed turn
+taking the source's pass row, its old cursor and its old record
+(`history_passes.drop_sweep`, `watch_history.forget_old_record`) — the old record
+too, or a source with no pass row would be read from it again; it holds the source
+(`history_passes.forgetting`) so no pass writes meanwhile, and cut short it leaves
+the rest for the next press. MEASURED on a copy of dev: 26,362 plays in 0.39 s,
+27 turns, median 6.8 ms and at most 92 ms each. A DIFFERENT ACCOUNT linked at a
+service than its history was read from (`watch_sweeps.account_id`, its name kept
+in `account_label`) is WITHHELD (`history_passes.withheld`): no pass, no title
+re-read, no tracker port (`watch_history.tracker_ports`), so its old plays read as
+an unlinked source's, until the Replace question — drawn on every month, and as
+the month itself when no source is left to read — is answered. Relinking the SAME
+account is the ordinary news pass. Trakt's terms ask that access stops when
+authorization is withdrawn; it does, and keeping what was already read is the
+viewer's choice, with Forget beside it.
 
 **The calendar cache stores the UNFILTERED window once per (endpoint, 7 days),
 holding EVERY source's records as ROWS.** There is no stored window object: a
@@ -1191,7 +1407,14 @@ included, since each is its own upstream call — BEFORE `detail_source.choose`,
 takes the picture and the outbound links from the month's airing, never from the
 request. "Nothing describes this" and "this link does not show that" are one
 refusal, so a stranger cannot probe what the owner's calendar contains. It is not
-a flag a caller passes; a second public details route calls that function.
+a flag a caller passes; a second public details route calls that function. THE
+OWNER'S TICKS IT DRAWS ARE TICKS AND NOTHING MORE (`_owner_progress`): for any
+title the view shows that the owner has watched, tracked or not, read locally from
+their stored plays and asking nobody, behind the owner's `share_watch_history`
+switch — and built with `episode_progress.for_season(..., plays=False)`, so the
+record holds no count of how many times and no day for the template to draw (a
+film, which has no ticks, draws nothing). `plays` is a keyword with no default:
+every caller says which it is.
 
 **A calendar day that arrives late is drawn whole by the server.** `calendar_day`
 in `app/calendar/routes.py` renders it through the shell's own partials, from the
@@ -1307,7 +1530,7 @@ entries, never all, and a listing filed in a window no coverage row speaks for
 would never be read and would be taken off unseen by its own window's fill.
 
 **JavaScript is for what ONLY JavaScript can do, and the floor is MEASURED.**
-The whole first-party surface is **791 code lines across 16 .js files, 27 lines
+The whole first-party surface is **779 code lines across 16 .js files, 27 lines
 of inline `<script>` and NO inline `on*=` handlers** — the inline figure is
 every non-blank line inside the two blocks `csp.INLINE_BLOCKS` names
 (`_nav_head.html`'s 3, `error_lobby.html`'s 24), counted that way so the next
@@ -1321,7 +1544,9 @@ server answers with, and 708 when a dialog the server opens stopped being opened
 again by every later swap once it had been closed (static/js/ui.js takes
 `data-open-modal` off as it acts on it), and 712 when choosing a video from the
 details panel's menu began closing the menu (static/js/ui.js), and 791 when signing
-in with a passkey arrived (static/js/passkey.js, 79) — counted as the non-blank,
+in with a passkey arrived (static/js/passkey.js, 79), and 779 when the tracker's
+re-watch question became one radio per run and its date presets went with the
+field they filled — counted as the non-blank,
 non-comment lines of those 16 files, the vendored `htmx-json-enc.js` not among them; from 4,024 lines when the audit began, and from
 1,213 / 26 / 30 at its last conversion. The WATCH TRACKER has no script of its
 own at all. Those three numbers are the point of this paragraph: they are what
@@ -1402,8 +1627,8 @@ rather than what was hoped for:
   - the clipboard;
   - the browser's credential API — a passkey is made and used on the device, and
     only script in the page can ask the device for it (static/js/passkey.js);
-  - input with no declarative form: a modifier-click range, a ten-key sequence,
-    a run of taps, and a button that has to write a value into another field;
+  - input with no declarative form: a modifier-click range, a ten-key sequence
+    and a run of taps;
   - putting a `<dialog>` into the TOP layer when the server delivered it with
     nobody pressing anything — the `open` attribute makes a NON-modal one and
     there is no attribute for the other kind;

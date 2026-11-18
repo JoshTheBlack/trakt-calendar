@@ -263,7 +263,9 @@ class TypedPickTests(AddFlowTestCase):
         resp = self.add("/api/distrakt/add-movie", {
             "t": HEAT_KEY, "watched_on": "2026-01-05", "title": "Not Heat", "year": 2099})
         self.assertEqual(resp.status_code, 200, resp.text[:300])
-        watch, = asyncio.run(watch_history.load_state(self.user_id))["movies"].values()
+        from zoneinfo import ZoneInfo
+        watch, = asyncio.run(watch_history.films_in_month(self.user_id, "2026-01",
+                                                          ZoneInfo("UTC")))
         self.assertEqual((watch["title"], watch["year"]), ("Heat", 1995))
 
     def test_a_stored_show_key_is_not_a_film(self):

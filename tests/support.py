@@ -24,7 +24,7 @@ import re
 import shutil
 import threading
 import unittest
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from html import unescape
 from pathlib import Path
 from typing import NamedTuple
@@ -973,14 +973,10 @@ class RewatchPrompt:
     _OPEN = re.compile(r'<dialog id="rewatchModal"[^>]*data-open-modal')
     _FINISHED = re.compile(r"Your history says you finished (.*?) season (\d+)\s*"
                            r"on (.*?)\.</p>", re.S)
-    _FROM = re.compile(r'id="rewatchFrom"[^>]*value="([^"]*)"')
-    _PRESET = re.compile(r'data-fill-value="([^"]*)"')
-    # A preset carries its DAY and no longer its spelling: pressing one fills the
-    # field, and the field asks the server what the button should say.
-    _ASKS_LABEL = re.compile(r'id="rewatchFrom"[^>]*hx-get="([^"]*)"', re.S)
-    _SUBMIT = re.compile(r'id="rewatchSubmit".*?>(.*?)</button>', re.S)
-    _EPISODE = re.compile(r"<li>S\d+E(\d+)\s*<span class=\"rewatch-when\">([^<]*)</span>")
+    _CHOICE = re.compile(r'<input type="radio" name="history_from" value="([^"]*)"'
+                         r'([^>]*)>\s*<span>(.*?)</span>\s*</label>', re.S)
     _POST = re.compile(r'hx-post="([^"]*)"')
+    _VALS = re.compile(r"hx-vals='([^']*)'")
 
     def __init__(self, html: str):
         self.html = html
@@ -988,14 +984,6 @@ class RewatchPrompt:
     @property
     def asked(self) -> bool:
         return bool(self._OPEN.search(self.html))
-
-    @property
-    def label_source(self) -> str:
-        """Where the submit button's wording comes from as the field is typed
-        into. Empty when the field asks nobody, which is the shape this replaced:
-        a date formatter in the browser."""
-        found = self._ASKS_LABEL.search(self.html)
-        return found.group(1) if found else ""
 
     @property
     def title(self) -> str:
@@ -1009,44 +997,146 @@ class RewatchPrompt:
 
     @property
     def finished_on(self) -> str:
-        """The day the previous run ended, as the reader is shown it."""
+        """The day the season became whole, as the reader is shown it."""
         found = self._FINISHED.search(self.html)
         return " ".join(found.group(3).split()) if found else ""
 
     @property
-    def suggested_from(self) -> str:
-        """The day a fresh run is offered from — the date field's own value."""
-        found = self._FROM.search(self.html)
-        return found.group(1) if found else ""
+    def choices(self) -> list[tuple[str, str]]:
+        """(the day the answer sets as the floor, what the reader is shown), one
+        per radio: every run the history holds, then "Start fresh from today"."""
+        return [(value, " ".join(re.sub(r"<[^>]+>", " ", unescape(label)).split()))
+                for value, _attrs, label in self._CHOICE.findall(self.html)]
 
     @property
-    def presets(self) -> list[str]:
-        """The two days either side of the restart, or [] where nothing
-        restarted and the plainer question is asked."""
-        return self._PRESET.findall(self.html)
+    def preselected(self) -> list[str]:
+        """The radios drawn already chosen — none, by design."""
+        return [value for value, attrs, _label in self._CHOICE.findall(self.html)
+                if "checked" in attrs]
 
     @property
-    def episodes(self) -> list[tuple[str, str]]:
-        """(episode number, the day it was watched) for what has been seen since
-        the run turned back."""
-        return self._EPISODE.findall(self.html)
-
-    @property
-    def submit_label(self) -> str:
-        """What the button that starts a fresh run SAYS as the question opens.
-
-        The field arrives pre-filled, so a label that named no day — or named
-        one only after somebody touched the field — was the prompt offering one
-        answer and announcing another."""
-        found = self._SUBMIT.search(self.html)
-        return " ".join(found.group(1).split()) if found else ""
+    def all_required(self) -> bool:
+        found = self._CHOICE.findall(self.html)
+        return bool(found) and all("required" in attrs for _value, attrs, _label in found)
 
     @property
     def resubmit(self) -> str:
-        """Where answering re-posts. Both buttons send the same address: the
-        route that asked IS the add, and it now has the answer it was missing."""
+        """Where answering re-posts: the route that asked IS the add, and it now
+        has the answer it was missing."""
         found = self._POST.findall(self.html)
         return found[0] if found else ""
+
+    def answer(self, value: str) -> dict:
+        """The body the form posts with the radio naming `value` chosen."""
+        found = self._VALS.search(self.html)
+        return {**json.loads(unescape(found.group(1))), "history_from": value}
+
+
+def _epoch_of(watched_at) -> int | None:
+    """A test's watched_at — ISO text, "" for day unknown, or epoch seconds — as
+    the epoch a play stores."""
+    if watched_at in (None, ""):
+        return None
+    if isinstance(watched_at, (int, float)):
+        return int(watched_at)
+    text = str(watched_at)
+    if len(text) <= 10:
+        text += "T12:00:00"
+    moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return int(moment.timestamp())
+
+
+async def mark_swept(user_id: int, source: str, *, account: str | None = None) -> None:
+    """`source`'s first read of `user_id`'s history as finished — from then on the
+    tracker reads that source from its stored plays (watch_history's module
+    docstring), as it does on any instance once its first pass has run.
+
+    Read from the account linked at `source` now, as a real pass is (`account`
+    names another): a row naming a different account than the one linked is the
+    tracker's Replace question, and the source is asked nothing until it is
+    answered (history_passes.withheld)."""
+    from app import db
+    if account is None:
+        account = await db.fetch_value(
+            "SELECT provider_user_id FROM linked_identities WHERE user_id = ? AND provider = ?",
+            (user_id, source)) or "account"
+    await db.execute(
+        "INSERT INTO watch_sweeps (user_id, source, account_id, completed_at, passed_at) "
+        "VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id, source) DO UPDATE SET "
+        "completed_at = excluded.completed_at", (user_id, source, account, db.now(), db.now()))
+
+
+async def store_watches(user_id: int, key: str, seasons, source: str = "trakt", *,
+                        ids=None, news: bool = False) -> None:
+    """One title's history at one source made exactly `seasons` —
+    {season: {episode: watched_at}}, a season's flat {episode: watched_at}, or a
+    bare list of episode numbers for days unknown — as that source's stored
+    plays, the source marked as read whole. Each episode one play, its id spelled
+    from the title, so storing again restates rather than adds. `ids` names the
+    title beside its key (the source's own id among them, which the plays keep);
+    `news` writes them as a pass reading new plays would, fresh."""
+    from app import db, providers
+    from app.metadata import plays as stored_plays
+    media, match_source, match_id = str(key).split(":", 2)
+    ids = {match_source: match_id, **dict(ids or {})}
+    own = ids.get(source) if source != providers.LOCAL_HISTORY else None
+    await db.execute("DELETE FROM watch_plays WHERE user_id = ? AND source = ? AND title_key = ?",
+                     (user_id, source, str(key)))
+    plays = []
+    for season, episodes in (seasons or {}).items():
+        if not isinstance(episodes, dict):
+            episodes = {number: "" for number in episodes or ()}
+        for number, watched_at in episodes.items():
+            plays.append(stored_plays.Play(
+                f"{key}:S{int(season)}E{int(number)}", media, _epoch_of(watched_at), ids=ids,
+                own_id=None if own in (None, "") else str(own), season=int(season),
+                number=int(number), title_key=str(key)))
+    if plays:
+        await stored_plays.upsert(user_id, source, plays, news=news)
+    if source != providers.LOCAL_HISTORY:
+        await mark_swept(user_id, source)
+
+
+async def store_film_play(user_id: int, key: str, watched_at, source: str = "trakt", *,
+                          ids=None, play_id: str | None = None, news: bool = False,
+                          title: str = "", year=None) -> None:
+    """One film play at `source`, the source marked as read whole — `title` and
+    `year`, where given, the words the store has for the film (as a listing or a
+    description would have filed them)."""
+    from app import db, providers
+    from app.metadata import descriptions, plays as stored_plays
+    media, match_source, match_id = str(key).split(":", 2)
+    ids = {match_source: match_id, **dict(ids or {})}
+    own = ids.get(source) if source != providers.LOCAL_HISTORY else None
+    await stored_plays.upsert(user_id, source, [stored_plays.Play(
+        play_id or f"{key}:{watched_at}", media, _epoch_of(watched_at), ids=ids,
+        own_id=None if own in (None, "") else str(own), title_key=str(key))], news=news)
+    if title or year is not None:
+        await db.transaction(lambda conn: descriptions.seed_words(
+            conn, media, ids, title=title, year=year, now=db.now()))
+    if source != providers.LOCAL_HISTORY:
+        await mark_swept(user_id, source)
+
+
+async def store_state(user_id: int, state: dict) -> None:
+    """A whole watch state in the shape the tracker reads one
+    ({shows: {key: {ids, seasons: {season: {source: {episode: watched_at}}}}},
+    movies: {key: {ids, watched_at, source}}}) stored as plays."""
+    for key, entry in (state.get("shows") or {}).items():
+        by_source: dict[str, dict] = {}
+        for season, slots in (entry.get("seasons") or {}).items():
+            if slots and all(not str(name).lstrip("-").isdigit() for name in slots):
+                for source, episodes in slots.items():
+                    by_source.setdefault(source, {})[season] = episodes
+            else:
+                by_source.setdefault("trakt", {})[season] = slots
+        for source, seasons in by_source.items():
+            await store_watches(user_id, key, seasons, source, ids=entry.get("ids"))
+    for key, film in (state.get("movies") or {}).items():
+        await store_film_play(user_id, key, film.get("watched_at"), film.get("source") or "trakt",
+                              ids=film.get("ids"))
 
 
 def restore_backup(client, document: dict, ack: str = "REPLACE MY DATA"):
@@ -1253,6 +1343,57 @@ class DetailsPanel:
                 # press goes to and not how an attribute spells an ampersand.
                 found[tick.group("source")] = unescape(url.group("url"))
         return found
+
+    _PLAYS_BUTTON = re.compile(
+        r'<button type="button" class="ep-plays[^"]*" popovertarget="(?P<id>[^"]*)"'
+        r'[^>]*>(?P<text>[^<]*)</button>', re.S)
+    _PLAYS_LIST = re.compile(
+        r'<ul class="plays-menu" id="(?P<id>[^"]*)" popover>(?P<body>.*?)</ul>', re.S)
+    _PLAY = re.compile(r'<li><span class="p-day">(?P<day>[^<]*)</span>\s*'
+                       r'<span class="p-source"[^>]*>(?P<source>[^<]*)</span>'
+                       r'(?:<button[^>]*class="p-remove".*?</button>)?</li>', re.S)
+    _FILM_WATCHED = re.compile(r'<div class="details-section-title film-watched">'
+                               r'(?P<said>[^<]*)', re.S)
+
+    def _plays_in(self, html: str) -> tuple[str, list[tuple[str, str]]]:
+        """(what the plays button says, [(day, whose)] its popover lists) in
+        `html`, or ("", []) where nothing of a play is drawn there. The list is
+        the one the button opens — matched by id, which is the popovertarget
+        contract the browser reads."""
+        button = self._PLAYS_BUTTON.search(html)
+        if not button:
+            return "", []
+        for listed in self._PLAYS_LIST.finditer(html):
+            if listed.group("id") == button.group("id"):
+                return (unescape(button.group("text")).strip(),
+                        [(unescape(play.group("day")).strip(),
+                          unescape(play.group("source")).strip())
+                         for play in self._PLAY.finditer(listed.group("body"))])
+        return unescape(button.group("text")).strip(), []
+
+    def plays(self, number: int) -> tuple[str, list[tuple[str, str]]]:
+        """One episode row's plays: what its button says ("×3", or the calendar
+        mark where it was watched once) and every (day, whose) its popover
+        lists — ("", []) where the row draws none."""
+        for row_number, _flags, body in self._rows():
+            if row_number == int(number):
+                return self._plays_in(body)
+        return "", []
+
+    @property
+    def draws_plays(self) -> bool:
+        """Whether anything of a play — a count, a day — is drawn anywhere."""
+        return bool(self._PLAYS_BUTTON.search(self.html) or self._PLAYS_LIST.search(self.html))
+
+    @property
+    def film_watched(self) -> tuple[str, str, list[tuple[str, str]]]:
+        """A film panel's line ("Watched 2 times"), its button and its plays —
+        ("", "", []) where it draws none."""
+        found = self._FILM_WATCHED.search(self.html)
+        if not found:
+            return "", "", []
+        said = " ".join(unescape(found.group("said")).replace("🎬", "").split())
+        return (said, *self._plays_in(self.html[found.start():]))
 
     _TAB = re.compile(
         r'<input type="radio" name="detailsSeason" class="ep-season-radio"\s*'

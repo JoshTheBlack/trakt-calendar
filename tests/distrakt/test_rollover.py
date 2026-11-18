@@ -26,7 +26,7 @@ from app import auth, db, distrakt
 from app.distrakt import rollover, watch_history
 from app.calendar import state as calendar_state
 from app.providers.base import Item, ItemKey, Media, PlayCounts, Source, SourceUnavailable
-from tests.support import import_offered, migrated_db
+from tests.support import import_offered, mark_swept, migrated_db, store_watches
 
 # The credential flags the tracker reads, all of which a fake settings object has
 # to answer. The first two are the source selection's: it asks every registered
@@ -83,8 +83,7 @@ async def _fake_season_detail(settings, trakt_id, season, fresh=False, client=No
     return dict(_DETAILS[int(trakt_id)], season=int(season))
 
 
-async def _fake_sync_and_baseline(settings, user_id, roster, force=False, today=None,
-                                  since_month=None):
+async def _fake_sync_and_baseline(settings, user_id, roster, **kwargs):
     """Stand-in for the watch-history cache: build a state whose watched_map()
     yields _WATCHED (filtered to the roster records it was handed).
 
@@ -98,7 +97,7 @@ async def _fake_sync_and_baseline(settings, user_id, roster, force=False, today=
         if tid in wanted:
             entry = shows.setdefault(_key(tid), {"ids": _ids(tid), "seasons": {}})
             entry["seasons"][str(season)] = list(range(cnt))
-    return {"shows": shows, "movies": {}, "last_synced": "2026-01-01", "beacons": None}
+    return {"shows": shows, "movies": {}}
 
 
 def _key(tid) -> str:
@@ -316,7 +315,7 @@ class RolloverTests(RolloverTestCase):
         with patch("app.calendar.cache.read_month", side_effect=fake_read_month), \
              patch("app.providers.trakt.sync.fetch_watched_progress", side_effect=fake_progress), \
              patch("app.providers.trakt.detail.fetch_season_detail", side_effect=_fake_season_detail), \
-             patch("app.distrakt.watch_history.sync_and_baseline", side_effect=_fake_sync_and_baseline):
+             patch("app.distrakt.watch_history.current_state", side_effect=_fake_sync_and_baseline):
             # today >= Aug 1 -> August has begun, so July freezes on this access.
             aug = await distrakt.ensure_month(self.user_id, 2026, 8, SETTINGS,
                                               today=date(2026, 8, 1))
@@ -391,7 +390,7 @@ class RolloverTests(RolloverTestCase):
         with patch("app.calendar.cache.read_month", side_effect=fake_read_month), \
              patch("app.providers.trakt.sync.fetch_watched_progress", side_effect=fake_progress), \
              patch("app.providers.trakt.detail.fetch_season_detail", side_effect=_fake_season_detail), \
-             patch("app.distrakt.watch_history.sync_and_baseline", side_effect=_fake_sync_and_baseline):
+             patch("app.distrakt.watch_history.current_state", side_effect=_fake_sync_and_baseline):
             aug = await distrakt.ensure_month(self.user_id, 2026, 8, SETTINGS,
                                               today=date(2026, 7, 20))
 
@@ -616,7 +615,7 @@ class PerUserIsolationTests(RolloverTestCase):
             patch("app.calendar.cache.read_month", side_effect=fake_read_month),
             patch("app.providers.trakt.sync.fetch_watched_progress", side_effect=fake_progress),
             patch("app.providers.trakt.detail.fetch_season_detail", side_effect=_fake_season_detail),
-            patch("app.distrakt.watch_history.sync_and_baseline", side_effect=_fake_sync_and_baseline),
+            patch("app.distrakt.watch_history.current_state", side_effect=_fake_sync_and_baseline),
         )
         with patches[0], patches[1], patches[2], patches[3]:
             await distrakt.ensure_month(self.user_id, 2026, 8, SETTINGS, today=date(2026, 8, 1))
@@ -697,7 +696,7 @@ class MonthFreezesOnTheClockTests(RolloverTestCase):
         with patch("app.calendar.cache.read_month", side_effect=fake_read_month), \
              patch("app.providers.trakt.sync.fetch_watched_progress", side_effect=fake_progress), \
              patch("app.providers.trakt.detail.fetch_season_detail", side_effect=_fake_season_detail), \
-             patch("app.distrakt.watch_history.sync_and_baseline", side_effect=_fake_sync_and_baseline):
+             patch("app.distrakt.watch_history.current_state", side_effect=_fake_sync_and_baseline):
             return await distrakt.ensure_month(self.user_id, year, month, SETTINGS, today=today)
 
     async def test_looking_at_a_month_the_calendar_has_passed_freezes_it(self):
@@ -712,6 +711,39 @@ class MonthFreezesOnTheClockTests(RolloverTestCase):
         await self._open_july()
         doc = await self._ensure(2026, 7, date(2026, 7, 20))
         self.assertFalse(doc["closed"])
+
+    async def test_a_film_watched_in_the_months_last_hour_reaches_its_frozen_list(self):
+        """A closed month never recomputes its films, so the freeze waits for a
+        pass of every source WHATEVER THE HOUR: a film watched at 23:30 on 31 July,
+        which the hourly clock had not owed a pass for yet, is read by that pass
+        and is on July's frozen list."""
+        from app.distrakt import history_passes
+        from tests.support import store_film_play
+
+        await self._open_july()
+        forced: list[bool] = []
+
+        async def ensure_current(settings, user_id, *, force=False, wait=True):
+            forced.append(force)
+            if force:
+                await store_film_play(user_id, "movie:tmdb:603", "2026-07-31T23:30:00Z")
+            return []
+
+        async def fake_read_month(endpoint, settings, **kw):
+            return [], None
+
+        async def fake_progress(settings, since_days=60):
+            return []
+
+        with patch("app.calendar.cache.read_month", side_effect=fake_read_month), \
+             patch("app.providers.trakt.sync.fetch_watched_progress", side_effect=fake_progress), \
+             patch("app.providers.trakt.detail.fetch_season_detail", side_effect=_fake_season_detail), \
+             patch.object(history_passes, "ensure_current", ensure_current):
+            doc = await distrakt.ensure_month(self.user_id, 2026, 7, SETTINGS,
+                                              today=date(2026, 8, 1))
+        self.assertTrue(doc["closed"])
+        self.assertIn(True, forced)
+        self.assertEqual([film["key"] for film in doc["movies"]], ["movie:tmdb:603"])
 
     async def test_a_gap_does_not_stop_it(self):
         """A month built far out ahead is not the month after July, so the
@@ -798,20 +830,19 @@ class FinishingASeasonSettlesTheMonthItHappenedInTests(RolloverTestCase):
         await distrakt.save_month(self.user_id, distrakt.new_month_doc(self.prior))
 
     async def _payload_for_the_month_under_way(self, progress: dict):
-        """The month under way as the page asks for it, with Trakt itself the
-        only thing mocked: the watch-history cache, the completion dates it
-        derives and the transitions they drive are all real."""
+        """The month under way as the page asks for it, with the viewer's Trakt
+        history stored as plays — {trakt id: {season: {episode: watched_at}}} —
+        and the catalogue the only thing mocked: the watch state, the completion
+        dates it derives and the transitions they drive are all real."""
         from app.distrakt import routes as distrakt_routes
 
         async def no_premieres(endpoint, settings, **kw):
             return [], None
 
-        with patch("app.providers.trakt.sync.fetch_progress_details",
-                   return_value=progress), \
-             patch("app.providers.trakt.sync.fetch_last_activities", return_value={}), \
-             patch("app.providers.trakt.sync.fetch_history", return_value=[]), \
-             patch("app.providers.trakt.sync.fetch_play_counts",
-                   return_value=PlayCounts({}, False)), \
+        for tid, seasons in progress.items():
+            await store_watches(self.user_id, _key(tid), seasons, ids={"trakt": tid})
+        await mark_swept(self.user_id, "trakt")
+        with patch("app.providers.trakt.sync.fetch_history", return_value=[]), \
              patch("app.providers.trakt.detail.fetch_season_detail", side_effect=_fake_season_detail), \
              patch("app.calendar.cache.read_month", side_effect=no_premieres):
             payload, status = await distrakt_routes._distrakt_month_payload(
@@ -932,7 +963,7 @@ class MonthsAheadAreBuiltWhenAskedForTests(RolloverTestCase):
         with patch("app.calendar.cache.read_month", side_effect=fake_read_month), \
              patch("app.providers.trakt.sync.fetch_watched_progress", side_effect=fake_progress), \
              patch("app.providers.trakt.detail.fetch_season_detail", side_effect=_fake_season_detail), \
-             patch("app.distrakt.watch_history.sync_and_baseline", side_effect=_fake_sync_and_baseline):
+             patch("app.distrakt.watch_history.current_state", side_effect=_fake_sync_and_baseline):
             await distrakt.ensure_month(self.user_id, year, month, SETTINGS, today=self.today)
             key = distrakt.month_key(year, month)
             await import_offered(self.user_id, key, SETTINGS)
@@ -1012,7 +1043,7 @@ class WhatAMonthThatHasNotBegunTakesTests(RolloverTestCase):
         with patch("app.calendar.cache.read_month", side_effect=fake_read_month), \
              patch("app.providers.trakt.sync.fetch_watched_progress", side_effect=fake_progress), \
              patch("app.providers.trakt.detail.fetch_season_detail", side_effect=_fake_season_detail), \
-             patch("app.distrakt.watch_history.sync_and_baseline", side_effect=_fake_sync_and_baseline):
+             patch("app.distrakt.watch_history.current_state", side_effect=_fake_sync_and_baseline):
             await distrakt.ensure_month(self.user_id, year, month, SETTINGS, today=self.today)
             await import_offered(self.user_id, key, SETTINGS)
         return await distrakt.load_month(self.user_id, key)
@@ -1035,7 +1066,6 @@ class WhatAMonthThatHasNotBegunTakesTests(RolloverTestCase):
         year, month = _months_ahead(self.today, offset)
         with patch("app.calendar.cache.read_month", side_effect=fake_read_month), \
              patch("app.providers.trakt.sync.fetch_watched_progress", side_effect=fake_progress), \
-             patch("app.providers.trakt.sync.fetch_progress_details", return_value={}), \
              patch("app.providers.trakt.sync.fetch_last_activities", return_value={}), \
              patch("app.providers.trakt.sync.fetch_history", return_value=[]), \
              patch("app.providers.trakt.sync.fetch_play_counts",
@@ -1161,8 +1191,7 @@ class AMonthOnlyShowsWhatItCanShowTests(RolloverTestCase):
             return [], None
 
         settings = SimpleNamespace(**vars(SETTINGS), public_base_url="")
-        with patch("app.providers.trakt.sync.fetch_progress_details", return_value={}), \
-             patch("app.providers.trakt.sync.fetch_last_activities", return_value={}), \
+        with patch("app.providers.trakt.sync.fetch_last_activities", return_value={}), \
              patch("app.providers.trakt.sync.fetch_history", return_value=[]), \
              patch("app.providers.trakt.sync.fetch_play_counts",
                    return_value=PlayCounts({}, False)), \
@@ -1207,8 +1236,7 @@ class AMonthOnlyShowsWhatItCanShowTests(RolloverTestCase):
             return [_cal_item(301, 1, "Learned Since")], None
 
         settings = SimpleNamespace(**vars(SETTINGS), public_base_url="")
-        with patch("app.providers.trakt.sync.fetch_progress_details", return_value={}), \
-             patch("app.providers.trakt.sync.fetch_last_activities", return_value={}), \
+        with patch("app.providers.trakt.sync.fetch_last_activities", return_value={}), \
              patch("app.providers.trakt.sync.fetch_history", return_value=[]), \
              patch("app.providers.trakt.sync.fetch_play_counts",
                    return_value=PlayCounts({}, False)), \
@@ -1278,7 +1306,7 @@ class ATurnAwayKeepsATitleOutOfAMonthTests(RolloverTestCase):
         with patch("app.calendar.cache.read_month", side_effect=fake_read_month), \
              patch("app.providers.trakt.sync.fetch_watched_progress", side_effect=fake_progress), \
              patch("app.providers.trakt.detail.fetch_season_detail", side_effect=_fake_season_detail), \
-             patch("app.distrakt.watch_history.sync_and_baseline", side_effect=_fake_sync_and_baseline):
+             patch("app.distrakt.watch_history.current_state", side_effect=_fake_sync_and_baseline):
             return await distrakt.ensure_month(self.user_id, self.today.year, self.today.month,
                                                SETTINGS, today=self.today)
 

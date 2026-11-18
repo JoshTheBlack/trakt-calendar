@@ -1,3 +1,4 @@
+{% import '_source_logo.html' as src with context %}
 {# ADDING A SEASON YOUR HISTORY SAYS YOU ALREADY FINISHED.
 
    IT ASKS RATHER THAN GUESSING, because the two cases are indistinguishable
@@ -9,37 +10,39 @@
    without being a guess somebody has to defend.
 
    NOTHING HAS BEEN WRITTEN YET WHEN THIS OPENS. The route refused to guess and
-   wrote nothing, so ANSWERING IS WHAT PERFORMS THE ADD — which is why both
-   buttons re-post the original pick with the answer attached, and why closing
-   this leaves the season off the list rather than half on it. The request that
-   raised the question rides in `resubmit_url` and the two bodies below, so the
-   answer finishes the act that asked rather than being turned into a different
-   one: there are two ways to reach this question — searching for a season, and
-   saying yes to an episode the history could not place — and each has to finish
-   its own.
+   wrote nothing, so ANSWERING IS WHAT PERFORMS THE ADD — which is why the form
+   re-posts the original pick with the answer attached, and why closing this
+   leaves the season off the list rather than half on it. The request that
+   raised the question rides in `resubmit_url` and `vals`, so the answer
+   finishes the act that asked rather than being turned into a different one:
+   there are two ways to reach this question — searching for a season, and
+   saying yes to an episode the history could not place — and each has to
+   finish its own.
+
+   THE ANSWER IS ONE RADIO: every run the history holds through the season, its
+   value the day that run began, and "Start fresh from today". Which run is
+   chosen IS the floor written (`history_from`), so there is no date to type,
+   nothing to fill in by script and no second spelling of a day in the browser.
+   NONE IS CHOSEN FOR THE VIEWER (routes._rewatch_answer says why), and the
+   group is `required`, so the browser will not send the form unanswered — and
+   the route asks again if anything does.
 
    ONE PARTIAL, TWO STATES, the shape _add_all.html established: with a `prompt`
    it is the question, open; without one it is the empty overlay the page ships
    and every month answer restores. That is how it CLOSES after an answer, with
    nothing script-side holding a pending choice to forget.
 
-   BOTH DATES ARE THE SERVER'S. `suggested_from` is where a fresh run would
-   start and the two presets are the days either side of the restart — the day
-   the run began, and the day after the last play. The browser used to do that
-   arithmetic itself, which was a second copy of routes._day_after in a second
-   language.
-
-   Context: `prompt` (routes' needs_decision dict, or None), `resubmit_url`, and
-   the two bodies the two answers send (`vals_counting` carries the empty floor;
-   `vals_fresh` leaves `history_from` to the field). Two dicts rather than one
-   edited here, because which of them a button sends IS the answer. #}
-{% macro modal(prompt=None, resubmit_url='', vals_counting=None, vals_fresh=None, oob=false) %}
+   Context: `prompt` (routes' question dict, or None), `resubmit_url`, and `vals`
+   — the body the answer re-posts, the chosen radio added to it. #}
+{% macro modal(prompt=None, resubmit_url='', vals=None, oob=false) %}
 <dialog id="rewatchModal" class="modal-overlay" closedby="any"
      {%- if prompt %} data-open-modal{% endif %}
      {%- if oob %} hx-swap-oob="outerHTML"{% endif %}>
 {%- if prompt %}
-{%- set episodes = (prompt.restart or {}).get('episodes') or [] %}
-    <div class="modal narrow">
+    <form class="modal narrow" hx-post="{{ resubmit_url }}" hx-json-enc
+          hx-vals='{{ vals | tojson }}'
+          hx-target="#distraktShowList"
+          hx-swap="innerHTML swapEmpty:false show:top showTarget:.row-marked">
         <div class="modal-head">
             <h2>🔁 Watched this before</h2>
             <button type="button" class="modal-close" command="close" commandfor="rewatchModal">&times;</button>
@@ -47,93 +50,35 @@
         <div class="modal-body">
             <p>Your history says you finished {{ prompt.title }} season {{ prompt.season }}
                on {{ prompt.completed_on_label or 'some time ago' }}.</p>
-            {%- if episodes %}
-            {#- WHAT WAS WATCHED SINCE THE RUN TURNED BACK, listed rather than
-                summarised. The question used to be a date and nothing else, so
-                answering it meant remembering your own viewing; the episodes are
-                already known, and naming them lets the choice be made by
-                looking. Absent when the play order shows no restart, which is
-                the ordinary case of a season watched once. -#}
-            <p class="distrakt-note">
-                {{- 'One episode has' if episodes | length == 1
-                    else (episodes | length ~ ' episodes have') }} been watched since then:</p>
-            <ul class="rewatch-episodes">
-                {%- for episode in episodes %}
-                <li>S{{ '%02d' % prompt.season }}E{{ '%02d' % episode.episode }}
-                    <span class="rewatch-when">{{ episode.label }}</span></li>
+            <fieldset class="rewatch-passes">
+                <legend>Where does this run begin?</legend>
+                {#- ONE RADIO PER RUN, listed as the history holds them — a run of a
+                    single episode included: whether a finale watched again was a
+                    re-watch is the viewer's to say. A run with every episode in it
+                    finishes the season, so it says so. -#}
+                {%- for choice in prompt.choices %}
+                <label class="rewatch-pass">
+                    <input type="radio" name="history_from" value="{{ choice.value }}" required>
+                    <span>{{ choice.label }}
+                        {%- if choice.whole %} <span class="rewatch-whole">· every episode</span>{% endif %}
+                        {%- if choice.library %}
+                        <span class="rewatch-when" title="{{ src.label(choice.source) }} keeps one date for each episode: when it was marked, not each time it was watched. Its runs are read from the order of those dates.">
+                            · {{ src.label(choice.source) }} library dates</span>
+                        {%- endif %}</span>
+                </label>
                 {%- endfor %}
-            </ul>
-            {%- endif %}
-            <p><strong>When should this run begin?</strong></p>
-            {#- THE DAY A FRESH RUN COUNTS FROM, and the ONE thing the answer is
-                made of. Everything else here writes into this field rather than
-                answering around it — which is what stops a typed date being an
-                option with no way to submit it. -#}
-            <div class="field">
-                <label for="rewatchFrom">Count episodes watched on or after</label>
-                {#- THE BUTTON BELOW NAMES THE DAY THIS FIELD HOLDS, and asks the
-                    server what to call it. Three of the four days this question
-                    shows were always the server's; a day somebody TYPES used to be
-                    spelled by toLocaleDateString instead, which disagrees —
-                    measured: "September 5, 2026" against the server's "5 September
-                    2026" on a en-US browser, matching only on en-GB. So the button
-                    was drawn naming a day one way and renamed itself the other as
-                    soon as the field was touched. `changed` because a date field
-                    fires while a partial date is being assembled. -#}
-                <input type="date" id="rewatchFrom" name="history_from"
-                       value="{{ prompt.suggested_from or '' }}"
-                       hx-get="/distrakt/fragments/day-label" hx-trigger="input changed delay:250ms"
-                       hx-target="#rewatchSubmit" hx-swap="innerHTML"
-                       hx-sync="#rewatchSubmit:replace">
-            </div>
-            {%- if episodes %}
-            {#- THE TWO ANSWERS ANYBODY ACTUALLY MEANS, as presets on the field
-                rather than as buttons of their own. "Count those" and "do not
-                count those" is how a person thinks about it; a date is how the
-                app stores it, and filling the field visibly is what shows the
-                reader those are the same statement. Both days are computed
-                server-side. -#}
-            <div class="rewatch-presets">
-                <button type="button" class="btn-ghost small" data-fill="#rewatchFrom"
-                        data-fill-value="{{ prompt.restart.first_day }}">Include those episodes</button>
-                <button type="button" class="btn-ghost small" data-fill="#rewatchFrom"
-                        data-fill-value="{{ prompt.restart.after_day }}">Start after them</button>
-            </div>
-            {%- endif %}
+                <label class="rewatch-pass">
+                    <input type="radio" name="history_from" value="{{ prompt.today }}" required>
+                    <span>Start fresh from today</span>
+                </label>
+            </fieldset>
+            <p class="distrakt-note">Episodes watched from the start of the run you choose count
+               towards it. Choosing a run with every episode in it adds the season as finished.</p>
         </div>
-        <div class="modal-foot rewatch-foot">
-            {#- "Count everything" sends an EMPTY floor and deliberately does not
-                include the field: no floor IS counting everything, and reading
-                the field here would let a date somebody typed and then changed
-                their mind about answer a question they answered the other way. -#}
-            <button type="button" class="btn-ghost"
-                    hx-post="{{ resubmit_url }}" hx-json-enc
-                    hx-vals='{{ vals_counting | tojson }}'
-                    hx-target="#distraktShowList"
-                    hx-swap="innerHTML swapEmpty:false show:top showTarget:.row-marked">
-                Count everything I've watched</button>
-            {#- THE LABEL NAMES THE DAY IT WILL USE. "Start a fresh run" does not
-                say WHICH run: after filling the date above, the reader was left
-                to assume this button used it.
-
-                DRAWN ALREADY NAMING THE SUGGESTED DAY, because the field opens
-                holding it. The label used to be corrected only by an `input`
-                event, so the question arrived offering a day and a button that
-                denied it. EVERY day it can name is routes._run_label's now — the
-                one it opens with and the one the field above fetches when
-                somebody types — so the two cannot be two spellings of one day,
-                and the empty case is part of that sentence rather than an
-                attribute here. -#}
-            <button type="button" class="btn-primary" id="rewatchSubmit"
-                    hx-post="{{ resubmit_url }}" hx-json-enc
-                    hx-vals='{{ vals_fresh | tojson }}'
-                    hx-include="#rewatchFrom"
-                    hx-target="#distraktShowList"
-                    hx-swap="innerHTML swapEmpty:false show:top showTarget:.row-marked">
-                {{- prompt.run_label -}}
-            </button>
+        <div class="modal-foot">
+            <button type="submit" class="btn-primary">Add season {{ prompt.season }}</button>
         </div>
-    </div>
+    </form>
 {%- endif %}
 </dialog>
 {% endmacro %}

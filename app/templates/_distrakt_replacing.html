@@ -1,0 +1,7 @@
+{% import '_distrakt_rows.html' as row with context %}
+{# THE MONTH WHEN NOTHING CAN BE READ BUT THE REPLACE QUESTION: every history
+   service the viewer has linked is now another account than its history was read
+   from, so the month has no source to ask, and the question is the one thing it
+   can draw — answering it is what lets the month be read again
+   (routes._month_answer). The row is the month's own (`replace_row`). #}
+{%- for question in replacing %}{{ row.replace_row(question) }}{% endfor %}

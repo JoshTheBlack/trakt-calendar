@@ -12,7 +12,7 @@ from typing import NamedTuple
 from .. import db, secrets_box
 from ..config import Settings, load_settings
 from ..media import user_images
-from . import encryption_flow, invites, prefs, revocation, users
+from . import encryption_flow, invites, prefs, revocation, unlink_consequences, users
 
 
 def insert_linked_identity(
@@ -394,6 +394,14 @@ async def unlink_identity(user_id: int, provider: str, *, force: bool = False) -
 
     removed = await db.transaction(_work)
     if removed:
+        # UNLINKING STOPS EVERY CALL, including work already under way: a pass
+        # reading this account's history started before the press holds the
+        # token in memory and would go on reading for minutes. Here, in the one
+        # function every unlink goes through — the account page's and an
+        # administrator's — so no way of unlinking can forget it. What the
+        # features keep is NOT touched: that is the viewer's own choice to make
+        # (app/auth/unlink_consequences.py).
+        await unlink_consequences.unlinked(user_id, provider)
         # THE SERVICE'S PICTURE GOES WITH THE LINK. An account no longer
         # connected to a service should not keep serving that service's copy of
         # its face, and the slot is the only place that copy lives. Deliberately

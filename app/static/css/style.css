@@ -2277,6 +2277,14 @@ body.auth-page.has-nav .auth-shell { max-width: 680px; }
    is drawn in, so a sentence never moves depending on which it was. */
 .auth-error.is-ok { color: var(--green); }
 
+/* How a long history read is getting on (_distrakt_settings.html's `reading`):
+   a line per service, the quip under a running one quieter than the count. */
+.history-reading { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.history-line { margin: 0; font-size: 0.85rem; color: var(--text-dim); line-height: 1.45; }
+.history-line.is-ok { color: var(--green); }
+.history-line.is-failed { color: var(--gold); }
+.history-quip { display: block; font-size: 0.78rem; font-style: italic; color: var(--text-faint); }
+
 /* The recovery page's typed confirmation and the Plex sign-in's waiting line. */
 .recovery-confirm { display: flex; flex-direction: column; gap: 8px; }
 .recovery-confirm label { font-size: 0.85rem; color: var(--text-dim); line-height: 1.5; }
@@ -2543,6 +2551,21 @@ body.auth-page.has-nav .auth-shell { max-width: 680px; }
 .confirm-ask .hint { display: block; margin-bottom: 8px; color: var(--text-dim); }
 .confirm-ask-actions { display: flex; gap: 8px; justify-content: flex-end; }
 .confirm-ask label { cursor: pointer; }
+/* AN UNLINK THAT MAY ALSO DELETE: the "also delete" box takes a line of its own
+   above Cancel and Unlink. The form only gathers its fields — `display: contents`
+   makes its box, sentence and button items of the actions row itself — so the
+   two buttons still sit side by side, Cancel first, as in every confirmation. */
+.confirm-ask-actions:has(.unlink-form) { flex-wrap: wrap; }
+.unlink-form { display: contents; }
+.unlink-forget {
+    order: -1; flex: 1 1 100%; display: flex; gap: 6px; align-items: flex-start;
+    color: var(--text);
+}
+.unlink-forget input { margin-top: 3px; flex: none; }
+/* THE SECOND PRESS OF A DELETE (_second_press.html) wears the confirmation's own
+   crimson, so the one button in the app that deletes a history never looks like
+   an ordinary "go ahead". */
+.modal-foot .btn-primary.danger { background: linear-gradient(90deg, var(--crimson), #8a2331); }
 .confirm.danger .confirm-ask .btn-primary {
     background: linear-gradient(90deg, var(--crimson), #8a2331);
 }
@@ -2731,6 +2754,47 @@ a.ep-check:hover .ep-mark { opacity: 1; filter: none; }
    is not an answer at all. */
 .ep-check.unasked { opacity: 0.45; cursor: help; }
 .ep-check.unasked .ep-mark { opacity: 0.3; }
+
+/* WHEN, AND HOW MANY TIMES (_details_season.html's `plays_menu`). The button is
+   quiet where the episode was watched once — a calendar mark meaning "when" —
+   and reads ×N, in the watched green, where it was watched more than once. Its
+   list is a popover placed by `anchor()` under the button, right edges in line
+   (the button sits at a row's right); `position-anchor: auto` is spelled out for
+   the reason `.ranker-menu` states. Above where there is no room below, and
+   pinned 8px from the window's left where the window is narrower than the list.
+   It names its own font: inside a section title it would otherwise inherit the
+   display face. */
+.ep-plays {
+    flex: 0 0 auto; border: 0; cursor: pointer; border-radius: 999px; padding: 0 6px;
+    background: transparent; color: var(--text-faint); font: inherit; font-size: 0.74rem;
+}
+.ep-plays:hover, .ep-plays:focus-visible { color: var(--text); background: rgba(255,255,255,0.08); }
+.ep-plays.again { color: var(--green); font-weight: 700; background: rgba(76,175,80,0.12); }
+.film-watched .ep-plays { font-family: 'Inter', sans-serif; letter-spacing: normal; vertical-align: middle; margin-left: 6px; }
+.plays-menu {
+    position: fixed; position-anchor: auto; inset: auto;
+    top: anchor(bottom); right: anchor(right); margin: 4px 0 0 0;
+    position-try-fallbacks: --plays-menu-above, --plays-menu-shove;
+    width: max-content; max-width: min(340px, calc(100vw - 16px));
+    max-height: min(50vh, 320px); overflow-y: auto;
+    list-style: none; padding: 5px;
+    background: var(--bg-panel); border: 1px solid var(--card-border);
+    border-radius: 10px; box-shadow: 0 18px 40px rgba(0,0,0,0.6); color: var(--text);
+    font-family: 'Inter', sans-serif; font-size: 0.8rem; letter-spacing: normal;
+}
+.plays-menu:popover-open { display: flex; flex-direction: column; gap: 2px; }
+@position-try --plays-menu-above { bottom: anchor(top); top: auto; right: anchor(right); margin: 0 0 4px 0; }
+@position-try --plays-menu-shove { top: anchor(bottom); right: auto; left: 8px; margin: 4px 0 0 0; }
+.plays-menu li { display: flex; justify-content: space-between; gap: 14px; padding: 4px 8px; }
+.plays-menu .p-head { color: var(--text-dim); font-weight: 700; }
+.plays-menu .p-source { color: var(--text-faint); white-space: nowrap; margin-left: auto; }
+/* Taking back a play made here (templates/_plays.html): only the app's own plays
+   carry one, so it sits after the source as the row's last word. */
+.plays-menu .p-remove {
+    flex: 0 0 auto; border: 0; cursor: pointer; border-radius: 999px; padding: 0 6px;
+    background: transparent; color: var(--text-faint); font: inherit;
+}
+.plays-menu .p-remove:hover, .plays-menu .p-remove:focus-visible { color: var(--crimson); background: rgba(255,255,255,0.08); }
 
 /* WHOSE TICKS THESE ARE, drawn only where the services disagree about the
    season. Quiet on purpose: nothing is wrong when two services hold different
@@ -2974,16 +3038,6 @@ a.ep-check:hover .ep-mark { opacity: 1; filter: none; }
 .distrakt-search-warn { margin: 0 0 8px 0; padding: 8px 12px; font-size: 0.82rem; }
 
 .distrakt-season-list { display: flex; flex-wrap: wrap; gap: 8px; }
-
-/* The backfill plan's month rows. Two elements draw one kind of line: a month
-   with titles to list is a <details>, and a month whose whole content is a count
-   is a paragraph, because a disclosure triangle that opens onto an empty list is
-   a promise the row cannot keep. They are padded to the same left edge so a plan
-   holding both does not read as two kinds of thing. */
-.distrakt-backfill-month { margin: 4px 0; font-size: 0.86rem; }
-.distrakt-backfill-month summary { cursor: pointer; }
-.distrakt-backfill-month.flat { padding-left: 1.1em; color: var(--text-dim); }
-.distrakt-backfill-month ul { margin: 4px 0 8px 0; padding-left: 2.2em; }
 
 /* Month-nav + frozen (past-month) banner */
 /* Sits inside .hero-lead beside the wordmark, exactly like the calendar's own
@@ -3662,33 +3716,28 @@ a.ep-check:hover .ep-mark { opacity: 1; filter: none; }
     #pageProgress span { animation: none; width: 100%; opacity: .6; }
 }
 
-/* ---- The re-watch question's episode list -------------------------------
-   The episodes already watched since a run turned back, named so the choice
-   can be made by looking rather than by remembering. Compact: it sits between
-   the question and the answer, and a long list would push the buttons off. */
-.rewatch-episodes {
-    list-style: none;
-    margin: 6px 0 14px;
-    padding: 8px 12px;
-    max-height: 168px;
+/* ---- The re-watch question's runs ---------------------------------------
+   One radio per run the history holds, and "Start fresh". Each run is a line a
+   reader scans — when, and which episodes — so a whole line is the radio's label
+   and its target; the list scrolls inside the dialog rather than pushing the
+   answer off it, since a season watched many times has many runs. */
+.rewatch-passes {
+    margin: 6px 0 12px;
+    padding: 6px 10px;
+    max-height: 260px;
     overflow-y: auto;
     border-radius: 8px;
     background: rgba(148,163,184,.10);
     border: 1px solid rgba(148,163,184,.18);
 }
-.rewatch-episodes li {
+.rewatch-passes legend { font-weight: 600; padding: 0 4px; }
+.rewatch-pass {
     display: flex;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 3px 0;
+    align-items: baseline;
+    gap: 8px;
+    padding: 4px 0;
+    cursor: pointer;
     font-variant-numeric: tabular-nums;
 }
-.rewatch-when { color: var(--muted, #94a3b8); }
-/* THREE ANSWERS WRAP RATHER THAN SHRINK. Two of them are full sentences, and a
-   foot that squeezed them onto one line would truncate the distinction the
-   words are carrying. */
-.modal-foot.rewatch-foot { flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
-/* The two named answers, sitting with the field they write into rather than in
-   the foot — so it reads as "here are two dates you might mean" rather than as
-   two more ways to submit. */
-.rewatch-presets { display: flex; flex-wrap: wrap; gap: 8px; margin: -6px 0 4px; }
+.rewatch-pass input { flex: none; }
+.rewatch-when, .rewatch-whole { color: var(--muted, #94a3b8); }

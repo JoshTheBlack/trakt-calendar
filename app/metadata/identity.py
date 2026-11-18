@@ -766,6 +766,23 @@ def with_shared(own: Mapping[str, Any] | None, known: Mapping[str, Any]) -> dict
     return out
 
 
+def every_ids(conn: db.Connection, keys: Iterable[str]) -> dict[str, dict]:
+    """`every_id` for titles a caller holds by key, many at once, inside its read
+    (db.run): {key: every id the store knows for the title it names now}. A key
+    the store holds no title for is absent. Two statements however many."""
+    reader = _Known(conn)
+    wanted = [str(key) for key in dict.fromkeys(keys) if key]
+    reader._read_aliases(wanted)
+    now = {key: reader.follow(key) for key in wanted}
+    reader._read_rows(now.values())
+    out: dict[str, dict] = {}
+    for key, found in now.items():
+        row = reader.row(found)
+        if row is not None:
+            out[key] = dict(row.ids)
+    return out
+
+
 async def every_id(media: Any, ids: Mapping[str, Any] | None, *, key: str = "") -> dict:
     """`ids` with EVERY id the store knows for the title they name beneath them —
     each service's own id as well as the shared ones — `ids` winning. `key`, a

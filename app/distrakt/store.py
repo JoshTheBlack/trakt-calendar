@@ -891,6 +891,18 @@ async def months_with_unkeyed_films(user_id: int) -> list[tuple[str, list[dict]]
     return [(row["month"], list(json.loads(row["movies_json"]) or [])) for row in rows]
 
 
+async def months_with_unnamed_films(user_id: int) -> list[tuple[str, list[dict]]]:
+    """(month, its stored film list) for every month whose list holds a film with
+    no title — film_snapshots.name_untitled's work. Found by how
+    `set_month_movies` spells those (json.dumps' own separators), so a month with
+    every film named costs nothing to skip."""
+    rows = await db.fetch_all(
+        "SELECT month, movies_json FROM distrakt_months WHERE user_id = ? "
+        "AND movies_json LIKE '%\"title\": \"\"%'",
+        (user_id,))
+    return [(row["month"], list(json.loads(row["movies_json"]) or [])) for row in rows]
+
+
 async def set_month_movies(user_id: int, month: str, movies: list[dict]) -> None:
     """Replace just the films a CLOSED month snapshotted, leaving its records and
     its closed flag alone.
@@ -1628,6 +1640,26 @@ async def learn_ids(user_id: int, key: ItemKey, ids: Mapping) -> int:
     return await db.transaction(_work)
 
 
+async def tracked_ids(user_id: int) -> dict[str, dict]:
+    """{title key: the ids its rows carry} for every title this viewer's tracker
+    has ever filed — on their list or on any month — the ids of every row of one
+    title merged. What tells which tracked title a service's own id names
+    (watch_history.own_id_locator)."""
+    columns = ", ".join(ID_COLUMNS)
+    rows = await db.fetch_all(
+        f"SELECT media, match_source, match_id, {columns} FROM distrakt_user_seasons "
+        f"WHERE user_id = ? UNION ALL "
+        f"SELECT media, match_source, match_id, {columns} FROM distrakt_month_records "
+        f"WHERE user_id = ?", (user_id, user_id))
+    out: dict[str, dict] = {}
+    for row in rows:
+        ids = out.setdefault(item_key(row["media"], row["match_source"], row["match_id"]), {})
+        for column, id_key in ID_COLUMNS.items():
+            if row[column] not in (None, "") and id_key not in ids:
+                ids[id_key] = row[column]
+    return out
+
+
 # ---------------------------------------------------------------------------
 # the prompt for an episode nothing knows about
 # ---------------------------------------------------------------------------
@@ -1813,6 +1845,44 @@ async def open_prompt(user_id: int, key: ItemKey, season: int, number: int,
         (user_id, key.media, key.match_source, key.match_id, int(season), int(number),
          str(title or ""), json.dumps(dict(ids or {})), str(watched_at or ""), db.now()),
     )
+
+
+class Prompt(NamedTuple):
+    """One unanswered play to remember (`open_prompt`'s arguments)."""
+    key: ItemKey
+    season: int
+    number: int
+    title: str
+    ids: Mapping
+    watched_at: str = ""
+    supersede: bool = False
+
+
+def _prompts_sql(supersede: bool) -> str:
+    on_conflict = ("DO UPDATE SET number = excluded.number, title = excluded.title, "
+                   "ids_json = excluded.ids_json, watched_at = excluded.watched_at"
+                   if supersede else "DO NOTHING")
+    picked = ", ".join(f"json_extract(p.value, '$[{at}]')" for at in range(9))
+    return ("INSERT INTO distrakt_open_prompts "
+            "(user_id, media, match_source, match_id, season, number, title, ids_json, "
+            " watched_at, created_at) "
+            f"SELECT :user, {picked} FROM json_each(:rows) p WHERE true ORDER BY p.key "
+            f"ON CONFLICT(user_id, media, match_source, match_id, season) {on_conflict}")
+
+
+def open_prompts_in(conn: db.Connection, user_id: int, prompts: Iterable[Prompt]) -> None:
+    """`open_prompt` for several plays at once, inside the caller's transaction —
+    the one that also marks the plays behind them acted on, so the questions and
+    the record that they were raised land together or not at all. Two statements
+    however many (one per conflict rule)."""
+    now = db.now()
+    prompts = list(prompts)
+    for supersede in (False, True):
+        rows = [[p.key.media, p.key.match_source, p.key.match_id, int(p.season), int(p.number),
+                 str(p.title or ""), json.dumps(dict(p.ids or {})), str(p.watched_at or ""), now]
+                for p in prompts if bool(p.supersede) is supersede]
+        if rows:
+            conn.execute(_prompts_sql(supersede), {"user": int(user_id), "rows": json.dumps(rows)})
 
 
 async def close_prompt(user_id: int, key: ItemKey, season: int) -> None:

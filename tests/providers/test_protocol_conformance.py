@@ -31,7 +31,7 @@ from app import providers
 from app.config import Settings
 from app.providers.base import (EPISODE_KEEPING, EPISODE_LISTING, EPISODE_MARKS,
                                 SEASON_KEEPING, STATUS_WORDS, TITLE_KEEPING, CalendarPort,
-                                DetailPort,
+                                DetailPort, HistoryDeclaration, HistoryPassPort,
                                 LibraryPort, Media, PlayCountPort, Provider, SearchPort, Source,
                                 SyncPort, WatchlistPort)
 from app.providers.trakt import detail as trakt_detail
@@ -136,6 +136,29 @@ class RegisteredProvidersConformTests(unittest.TestCase):
                 continue
             with self.subTest(source=source):
                 self.assertIsInstance(port, SyncPort)
+
+    def test_every_history_port_declares_what_kind_of_history_it_is(self):
+        """A play is stored, counted and backed up by what its source declares
+        (app/metadata/plays.py) — a log or a stand-in, read by a pass or not,
+        readable back or held here alone, and where its placeholder dates end —
+        so a port that declares nothing would be counted by a guess. A member
+        check (isinstance above) cannot see a missing attribute's TYPE."""
+        ports = {str(source): provider.sync_port for source, provider in self.registry.items()
+                 if provider.sync_port is not None}
+        self.assertTrue(ports)
+        for source, port in ports.items():
+            with self.subTest(source=source):
+                declared = port.history
+                self.assertIsInstance(declared, HistoryDeclaration)
+                self.assertTrue(all(isinstance(flag, bool) for flag in declared[:3]))
+                self.assertTrue(declared.has_remote_pass,
+                                "a service's history is read from the service")
+                self.assertEqual(providers.history_source(source).declared, declared)
+                # A remote pass is one the PORT runs (base.HistoryPassPort): a
+                # service declaring one with nothing to run it would be offered a
+                # pass every page load that raised instead of reading.
+                self.assertIsInstance(port, HistoryPassPort)
+                self.assertIn("mode", inspect.signature(port.pass_history).parameters)
 
 
 class CalendarPortIsDeclaredAlongsideTheEndpointsTests(unittest.TestCase):

@@ -24,11 +24,16 @@ episode become one listing and its repeats, and the listings that name no full
 episode are re-decided against the merged title's numbered ones (app/metadata/
 episodes.py's `Book.refold`).
 
+A PLAY'S SEASON FOLLOWS ITS ENTRY'S STANDING. Whether an entry is its title's
+group decides whether its own numbering is the title's (app/metadata/plays.py),
+and both writes here can change that — so each ends by deciding every play of
+the entries it touched again (`plays.redecide_entries`).
+
 AN ENTRY MOVES WITH ITS OWN ID. A service re-points its shared ids and never its
 own, so when the service's own answer about a title files its entry under a
 different title than it was — with no re-key behind it — the entry's group
-(where it was its title's), its seasons' and episodes' words, its listings and
-its ids go with it, and the title it lands on keeps its own group if it has one
+(where it was its title's), its seasons' and episodes' words, its listings, its
+ids and every viewer's plays of it go with it, and the title it lands on keeps its own group if it has one
 (a group is kept while its entry exists). A listing's copy of the ids never
 moves an entry (app/metadata/__init__.py's `plan_records` says why).
 
@@ -45,7 +50,7 @@ from dataclasses import replace
 from typing import Any
 
 from .. import db
-from . import episodes, groups, tables
+from . import episodes, groups, plays, tables
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +134,29 @@ def _slot(preferred: Mapping[str, Any] | None, other: Mapping[str, Any] | None,
         return _group(other, table, source, listing=False)
     return {name: groups.EMPTY[name.removeprefix(f"{source}_")]
             for name in _group(None, table, source, listing=False)}
+
+
+def _named_marks(sides: Iterable[Mapping[int, Mapping[str, Any]]], source: str) -> dict[int, str]:
+    """{season: entry} — which season of the merged title each of `source`'s
+    entries is, as the season rows of each side mark it (`{source}_named`,
+    descriptions.write_named), the LATER side standing where two marks disagree
+    about an entry or about a season.
+
+    A MARK IS THE ENTRY'S OWN WORD, NOT ITS GROUP'S. It comes from the entry's
+    own answer about itself ("Shingeki no Kyojin Season 3" says it is the
+    series' season 3), so it outlives the merge whichever entry is the title's
+    group — a slot's words are decided by the group, a mark is kept. And it sits
+    on a season row the service may have nothing else to say about, a row with
+    no `fetched_at`, which a merge keeping only described rows would drop."""
+    pairs = [(str(row[f"{source}_id"]), season) for seasons in sides
+             for season, row in seasons.items()
+             if row.get(f"{source}_named") and row.get(f"{source}_id") is not None]
+    season_of = dict(pairs)
+    marks: dict[int, str] = {}
+    for entry, season in pairs:
+        if season_of[entry] == season:
+            marks[season] = entry
+    return marks
 
 
 def _restate(book: episodes.Book, key: str, source: str, owner: str | None,
@@ -242,6 +270,9 @@ def titles(conn: db.Connection, old: str, new: str, *, now: int) -> dict[str, in
     # ---- seasons: each service's slot from the title's group's entry
     old_seasons = {int(r["season"]): r for r in _rows(conn, tables.SEASONS, "title_key = ?", (old,))}
     new_seasons = {int(r["season"]): r for r in _rows(conn, tables.SEASONS, "title_key = ?", (new,))}
+    marks = {source: _named_marks(((new_seasons, old_seasons) if old_wins[source]
+                                   else (old_seasons, new_seasons)), source)
+             for source in groups.sources() if groups.has(tables.SEASONS, source, "named")}
     conn.execute(f"DELETE FROM {tables.SEASONS} WHERE title_key IN (?, ?)", (old, new))
     for season in sorted(set(old_seasons) | set(new_seasons)):
         values: dict[str, Any] = {"title_key": new, "season": season}
@@ -250,7 +281,11 @@ def titles(conn: db.Connection, old: str, new: str, *, now: int) -> dict[str, in
             preferred, other = sides if old_wins[source] else sides[::-1]
             loser = _own(new_row if old_wins[source] else old_row, source) is not None
             values.update(_slot(preferred, other, tables.SEASONS, source, other_is_loser=loser))
-        if any(values.get(f"{source}_fetched_at") is not None for source in groups.sources()):
+        for source, marked in marks.items():
+            entry = marked.get(season)
+            values.update({f"{source}_id": entry, f"{source}_named": int(entry is not None)})
+        if any(values.get(f"{source}_fetched_at") is not None for source in groups.sources()) \
+                or any(season in marked for marked in marks.values()):
             conn.execute(f"INSERT INTO {tables.SEASONS} ({', '.join(values)}) "
                          f"VALUES ({', '.join('?' * len(values))})", tuple(values.values()))
     counts[tables.SEASONS] = len(old_seasons)
@@ -280,6 +315,12 @@ def titles(conn: db.Connection, old: str, new: str, *, now: int) -> dict[str, in
         descriptions[(new, row.unit)] = values
     counts[tables.EPISODES] = len(stored_old)
     _write_episodes(conn, book, (old, new), descriptions)
+
+    # ---- every viewer's plays of the merged title's entries: where both titles
+    # had a group of a service, one entry is no longer its title's, and its plays
+    # number as their entry does, not as the title (app/metadata/plays.py).
+    for source in groups.sources():
+        plays.redecide_entries(conn, source, (new,))
     return counts
 
 
@@ -317,6 +358,14 @@ def entry(conn: db.Connection, source: str, media: str, own: str, old: str, new:
                  "WHERE source = ? AND media = ? AND service_id IN "
                  f"({', '.join('?' * len(spellings))})",
                  (new, int(winner == own), source, str(media), *spellings))
+
+    # ---- every viewer's plays of the entry: a play the service reported is a
+    # play of the entry it named, which is the title the service's own answer
+    # now says (app/metadata/plays.py keeps the entry on every play for this).
+    # Each viewer a seek into (user_id, source, own_id).
+    conn.execute(f"UPDATE watch_plays SET title_key = ? WHERE user_id IN (SELECT id FROM users) "
+                 f"AND source = ? AND own_id IN ({', '.join('?' * len(spellings))}) "
+                 "AND media = ?", (new, source, *spellings, str(media)))
 
     # ---- its seasons' and episodes' words go where its group goes
     book = episodes.Book()
@@ -362,4 +411,10 @@ def entry(conn: db.Connection, source: str, media: str, own: str, old: str, new:
                           and name.split("_", 1)[1] not in groups.LISTING}
                     for ref, values in stored.items()}
     _write_episodes(conn, book, (old, new), descriptions)
+
+    # ---- and which season each of those plays is: the entry may have stopped
+    # being a group (landing beside another), or become one, and the title it
+    # left may have no group now — so every entry of the service under either
+    # title is decided again (app/metadata/plays.py's `redecide_entries`).
+    plays.redecide_entries(conn, source, (old, new))
     logger.info("title store: %s's entry %s moved from %s to %s", source, own, old, new)

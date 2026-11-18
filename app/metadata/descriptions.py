@@ -45,7 +45,7 @@ from .. import db, perftrace
 from ..media import artwork
 from ..providers import season as season_rules
 from ..providers.base import Media, Video, VideoKind, genre_label, status_label
-from . import groups, identity, rows, tables
+from . import groups, identity, plays, rows, tables
 from . import ids as id_rules
 
 logger = logging.getLogger(__name__)
@@ -1405,7 +1405,9 @@ def listed_seasons(conn: db.Connection, source: str, media: str, own_id: Any, *,
 # season it is. A service declares the columns or never says (`names_seasons`).
 
 def names_seasons(source: str) -> bool:
-    return groups.has(tables.SEASONS, str(source), "named")
+    # A history source with no group in the store — the app's own plays — is no
+    # catalogue and names no season of anything.
+    return str(source) in groups.sources() and groups.has(tables.SEASONS, str(source), "named")
 
 
 def write_named(conn: db.Connection, source: str,
@@ -1434,20 +1436,37 @@ def write_named(conn: db.Connection, source: str,
         f"ON CONFLICT(title_key, season) DO UPDATE SET "
         f"{entry} = excluded.{entry}, {marked} = 1",
         {"rows": json.dumps(named)})
+    # A PLAY OF THE ENTRY THAT WAITED FOR THIS ANSWER takes its season now
+    # (app/metadata/plays.py's `refile_named` says why it waited).
+    plays.refile_named(conn, source, named)
+
+
+def named_seasons(conn: db.Connection, source: str, media: str,
+                  owns: Iterable[str]) -> dict[str, int]:
+    """`named_season` for many of a service's entries at once — {own id: the
+    season of its title it is} for each the store holds exactly one season for —
+    in one row however many are asked about."""
+    owns = list(dict.fromkeys(str(own) for own in owns))
+    if not owns or not names_seasons(source):
+        return {}
+    entry, marked = (groups.column(tables.SEASONS, source, name, "s") for name in ("id", "named"))
+    (found,) = conn.execute(
+        f"SELECT json_group_array(json_array(i.service_id, s.season)) "
+        f"FROM json_each(?) w CROSS JOIN {tables.SERVICE_IDS} i "
+        f"ON i.source = ? AND i.media = ? AND i.service_id = w.value "
+        f"JOIN {tables.SEASONS} s ON s.title_key = i.title_key AND {entry} = i.service_id "
+        f"AND {marked} = 1",
+        (json.dumps(owns), str(source), str(media))).fetchone()
+    seasons: dict[str, list[int]] = {}
+    for own, season in json.loads(found):
+        seasons.setdefault(str(own), []).append(int(season))
+    return {own: listed[0] for own, listed in seasons.items() if len(listed) == 1}
 
 
 def named_season(conn: db.Connection, source: str, media: str, own_id: Any) -> int | None:
     """The season of its title the service's entry `own_id` is, as the store
     holds it — None where it was said to name none, or nothing was said."""
-    if not names_seasons(source):
-        return None
-    entry, marked = (groups.column(tables.SEASONS, source, name, "s") for name in ("id", "named"))
-    found = conn.execute(
-        f"SELECT s.season FROM {tables.SERVICE_IDS} i JOIN {tables.SEASONS} s "
-        f"ON s.title_key = i.title_key AND {entry} = ? AND {marked} = 1 "
-        f"WHERE i.source = ? AND i.media = ? AND i.service_id = ?",
-        (str(own_id), str(source), str(media), str(own_id))).fetchall()
-    return int(found[0][0]) if len(found) == 1 else None
+    return named_seasons(conn, source, media, [own_id]).get(str(own_id))
 
 
 def file_named(conn: db.Connection, source: str, media: str, own_id: Any,

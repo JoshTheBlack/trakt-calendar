@@ -235,9 +235,9 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
         events = await self._sweep({"movies": {"movies": [{
             "movie": {"title": "Film", "year": 2026, "ids": {"simkl": 7, "imdb": "tt1"}},
             "last_watched_at": "2026-07-04T00:00:00Z"}]}})
-        self.assertEqual(sync.movie_plays_from(events),
-                         [{"ids": {"simkl": 7, "imdb": "tt1"}, "title": "Film",
-                           "year": 2026, "watched_at": "2026-07-04T00:00:00Z"}])
+        self.assertEqual(events, [{"type": "movie", "watched_at": "2026-07-04T00:00:00Z",
+                                   "movie": {"ids": {"simkl": 7, "imdb": "tt1"},
+                                             "title": "Film", "year": 2026}}])
 
     async def test_a_bucket_that_cannot_be_read_does_not_sink_the_sweep(self):
         """Somebody whose "dropped" list fails should still have their "watching"
@@ -820,28 +820,6 @@ class AnimeSeasonTitleTests(unittest.IsolatedAsyncioTestCase):
                          {1: "", 2: "2026-07-02"})
         # And it never becomes a play, which is what would carry it into a month.
         self.assertEqual([e["episode"]["number"] for e in read.events], [2])
-
-
-class ProgressTests(unittest.IsolatedAsyncioTestCase):
-    """The per-title progress read never speaks for anything and never asks
-    Simkl a question — see sync.fetch_progress_details for the measurement this
-    holds: `POST /sync/watched` never itemized a season for any title, so every
-    id was always coming back absent, and this now says so with no request."""
-
-    async def test_every_id_comes_back_absent_whatever_was_asked(self):
-        for show_ids in ([], [None, "x"], [1, 2, 3], list(range(1, 71))):
-            with self.subTest(show_ids=show_ids):
-                self.assertEqual(
-                    await sync.fetch_progress_details(SETTINGS, show_ids), {})
-
-    async def test_it_never_makes_a_request(self):
-        send = AsyncMock()
-        cached = AsyncMock()
-        with patch("app.providers.simkl.transport.send", new=send), \
-             patch("app.providers.simkl.transport.cached_get", new=cached):
-            await sync.fetch_progress_details(SETTINGS, [1, 2, 3])
-        send.assert_not_awaited()
-        cached.assert_not_awaited()
 
 
 def _history_events():

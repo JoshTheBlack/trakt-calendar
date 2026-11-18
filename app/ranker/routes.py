@@ -755,9 +755,11 @@ async def _item_details(request: Request, *, season_only: bool) -> Response:
     title imported from finished viewing that is the seasons WATCHED, not the
     seasons there are), the season opened, and the describing service's.
 
-    NO WATCH MARKS. This page does not know the tracker exists —
-    tests/ranker/test_standalone.py holds that — so nobody's viewing is drawn on
-    it.
+    WHAT THIS VIEWER WATCHED is drawn as on every signed-in panel — a film's
+    plays, a season's ticks — and asked of the board's one adapter
+    (imports.viewer_plays), which answers None for an account without the
+    tracker: this module still does not know it exists
+    (tests/ranker/test_standalone.py holds that).
 
     The instance's catalogue credential, for the reason a board search uses it:
     everything this draws is public, shared and cached for every viewer.
@@ -802,10 +804,14 @@ async def _item_details(request: Request, *, season_only: bool) -> Response:
         settings, [metadata_refresh.Wanted(media, {**item["ids"], **(details.get("ids") or {})},
                                            season)],
         budget=metadata_refresh.PANEL_BUDGET)
+    progress = await ranker_import.viewer_plays(
+        user.user_id, item_keys.parse_board_key(item["key"]).title, season,
+        {**item["ids"], **(details.get("ids") or {})})
     if season_only:
-        return details_panel.season_pane(request, details, media=media, season=season)
+        return details_panel.season_pane(request, details, media=media, season=season,
+                                         progress=progress)
     return details_panel.panel(
-        request, details, media=media, season=season,
+        request, details, media=media, season=season, progress=progress,
         title=item["label"], poster=await _panel_picture(user.user_id, item),
         # The row's ids first and the answer's beside them: which services know a
         # title is a fact about the row, and a Trakt-described answer carries no

@@ -12,22 +12,26 @@ asks templates/_source_logo.html what that service is called, which is the one
 place in the app that answers it. This was JavaScript with its own SERVICE_NAMES
 table beside that macro's, which is two spellings of one fact.
 
-I/O AT ONE EDGE AND PURE TRANSFORMATION BEHIND IT. `for_season` is the single
-read — one query against distrakt_show_progress plus the account's own list of
-services — and everything below it takes rows and answers view records. It reads
-here rather than in each route because TWO surfaces now draw these ticks: the
-tracker's own panel, and the calendar's for a title this viewer tracks. The
-identity a calendar card resolves to is the identity that table is keyed on
-(app/providers/base.py's MATCH_SOURCES, since the column rekey), so the second
-surface is one call rather than a second assembly of the same five parts.
+I/O AT ONE EDGE AND PURE TRANSFORMATION BEHIND IT. `for_season` and `for_film`
+are the reads — the viewer's stored plays of one title (watch_history.load_state)
+plus the account's own list of services — and everything below them takes rows
+and answers view records. They read here rather than in each route because three
+surfaces draw them: the tracker's own panel, the calendar's, and the public share
+page's, for any title the viewer has watched. The identity a calendar card
+resolves to is the title store's key the plays are filed under, so each surface
+is one call rather than a second assembly of the same parts.
+
+WHAT A PANEL DRAWS OF A PLAY IS DECIDED HERE TOO: how many times an episode or a
+film was watched, and every day it was (`Plays`), only where the caller asked
+for them — the share page does not.
 """
 from __future__ import annotations
 
-import json
 from typing import Mapping, NamedTuple, Sequence
+from zoneinfo import ZoneInfo
 
 from . import watch_history
-from .. import db, providers
+from .. import providers
 from ..auth import viewer
 from ..providers.base import ItemKey
 
@@ -59,6 +63,73 @@ class SourceCount(NamedTuple):
     count: int
 
 
+class Viewing(NamedTuple):
+    """One play of one episode or film, as the panel's list of plays draws it:
+    the viewer's own day, spelled ("" where the source never said when), whose
+    play it is and what that source is called, and whether that source's date is
+    a LIBRARY DATE — the one date a source that keeps no log (Simkl) holds per
+    thing watched, which says when it was marked and not how many times it was
+    seen.
+
+    `label` IS THE HISTORY SOURCE'S OWN NAME (providers.history_source), never
+    a service's logo table: a play can be the app's own (`LOCAL_HISTORY`, a film
+    added by hand), which is no service and has no logo, and asking the services'
+    table for it failed the whole panel."""
+    day: str
+    source: str
+    library: bool
+    label: str
+    # The play's own instant, as stored, and whether the viewer may remove it
+    # here: only the app's own plays, of a film (`Plays.key`) — a service's play
+    # would be read back from the service on its next pass, so a ✕ beside one
+    # could only lie.
+    when: str = ""
+    removable: bool = False
+
+
+class Plays:
+    """Every play of one episode or film, and how many times it was watched —
+    the half of a viewer's record the PUBLIC share page never draws.
+
+    A SEPARATE OBJECT HANDED IN, NOT A FLAG READ LATER. A `SeasonProgress` built
+    without one (the share page's: ticks only) holds no days and no counts at all,
+    so nothing a template does can draw them on a page that must not publish them
+    — the template draws a count and a list only where `viewings` has something.
+
+    THE COUNT IS `watch_history.times_watched`'s (one source's plays within an
+    hour one viewing, two sources' viewings on one day one, a library date never
+    adding) and the
+    LIST IS EVERY PLAY, newest first and undated last, each labelled with its
+    source — so a play the count leaves out (a second service's, a library
+    date) is still on screen."""
+
+    def __init__(self, by_source: Mapping[str, Sequence[str]], tz: ZoneInfo,
+                 key: str = ""):
+        self._by_source = {str(source): list(whens) for source, whens in by_source.items()}
+        self._tz = tz
+        self._logs = watch_history.play_logs()
+        # THE FILM'S KEY, where these are a film's plays — what a removal names. An
+        # episode's plays carry none, and offer no removal: the app keeps no plays
+        # of an episode of its own yet.
+        self.key = str(key or "")
+
+    @property
+    def times(self) -> int:
+        return watch_history.times_watched(self._by_source, self._tz)
+
+    @property
+    def viewings(self) -> tuple[Viewing, ...]:
+        plays = sorted(((when, source) for source, whens in self._by_source.items()
+                        for when in whens),
+                       key=lambda play: (play[0] != "", play[0]), reverse=True)
+        return tuple(Viewing(watch_history.day_label(watch_history.local_day(when, self._tz)),
+                             source, source not in self._logs,
+                             providers.history_source(source).label, str(when or ""),
+                             bool(self.key) and source == providers.LOCAL_HISTORY
+                             and bool(when))
+                     for when, source in plays)
+
+
 class SeasonProgress:
     """One viewer's record of one season, as the episode rows need it.
 
@@ -81,7 +152,15 @@ class SeasonProgress:
     """
 
     def __init__(self, services: Sequence[str], by_source: Mapping[str, Sequence[int]],
-                 source_ids: Mapping[str, str], slugs: Mapping[str, str], season: int):
+                 source_ids: Mapping[str, str], slugs: Mapping[str, str], season: int,
+                 plays: Mapping[str, Mapping[int, Sequence[str]]] | None = None,
+                 tz: ZoneInfo | None = None):
+        # EVERY PLAY, {source: {episode: [watched_at, ...]}} — or None, and then
+        # no episode has a count or a list of days (`plays`). See `Plays`.
+        self._plays = None if plays is None else {
+            str(source): {_as_number(n): list(whens) for n, whens in episodes.items()}
+            for source, episodes in plays.items()}
+        self._tz = tz
         # EVERY SERVICE THIS ACCOUNT SYNCS, not only the ones with something to
         # say about this season: a hollow tick is the whole answer to "which of
         # them is missing it", and a service dropped for having recorded nothing
@@ -155,6 +234,17 @@ class SeasonProgress:
         askable = tuple(name for name in self._services if self._ids[name])
         return askable if len(askable) > 1 else ()
 
+    def plays(self, number) -> Plays | None:
+        """Every play of one episode, and how many times it was watched — None
+        where this record was built without plays (the share page's) or the
+        episode has none."""
+        if self._plays is None:
+            return None
+        n = _as_number(number)
+        found = {source: episodes[n] for source, episodes in self._plays.items()
+                 if episodes.get(n)}
+        return Plays(found, self._tz) if found else None
+
     def ticks(self, number) -> tuple[Tick, ...]:
         n = _as_number(number)
         return tuple(Tick(name, n in self._by_source.get(name, ()), self._url_for(name, n),
@@ -226,14 +316,15 @@ def _as_number(value) -> int:
 
 
 async def for_season(user_id: int, key: ItemKey, season: int,
-                     ids: Mapping[str, object]) -> SeasonProgress:
+                     ids: Mapping[str, object], *, plays: bool) -> SeasonProgress:
     """One viewer's record of one season of one title, ready for the panel.
 
     THE IDENTITY IS THE SHARED ONE, which is what lets a second surface ask this
-    at all. `distrakt_show_progress` is keyed on (user_id, media, match_source,
-    match_id, season, source) — the waterfall in app/providers/base.py, not any
-    one service's id — so a calendar card, a roster row and a board item that
-    name the same title name the same rows. No provider call, no token and no id
+    at all. Plays are filed under the title store's key — the waterfall in
+    app/providers/base.py, not any one service's id — so a calendar card, a
+    roster row and a board item that name the same title name the same plays (and
+    a service's own id in `ids` reaches its plays wherever the store files them,
+    watch_history's own-id rule). No provider call, no token and no id
     translation is involved: it is a read of what this app has already stored for
     this person.
 
@@ -247,36 +338,29 @@ async def for_season(user_id: int, key: ItemKey, season: int,
     something to say (every synced service drew a hollow tick), and whether that
     is worth drawing is the surface's decision rather than this function's. A
     caller that only wants ticks where there is viewing to show asks `count`.
+
+    ANY TITLE THIS PERSON HAS WATCHED, tracked or not: the plays are every title
+    their history names, read by the title's key and its services' own ids, so a
+    panel on a show they finished years ago and never tracked ticks it too.
+
+    `plays` HAS NO DEFAULT, because it decides what a page publishes. True hands
+    the record every play of each episode — how many times it was watched and on
+    which days, the signed-in viewer's own panel. False builds the ticks alone,
+    holding no day and no count to draw: the public share page's, whose promise
+    is the owner's ticks and nothing more (share_routes' `_owner_progress`). A
+    caller has to say which it is.
     """
-    rows = await db.fetch_all(
-        "SELECT source, watched_episodes_json, trakt_id, simkl_id "
-        "FROM distrakt_show_progress "
-        "WHERE user_id = ? AND media = ? AND match_source = ? AND match_id = ? "
-        "AND season = ? ORDER BY source",
-        (user_id, key.media, key.match_source, key.match_id, season),
-    )
-    # ONE ROW PER SERVICE, AND EVERY ONE OF THEM IS READ. This used to be a
-    # fetch_one with no `source` predicate, which on an account syncing two
-    # services returned whichever row the database happened to hand back first —
-    # so the ticks were one service's, chosen arbitrarily, and the viewer was
-    # never told whose. Nothing was corrupted by it, because this only draws;
-    # what it produced was a season reading "6 watched" beside a row counting 8,
-    # with no way to tell that two answers existed.
-    #
-    # watch_history owns what that column holds — {episode: watched_at} now, a
-    # bare list of numbers before dates were stored — so the shape is read there
-    # rather than guessed at again here. Guessing at it here is exactly how this
-    # came to answer "nothing watched" for everyone: it read the dated mapping as
-    # a list and dropped every entry.
-    by_source: dict[str, list[int]] = {}
-    for row in rows:
-        try:
-            stored = json.loads(row["watched_episodes_json"] or "{}")
-            episodes = sorted(int(ep) for ep in watch_history.episode_watches(stored))
-        except (TypeError, ValueError):
-            episodes = []
-        if episodes:
-            by_source[str(row["source"])] = episodes
+    # EVERY SERVICE'S EPISODES, EACH ITS OWN. A season read as one service's —
+    # once chosen arbitrarily — read "6 watched" beside a row counting 8, with no
+    # way to tell that two answers existed. watch_history owns how a source's
+    # plays become a season's episodes, so the panel and the row agree.
+    state = await watch_history.load_state(user_id, [watch_history.Wanted(
+        str(key), dict(ids or {}), frozenset({int(season)}))])
+    entry = (state.get("shows") or {}).get(str(key)) or {}
+    slots = (entry.get("seasons") or {}).get(str(int(season))) or {}
+    by_source: dict[str, list[int]] = {
+        str(source): sorted(int(ep) for ep in episodes)
+        for source, episodes in slots.items() if episodes}
     # EVERY SERVICE THIS ACCOUNT SYNCS, not only the ones with something to say
     # about this season. A tick per service is only readable if a service that
     # recorded NOTHING still gets one — that hollow mark is the whole answer to
@@ -286,9 +370,8 @@ async def for_season(user_id: int, key: ItemKey, season: int,
     settings = await viewer.settings_for_user(user_id)
     # RESOLVED HERE, not inside SeasonProgress, because `_source_ids` below has to
     # gather ids for the SAME list the ticks are drawn for — see `_services_for`.
-    services = _services_for(
-        [str(name) for name, _port in await watch_history.tracker_ports(settings, user_id)],
-        by_source, ids)
+    services = _services_for(await watch_history.history_sources(settings, user_id),
+                             by_source, ids)
     return SeasonProgress(
         services, by_source,
         # WHAT EACH SERVICE'S TICK LINKS TO. A tick is where you go to correct a
@@ -296,35 +379,55 @@ async def for_season(user_id: int, key: ItemKey, season: int,
         # one of them pointing at Trakt was the reported fault. Only the ids this
         # title actually carries travel; a service with none gets no link and its
         # tick is drawn as plain text.
-        source_ids=_source_ids(services, ids, rows),
+        source_ids=_source_ids(services, ids, entry.get("ids") or {}),
         # EACH SERVICE'S OWN SLUG, because they do not agree on one. A single
         # `slug` holds whichever service wrote last, which made the Trakt link
         # land nowhere whenever the value had come from Simkl — so it is not read
         # here at all. See store.ID_COLUMNS.
         slugs={name: str(ids.get(f"{name}_slug") or "") for name in services},
-        season=season)
+        season=season,
+        plays=watch_history.season_plays(state, key, season) if plays else None,
+        tz=watch_history.viewer_tz(settings) if plays else None)
+
+
+async def for_film(user_id: int, key: ItemKey, ids: Mapping[str, object]) -> Plays | None:
+    """Every play of one film this viewer has watched, for the panel's "Watched N
+    times" — or None where they have none.
+
+    The same reading a season's plays are (`for_season`): by the film's key and
+    its services' own ids, any film watched, tracked or not, no call made. A film
+    has no ticks — it is a play on a day, not a checklist — so there is no
+    ticks-only form of it, and the public share page asks for none."""
+    state = await watch_history.load_state(user_id, [watch_history.Wanted(
+        str(key), dict(ids or {}))])
+    found: dict[str, list[str]] = {}
+    for when, source in watch_history.film_plays(state, key):
+        found.setdefault(source, []).append(when)
+    if not found:
+        return None
+    settings = await viewer.settings_for_user(user_id)
+    return Plays(found, watch_history.viewer_tz(settings), key=str(key))
 
 
 def _source_ids(services: Sequence[str], ids: Mapping[str, object],
-                progress_rows: Sequence) -> dict[str, str]:
+                known: Mapping[str, object]) -> dict[str, str]:
     """The id each service knows this title by, for the links its ticks carry.
 
     THE CALLER'S IDS ARE NOT THE ONLY PLACE THEY LIVE, and taking them as such is
     what left half the ticks unlinked. A roster row is filed under the shared
     identity waterfall and keeps whichever service ids it happened to arrive with
     — a season added from Trakt carries a Trakt id and no Simkl one, for ever,
-    even on an account that syncs both. But the PROGRESS rows beside it are
-    written by each service's own sync, and each one records the id that service
-    knows the title by. Measured on a real roster: 41 of 46 seasons had no Simkl
-    id on the roster row while their progress rows carried one.
+    even on an account that syncs both. But each service's PLAYS name the title by
+    that service's own id (`known`, the watch state's ids for it). Measured on a
+    real roster: 41 of 46 seasons had no Simkl id on the roster row while the
+    service's own record of them carried one.
 
-    So the caller's ids are asked first and the progress rows fill the gaps. A
-    service still missing after both simply has no link, and its tick is drawn as
-    text rather than pointing somewhere unhelpful.
+    So the caller's ids are asked first and the plays fill the gaps. A service
+    still missing after both simply has no link, and its tick is drawn as text
+    rather than pointing somewhere unhelpful.
     """
     found = {name: str(ids[name]) for name in services if str(ids.get(name) or "")}
-    for row in progress_rows:
-        for name, column in (("trakt", "trakt_id"), ("simkl", "simkl_id")):
-            if name in services and name not in found and str(row[column] or ""):
-                found[name] = str(row[column])
+    for name in services:
+        if name not in found and str(known.get(name) or ""):
+            found[name] = str(known[name])
     return found

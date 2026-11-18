@@ -90,7 +90,8 @@ def _held_by_us(records: list[dict], source: str) -> dict[int, list[ItemKey]]:
 def _may_believe(ours: dict, held: dict) -> bool:
     """Whether a library listing may be believed about what is ABSENT from it.
 
-    THE SAME SHAPE AS watch_history._may_retire_rows, AND DELIBERATELY SO. What
+    THE SAME SHAPE AS THE FLOOR UNDER A HISTORY PASS'S REMOVALS
+    (history_passes' sink, `retire_absent`), AND DELIBERATELY SO. What
     makes a listing obviously wrong is not how many titles it names but that it
     names NOT ONE of the titles this viewer is known to hold there — a read like
     that has demonstrated nothing about the library it claims to describe, and
@@ -148,24 +149,38 @@ async def clear_named(user_id: int, source, keys) -> int:
     return changed
 
 
-async def check(settings, user_id: int, source, port) -> int:
-    """Ask one service what it still holds and record what it no longer does.
-    Returns how many rows changed.
+async def listed(user_id: int, source, held, *, whole: bool) -> int:
+    """What one service's library lists — `held`, its own ids for the titles —
+    recorded against the viewer's rows. Returns how many rows changed.
 
-    RUN ONLY WHEN THE REMOVAL BEACON HAS MOVED. `/sync/activities` carries a
-    `removed_from_list` stamp per catalogue, and the caller gates on it — so this
-    costs nothing on an ordinary pass and runs on the rare one where the service
-    has said outright that something was taken away.
+    A LISTING OF PART OF THE LIBRARY (`whole` False: a delta read, a library read
+    of only the lists that hold watches) only CLEARS: a title it names is one the
+    service holds, and a title it does not name says nothing (`clear_named`).
 
-    A LISTING THAT COULD NOT BE READ WHOLE IS NOT DIFFED. `fetch_library_ids`
-    answers None rather than a short list for exactly this: every title in an
-    unread bucket is absent from the answer, and absence is the entire signal.
-    """
-    held = await port.fetch_library_ids(settings)
-    if held is None:
-        return 0
+    A LISTING OF THE WHOLE LIBRARY ALSO MARKS — the ids-only listing a history
+    pass reads when the service says something left a list (app/providers/
+    simkl/history.py), which is the one read that can say a title is gone. A
+    listing that could not be read whole raises before it gets here, because
+    every title in an unread bucket would be absent from it, and absence is the
+    entire signal."""
     name = str(source)
+    ids: set[int] = set()
+    for own in held or ():
+        try:
+            ids.add(int(own))
+        except (TypeError, ValueError):
+            continue
     records = await store.user_records(user_id)
+    if not whole:
+        named = [key for service_id, keys in _held_by_us(records, name).items()
+                 if service_id in ids for key in keys]
+        return await clear_named(user_id, name, named)
+    return await _check(user_id, name, ids, records)
+
+
+async def _check(user_id: int, name: str, held: set[int], records: list[dict]) -> int:
+    """Record what a whole-library listing no longer holds, and clear what it
+    does. Returns how many rows changed."""
     ours = _held_by_us(records, name)
     if not ours:
         return 0

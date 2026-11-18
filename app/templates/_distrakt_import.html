@@ -1,3 +1,4 @@
+{% import '_distrakt_backfill.html' as backfills %}
 {# THE IMPORT CONTROL AND ITS DIALOG.
 
    A MONTH IS NO LONGER FILLED BY OPENING IT. Its calendar's premieres are
@@ -9,17 +10,24 @@
    every month answer redraws it out of band — the same way the page's other
    month-level pieces are kept current — and pressing Import is what stops it.
 
+   A MONTH THAT IS OVER DRAWS ⤓ BACKFILL IN ITS PLACE (`past`, the clock's word —
+   routes' `as_finished`). Import on a past month could only refuse ("frozen",
+   "never tracked"), and a past month is exactly what Backfill is for; one slot,
+   one id, so the month answer that redraws it needs no second rule.
+
    ONE PRESS, TWO THINGS: `command="show-modal"` opens the dialog natively and
    `hx-get` fills it with the offer. The dialog is redrawn closed and empty with
    every month answer to a press (_distrakt_modals.html), which is how an import
    that landed closes it. #}
-{% macro button(month_query, due=false, oob=false) %}
+{% macro button(month_query, due=false, past=false, oob=false) %}
+{%- if past %}{{ backfills.button(month_query, oob=oob) }}{% else -%}
 <button type="button" id="distraktImport" class="pill-btn{{ ' import-due' if due }}"
         title="{{ 'This month\'s premieres are waiting to be imported' if due else 'Choose premieres to import from the calendar' }}"
         command="show-modal" commandfor="importModal"
         hx-get="/distrakt/fragments/import{{ month_query }}"
         hx-target="#importBody" hx-swap="innerHTML"
         {%- if oob %} hx-swap-oob="outerHTML"{% endif %}>⤓ Import</button>
+{%- endif %}
 {% endmacro %}
 
 {% macro modal(oob=false) %}

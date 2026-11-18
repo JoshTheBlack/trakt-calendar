@@ -662,6 +662,33 @@ def write_listings(conn: db.Connection, writes: ListingWrites, *, now: int) -> N
     artwork.file_sightings(conn, writes.sightings, now)
 
 
+# An entry a ROW names — a play — filed under the title it was registered as,
+# where the store had not filed it: never re-pointing one it has (a row is no
+# statement about which title the entry is; only the service's own answer about
+# the title moves an entry, `move_entries`), and primary exactly when the
+# title's group of that service is this entry, as `_UPSERT_SERVICE_IDS` decides.
+_FILE_ENTRIES = f"""
+INSERT INTO {tables.SERVICE_IDS} (source, media, service_id, title_key, is_primary)
+SELECT json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'),
+       json_extract(j.value, '$[4]'),
+       COALESCE((SELECT {_primary_test('t')} FROM {tables.TITLES} t
+                 WHERE t.title_key = json_extract(j.value, '$[4]')), 0)
+FROM json_each(:entries) j WHERE true ORDER BY j.key
+ON CONFLICT(source, media, service_id) DO NOTHING
+"""
+
+
+def file_entries(conn: db.Connection, entries: list[list[str]]) -> None:
+    """Each [source, media, own id, title key] filed in `service_ids`, inside
+    the caller's transaction, in one statement however many — see
+    `_FILE_ENTRIES`. Nothing for none."""
+    if entries:
+        # `_UPSERT_SERVICE_IDS`' layout, the own id standing as its own spelling,
+        # which `_primary_test` reads.
+        conn.execute(_FILE_ENTRIES, {"entries": json.dumps(
+            [[source, media, own, own, key] for source, media, own, key in entries])})
+
+
 # Where each named spelling of a service's entry is filed now — one read for a
 # whole fill.
 _FILED_SQL = f"""

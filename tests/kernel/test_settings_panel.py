@@ -510,6 +510,18 @@ class TheHintsAreTheServersSentencesTests(PanelTestCase):
         with patch.dict(os.environ, {config.PUBLIC_BASE_URL_ENV: ORIGIN}):
             self.assertIn("PUBLIC_BASE_URL environment variable is set", self.panel())
 
+    def test_a_page_on_another_host_is_told_its_saves_are_refused(self):
+        """The refusal comes from middleware as a 4xx no page draws, so the panel
+        says it before the press — and the press really is refused from there."""
+        self.assertNotIn("Saving won't work", self.panel())
+        other = {"Host": "100.64.0.9:8000"}
+        page = self.panel(**other)
+        self.assertIn("Saving won't work from 100.64.0.9:8000", page)
+        self.assertIn(f"its public base URL, {ORIGIN}", page)
+        refused = self.client.post("/settings", json={"timezone": "UTC"},
+                                   headers={**other, "Origin": "http://100.64.0.9:8000"})
+        self.assertEqual(refused.status_code, 403)
+
     def test_the_cookie_warning_follows_the_scheme_the_browser_is_on(self):
         """Read off the browser's own Referer — the reading the save's refusal
         uses — so the warning and the refusal cannot disagree."""

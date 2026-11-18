@@ -191,6 +191,10 @@ def _server_facts(request: Request, settings: Settings) -> dict:
         "forwarded_ignored": forwarded and not auth.peer_is_trusted_proxy(request, settings),
         "base_url_overridden": bool(config.public_base_url_override()),
         "browser_scheme": auth.browser_scheme(request),
+        # The configured origin when this page is open on another host, where every
+        # save is refused before it reaches a route (authz.refused_page_origin).
+        "saves_refused_for": authz.refused_page_origin(request, settings),
+        "this_host": (request.headers.get("host") or "").strip(),
     }
 
 

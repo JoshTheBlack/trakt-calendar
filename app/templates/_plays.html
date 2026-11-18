@@ -1,0 +1,62 @@
+{# A VIEWER'S PLAYS OF ONE EPISODE OR FILM, drawn in every signed-in details panel
+   (_details_season.html imports these) and by the answer to removing one of the
+   app's own plays, which redraws a film's block alone (app/distrakt/routes.py's
+   remove-play). One file, so the block the answer draws is the block the panel
+   drew. #}
+{% import '_source_logo.html' as src with context %}
+
+{# EVERY PLAY OF ONE EPISODE OR FILM, behind one button. `plays` is
+   app/distrakt/episode_progress.py's `Plays`: `times` is how many times it was
+   watched (watch_history.times_watched: one service's plays within an hour are
+   one viewing, two services' viewings on the same day are one, and the days add
+   up; a library date never adds), and `viewings` every play, newest first, each
+   naming its service.
+
+   A POPOVER, NOT A LIST ON THE ROW: a season of re-watched episodes would grow a
+   column of dates nobody asked to read. The button is a `popovertarget`, so the
+   browser owns opening, light dismiss and Escape, and there is no script; the
+   list is placed under the button by `anchor()` (style.css's `.plays-menu`). It
+   is a <ul> rather than a <div> so a row stays one block of the panel's markup.
+
+   THE BUTTON SAYS ×N ONLY WHERE N IS MORE THAN ONE — once is what the tick
+   already says, and "×1" on every watched row is a column of noise — and is
+   otherwise the calendar mark, for "when". A SERVICE THAT KEEPS ONE DATE PER
+   EPISODE (Simkl's library) is labelled a library date on its line: that date is
+   when the episode was marked, it counts nothing, and listing it beside the count
+   is what keeps the max from hiding it.
+
+   Drawn only where the surface was handed plays at all — the share page builds
+   its ticks without them, so on a public page there is nothing here to draw. #}
+{%- macro watched(times) -%}
+{{ ('Watched ' ~ times ~ ' time' ~ ('' if times == 1 else 's')) if times else 'Watched' }}
+{%- endmacro -%}
+{%- macro plays_menu(plays, id) -%}
+{%- set times = plays.times -%}
+{%- set said = watched(times) -%}
+<button type="button" class="ep-plays{% if times > 1 %} again{% endif %}" popovertarget="{{ id }}"
+        title="{{ said }} — show when" aria-label="{{ said }} — show when">
+    {{- ('×' ~ times) if times > 1 else '📅' -}}</button>
+<ul class="plays-menu" id="{{ id }}" popover>
+    <li class="p-head">{{ said }}</li>
+    {%- for v in plays.viewings %}
+    <li><span class="p-day">{{ v.day or 'Day not recorded' }}</span>
+        <span class="p-source"{% if v.library %} title="{{ v.label }} keeps one date for each thing watched: when it was marked, not each time it was watched"{% endif %}>
+            {{- v.label }}{% if v.library %} · library date{% endif %}</span>
+        {%- if v.removable %}<button type="button" class="p-remove" title="Remove this play"
+            aria-label="Remove this {{ v.label }} play of {{ v.day or 'an unrecorded day' }}"
+            hx-post="/api/distrakt/remove-play" hx-json-enc
+            hx-vals='{{ {"key": plays.key, "at": v.when} | tojson }}'
+            hx-target="closest .film-watched" hx-swap="outerHTML">✕</button>{% endif %}</li>
+    {%- endfor %}
+</ul>
+{%- endmacro -%}
+
+{#- A FILM THIS VIEWER HAS WATCHED says how many times, and when: for a film the
+    surface hands `progress` as its plays (episode_progress.for_film). The
+    removal's answer draws it with `plays` None once the last play is gone — an
+    empty block, so the panel says nothing rather than "Watched 0 times". -#}
+{%- macro film_watched(plays) -%}
+<div class="details-section-title film-watched">
+{%- if plays %}🎬 {{ watched(plays.times) }}{{ plays_menu(plays, 'filmPlays') }}{% endif -%}
+</div>
+{%- endmacro -%}

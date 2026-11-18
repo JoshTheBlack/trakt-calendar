@@ -76,3 +76,62 @@ class KeyingOldFilmsTests(DistraktTestCase):
         await self._stored([KEYED_QUEENS])
         self.assertEqual(await store.months_with_unkeyed_films(self.user_id), [])
         self.assertEqual(await film_snapshots.repair(self.user_id, SETTINGS), 0)
+
+
+class NamingUntitledFilmsTests(DistraktTestCase):
+    """A film frozen onto a month before anybody had described it was written with
+    no title, and drawn "Untitled" for good; once the title store has its words,
+    the snapshot is filled from them. A title the snapshot holds is never replaced."""
+
+    MONTH = "2025-06"
+    UNTITLED = {"key": "movie:tmdb:1233413", "ids": {"tmdb": 1233413}, "title": "",
+                "year": None, "watched_at": "2025-06-04T00:37:25.000Z"}
+
+    async def _stored(self, films):
+        await store.save_month(self.user_id, {**store.new_month_doc(self.MONTH), "closed": True})
+        await store.set_month_movies(self.user_id, self.MONTH, films)
+
+    async def _films(self):
+        return (await store.load_month(self.user_id, self.MONTH))["movies"]
+
+    async def _described(self, tmdb, title, year):
+        from app import db
+        from app.metadata import descriptions
+        await db.transaction(lambda conn: descriptions.seed_words(
+            conn, "movie", {"tmdb": tmdb}, title=title, year=year, now=db.now()))
+
+    async def test_an_untitled_film_takes_the_stores_words(self):
+        await self._stored([self.UNTITLED])
+        await self._described(1233413, "Sinners", 2025)
+        self.assertEqual(await film_snapshots.name_untitled(self.user_id), 1)
+        film, = await self._films()
+        self.assertEqual((film["title"], film["year"]), ("Sinners", 2025))
+        self.assertEqual(await store.months_with_unnamed_films(self.user_id), [])
+
+    async def test_it_waits_for_the_store_to_know_it(self):
+        await self._stored([self.UNTITLED])
+        self.assertEqual(await film_snapshots.name_untitled(self.user_id), 0)
+        self.assertEqual(await self._films(), [self.UNTITLED])
+
+    async def test_a_title_the_snapshot_holds_is_kept(self):
+        kept = {**self.UNTITLED, "title": "Sinners (the cut I saw)"}
+        await self._stored([kept, {**self.UNTITLED, "key": "movie:tmdb:1001414",
+                                   "ids": {"tmdb": 1001414}}])
+        await self._described(1233413, "Sinners", 2025)
+        await self._described(1001414, "Fear Street: Prom Queen", 2025)
+        await film_snapshots.name_untitled(self.user_id)
+        self.assertEqual([film["title"] for film in await self._films()],
+                         ["Sinners (the cut I saw)", "Fear Street: Prom Queen"])
+
+    async def test_one_months_naming_is_what_its_drawing_asks(self):
+        """A frozen month's drawing reads no history, so it names its own films
+        before it draws them — and costs nothing when every film has a title."""
+        await self._stored([self.UNTITLED])
+        await self._described(1233413, "Sinners", 2025)
+        named = await film_snapshots.name_month(self.user_id, self.MONTH, [self.UNTITLED])
+        self.assertEqual([film["title"] for film in named], ["Sinners"])
+        self.assertEqual([film["title"] for film in await self._films()], ["Sinners"])
+        titled = [{**self.UNTITLED, "title": "Sinners"}]
+        with patch.object(film_snapshots.db, "run") as read:
+            self.assertIs(await film_snapshots.name_month(self.user_id, self.MONTH, titled), titled)
+        read.assert_not_called()

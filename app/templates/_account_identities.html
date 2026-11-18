@@ -1,5 +1,6 @@
 {% import '_confirm.html' as confirm_box %}
 {% import '_plex_signin.html' as plex %}
+{% import '_second_press.html' as second %}
 {# THE SERVICES THIS ACCOUNT SIGNS IN WITH, one row each: linked with its name,
    or the way to connect it, or who can make connecting possible.
 
@@ -42,12 +43,39 @@
             title="Use this account's picture">Get picture</button>
     {% endif %}
     {% if provider in can_unlink %}
+    {% set offers = unlink_offers.get(provider) or [] %}
     {% call confirm_box.ask('unlink-' ~ provider, 'Unlink your ' ~ label ~ ' account from this login?',
                             'Unlink', danger=true, face='btn-ghost tiny') %}
+    {% if offers %}
+    {#- WHAT THE SERVICE LEFT HERE IS KEPT UNLESS A BOX IS TICKED. Ticked, this
+        press unlinks nothing: it is answered with "are you sure?" (unlink_step,
+        below), and only that question's own button deletes. -#}
+    <form class="unlink-form" hx-post="/me/identities/unlink" hx-json-enc
+          hx-target="#accountCard" hx-swap="outerHTML">
+        <input type="hidden" name="provider" value="{{ provider }}">
+        {% for holding in offers %}
+        <label class="unlink-forget">
+            <input type="checkbox" name="forget:{{ holding.consequence.name }}" value="1" autocomplete="off">
+            <span>Also delete my {{ label }} {{ holding.consequence.what }} here
+                ({{ '{:,}'.format(holding.count) }} {{ holding.consequence.unit }}{{ '' if holding.count == 1 else 's' }}).
+                {{ label }} keeps its own copy; getting it back means reading it all again.</span>
+        </label>
+        {% endfor %}
+        <button type="submit" class="btn-primary small">Unlink</button>
+    </form>
+    {% else %}
     <button type="button" class="btn-primary small" hx-post="/me/identities/unlink" hx-json-enc
             hx-vals='{{ {"provider": provider} | tojson }}'
             hx-target="#accountCard" hx-swap="outerHTML">Unlink</button>
+    {% endif %}
     {% endcall %}
+    {% if unlink_step and unlink_step.provider == provider %}
+    {% call second.dialog('unlinkStep', unlink_step.heading, unlink_step.sentence, unlink_step.detail) %}
+    <button type="button" class="btn-primary danger" hx-post="/me/identities/unlink" hx-json-enc
+            hx-vals='{{ {"provider": provider, "confirm": unlink_step.token} | tojson }}'
+            hx-target="#accountCard" hx-swap="outerHTML">Unlink and delete</button>
+    {% endcall %}
+    {% endif %}
     {% endif %}
   </span>
   {% endif %}

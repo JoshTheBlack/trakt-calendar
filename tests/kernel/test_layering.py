@@ -217,7 +217,9 @@ DECLARED_EDGES: dict[tuple[str, str], Edge] = {
         "providers/title_search.py — the one fan-out and merge every searching "
         "feature shares"),
     (DISTRAKT, PROVIDERS): Edge(
-        "the tracker reads the viewer's own history and progress. Its add flow "
+        "the tracker reads the viewer's own history and progress, and keeps the "
+        "stored history current by running each linked source's own pass "
+        "(providers.remote_history, base.HistoryPassPort). Its add flow "
         "searches the catalogues and reads a chosen result back through "
         "providers/title_search.py, the search every feature shares. It also asks "
         "detail_source.choose which service can describe a title it holds ids "
@@ -242,7 +244,9 @@ DECLARED_EDGES: dict[tuple[str, str], Edge] = {
         "SearchPort, so every service's port, cache and re-ask clock is the one "
         "it already owns; and a stored title is answered to a search box as the "
         "shared search's own hit type (title_search), so a title reads the same "
-        "whichever half of a search found it"),
+        "whichever half of a search found it. A stored play's source is checked "
+        "against the registry's history_sources, and its placeholder dates read "
+        "from what that source declares, never from a list of names"),
     (METADATA, MEDIA): Edge(
         "a picture a service states for a title is filed in the poster registry "
         "as the title store writes the service's description or listing "
@@ -273,7 +277,12 @@ DECLARED_EDGES: dict[tuple[str, str], Edge] = {
         "layer every feature may depend on rather than in the tracker"),
     (DISTRAKT, AUTH): Edge(
         "a tracker month belongs to one signed-in person, and every read of their "
-        "viewing authenticates as them through auth/viewer.py's settings_for_user"),
+        "viewing authenticates as them through auth/viewer.py's settings_for_user. "
+        "What an unlink leaves of their watch history is DECLARED INTO auth "
+        "(auth/unlink_consequences.py, registered by main.py) rather than reached "
+        "from it, because auth may name no feature; and deleting a source's history "
+        "takes the second press auth/second_press.py seals, the one implementation "
+        "the account page's unlink also uses"),
     (RANKER, AUTH): Edge(
         "a board belongs to one signed-in person, and the board's search asks the "
         "services with that person's settings through auth/viewer.py — the one "
@@ -347,7 +356,9 @@ DECLARED_EDGES: dict[tuple[str, str], Edge] = {
         "a tracker row is filed under the key the title store answers "
         "(arrival.describe), its missing service ids are asked for through the "
         "store, a history play is keyed with the title's known ids, and the add "
-        "box's typed list and a row's picture read the store's rows"),
+        "box's typed list and a row's picture read the store's rows. A history "
+        "pass writes the viewer's plays through the store's two writes "
+        "(metadata.plays), which register every title it names"),
     (RANKER, METADATA): Edge(
         "every board row is filed under the key the title store answers before "
         "the board asks whether it already holds it, a search add learns every "
@@ -388,7 +399,9 @@ DECLARED_EDGES: dict[tuple[str, str], Edge] = {
         "which services already draw it"),
     (RANKER, DISTRAKT): Edge(
         "one adapter module imports the tracker's public surface so a board can "
-        "be seeded from what the viewer finished. THE ONLY ranker module allowed "
+        "be seeded from what the viewer finished, and a board title's details "
+        "panel draws what the viewer watched of it (episode_progress, as the "
+        "calendar's panel does). THE ONLY ranker module allowed "
         "to know the tracker exists — tests/ranker/test_standalone.py enforces it"),
 }
 

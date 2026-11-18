@@ -22,6 +22,7 @@ import re
 from html import unescape
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
+from zoneinfo import ZoneInfo
 
 from app import db
 from app import distrakt as distrakt_store
@@ -211,11 +212,8 @@ class RowPosterTests(MonthFragmentTestCase):
 class FilmRowPosterTests(MonthFragmentTestCase):
     """A watched film's row draws a picture by the same rules as a show's.
 
-    WHAT A FILM ROW HOLDS: the ids the reporting service gave, which the watch
-    store keeps only as that service's own id — the tmdb id lives in the KEY
-    (`movie:tmdb:N`), the identity the watch was filed under. So these films are
-    recorded with a tmdb id that comes back from the store without one, which is
-    the shape every real film row has."""
+    WHAT A FILM ROW HOLDS: the film's key (`movie:tmdb:N`, the identity its play
+    is filed under) and every id the title store knows it by."""
 
     drawn = RowPosterTests.drawn
     pictures = RowPosterTests.pictures
@@ -223,10 +221,13 @@ class FilmRowPosterTests(MonthFragmentTestCase):
     lookups = RowPosterTests.lookups
 
     def watch_one(self):
+        """The Matrix added by hand on the 1st, as the add-film route records it —
+        the words it was found by seeding the store."""
         year, month = self.current
-        asyncio.run(watch_history.record_movie_watches(self.user_id, [{
-            "ids": {"tmdb": 603, "trakt": 481}, "title": "The Matrix", "year": 1999,
-            "watched_at": f"{year:04d}-{month:02d}-01T12:00:00Z"}]))
+        asyncio.run(watch_history.record_film(
+            self.user_id, "movie:tmdb:603", {"tmdb": 603, "trakt": 481},
+            watch_history.watched_at_epoch(f"{year:04d}-{month:02d}-01T12:00:00Z"),
+            title="The Matrix", year=1999))
 
     def film_row(self, year=None, month=None) -> str:
         year, month = (year, month) if year else self.current
@@ -236,14 +237,13 @@ class FilmRowPosterTests(MonthFragmentTestCase):
         return re.search(r'<div class="distrakt-show-row distrakt-film-row.*?</div>',
                          html, re.S).group(0)
 
-    def test_a_film_row_keeps_no_tmdb_id_of_its_own(self):
-        # The premise the rest of this class stands on, measured rather than
-        # assumed: if the store starts keeping a film's tmdb id, the key fallback
-        # in routes._row_tmdb is no longer what these tests exercise.
+    def test_a_film_row_carries_the_ids_the_store_knows(self):
         self.watch_one()
-        state = asyncio.run(watch_history._load(self.user_id))
-        self.assertEqual(list(state["movies"]), ["movie:tmdb:603"])
-        self.assertNotIn("tmdb", state["movies"]["movie:tmdb:603"]["ids"])
+        film, = asyncio.run(watch_history.films_in_month(
+            self.user_id, "%04d-%02d" % self.current, ZoneInfo("UTC")))
+        self.assertEqual(film["key"], "movie:tmdb:603")
+        self.assertEqual((str(film["ids"].get("tmdb")), str(film["ids"].get("trakt"))),
+                         ("603", "481"))
 
     def test_the_calendars_own_picture_is_drawn_with_no_lookup(self):
         store(a_record("The Matrix", 603, Media.MOVIE, poster="https://media.trakt.tv/m.jpg"),
@@ -341,7 +341,7 @@ class FilmRowPosterTests(MonthFragmentTestCase):
         from app.providers.base import SourceUnavailable
         asyncio.run(artwork.record_poster_url("movie", 603, "trakt", "https://x/reg.jpg"))
         self.watch_one()
-        down = patch.object(watch_history, "sync_and_baseline",
+        down = patch.object(watch_history, "current_state",
                             AsyncMock(side_effect=SourceUnavailable("Could not reach Trakt")))
         calls, patched = self.lookups("https://x/found.jpg")
         with down, patched:
@@ -392,6 +392,86 @@ class RowsDrawnAreTitlesViewedTests(MonthFragmentTestCase):
         self.assertEqual(kw["budget"], metadata_refresh.ROWS_BUDGET)
         self.assertEqual([(w.media, w.season, w.ids.get("tmdb")) for w in wanted],
                          [("show", 1, 500)])
+
+
+    def test_a_closed_months_films_are_named_too(self):
+        """A frozen month reads no history, and its films were often frozen
+        before anybody described them (a backfill): they are named to the queue
+        like an open month's, so an untitled one is described without its panel
+        being opened — and the next load names it from the store."""
+        month = "2025-08"
+        asyncio.run(distrakt_store.save_month(
+            self.user_id, {**distrakt_store.new_month_doc(month), "closed": True}))
+        asyncio.run(distrakt_store.set_month_movies(self.user_id, month, [
+            {"key": "movie:tmdb:1061474", "ids": {"tmdb": 1061474}, "title": "",
+             "year": None, "watched_at": "2025-08-02T01:00:00.000Z"}]))
+        seen = []
+        with patch.object(metadata_refresh, "viewed",
+                          lambda settings, wanted, **kw: seen.append((list(wanted), kw))):
+            self.client.get("/distrakt/fragments/month?year=2025&month=8")
+        (wanted, kw), = seen
+        self.assertEqual(kw["budget"], metadata_refresh.ROWS_BUDGET)
+        self.assertEqual([(w.media, w.ids.get("tmdb")) for w in wanted], [("movie", 1061474)])
+
+
+class AnUntitledFilmIsWaitedForTests(MonthFragmentTestCase):
+    """A month drawing an untitled film asks every few seconds whether it has
+    been named, and fetches itself again once it has — so the name appears with
+    nobody reloading. No script: the asking is a timer, and stops when an answer
+    carries none."""
+
+    MONTH = "2025-08"
+    FILM = {"key": "movie:tmdb:1061474", "ids": {"tmdb": 1061474}, "title": "",
+            "year": None, "watched_at": "2025-08-02T01:00:00.000Z"}
+
+    def setUp(self):
+        super().setUp()
+        asyncio.run(distrakt_store.save_month(
+            self.user_id, {**distrakt_store.new_month_doc(self.MONTH), "closed": True}))
+        asyncio.run(distrakt_store.set_month_movies(self.user_id, self.MONTH, [self.FILM]))
+        quiet = patch.object(metadata_refresh, "viewed", lambda *a, **kw: None)
+        quiet.start()
+        self.addCleanup(quiet.stop)
+
+    def _asker(self, html: str) -> str:
+        found = re.search(r'<div id="distraktNaming"[^>]*>', html)
+        self.assertIsNotNone(found)
+        url = re.search(r'hx-get="([^"]*)"', found.group(0))
+        return unescape(url.group(1)) if url else ""
+
+    def _name_it(self):
+        from app.metadata import descriptions
+        asyncio.run(db.transaction(lambda conn: descriptions.seed_words(
+            conn, "movie", {"tmdb": 1061474}, title="Superman", year=2025, now=db.now())))
+
+    def test_the_month_asks_while_a_film_is_untitled(self):
+        html = self.client.get("/distrakt/fragments/month?year=2025&month=8").text
+        url = self._asker(html)
+        self.assertEqual(parse_qs(urlsplit(url).query),
+                         {"year": ["2025"], "month": ["8"], "untitled": ["1"], "tries": ["1"]})
+        self.assertIn('hx-trigger="every 3s"', html)
+
+    def test_not_yet_named_it_asks_again_one_try_on(self):
+        resp = self.client.get("/distrakt/fragments/naming?year=2025&month=8&untitled=1&tries=1")
+        self.assertEqual(parse_qs(urlsplit(self._asker(resp.text)).query)["tries"], ["2"])
+        self.assertNotIn("month-changed", resp.headers.get("HX-Trigger", ""))
+
+    def test_named_the_month_fetches_itself_again(self):
+        self._name_it()
+        resp = self.client.get("/distrakt/fragments/naming?year=2025&month=8&untitled=1&tries=4")
+        self.assertIn("month-changed", resp.headers.get("HX-Trigger", ""))
+        self.assertEqual(self._asker(resp.text), "")
+        html = self.client.get("/distrakt/fragments/month?year=2025&month=8").text
+        self.assertIn("Superman", html)
+        self.assertEqual(self._asker(html), "")
+
+    def test_it_stops_asking_after_a_minute(self):
+        from app.distrakt import routes as distrakt_routes
+        last = distrakt_routes.NAMING_TRIES
+        resp = self.client.get(
+            f"/distrakt/fragments/naming?year=2025&month=8&untitled=1&tries={last}")
+        self.assertEqual(self._asker(resp.text), "")
+        self.assertNotIn("month-changed", resp.headers.get("HX-Trigger", ""))
 
 
 class EveryRowReportsADeadPictureTests(MonthFragmentTestCase):

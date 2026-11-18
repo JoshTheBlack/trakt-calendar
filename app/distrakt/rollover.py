@@ -161,23 +161,22 @@ async def freeze_month(user_id: int, doc: dict, settings) -> dict:
     from . import watch_history
     records = doc.get("shows") or []
     premieres = [rec for rec in records if rec["kind"] in store.PREMIERE_KINDS]
-    # THIS MONTH'S history is re-read from its own first day, and every title's
-    # progress is NOT re-fetched. The film list has to be complete, because a
-    # closed month never recomputes it. Re-asking what the viewer has seen of every
-    # title ever tracked buys nothing here: a settled record already holds the
-    # counts it settled on, and a premiere record carries no viewer progress to
-    # correct. The two used to be one switch, so a freeze cost a provider call per
-    # tracked title to write down a dozen films — and read the wrong month's
-    # history while doing it, because the only start it knew was today's.
-    state = await watch_history.sync_and_baseline(
-        settings, user_id, records, since_month=doc["month"])
+    # THE FILM LIST HAS TO BE COMPLETE, because a closed month never recomputes
+    # it — so the freeze waits for a pass of every source whatever the hour
+    # (`force`): a film watched in the month's last hour, by a pass the hourly
+    # clock had not owed yet, would otherwise never reach it. One pass of what
+    # changed, not a re-read of anything else: a settled record already holds the
+    # counts it settled on, and a premiere record carries no viewer progress.
+    mstart, mend = watch_history.month_bounds(doc["month"])
+    state = await watch_history.current_state(settings, user_id, records, force=True,
+                                              films_between=(mstart, mend))
     if premieres:
         shows = await compute_live_shows(
             user_id, premieres, settings, fresh=True,
             watched_lookup=watch_history.watched_map(state),
-            # The freeze did its own sync above, so it is the one that knows
+            # The freeze read the history above, so it is the one that knows
             # which services answered for this account.
-            sources_read=await watch_history.tracker_sources(settings, user_id))
+            sources_read=await watch_history.history_sources(settings, user_id))
         by_key = {live_key(s): s for s in shows}
         for rec in premieres:
             live = by_key.get(live_key(rec))
@@ -186,7 +185,6 @@ async def freeze_month(user_id: int, doc: dict, settings) -> dict:
             rec.update({field: live[field] for field in lifecycle.CATALOGUE_FIELDS})
     # Snapshot the movies watched during this month so the frozen second notice
     # keeps its **Movies** section offline forever.
-    mstart, mend = watch_history.month_bounds(doc["month"])
     doc["movies"] = watch_history.movies_in_range(
         state, mstart, mend, watch_history.viewer_tz(settings))
     doc["closed"] = True

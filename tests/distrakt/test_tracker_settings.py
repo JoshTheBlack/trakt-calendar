@@ -16,16 +16,20 @@ it, each control saving on its own) is measured in the browser, not here.
 from __future__ import annotations
 
 import asyncio
+import json
 import re
+from html import unescape
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from app import db
 from app.config import Settings
-from app.distrakt import live, tracker_settings
+from app.distrakt import history_passes, live, tracker_settings
+from app.metadata import plays
 from app.sources import prefs as source_prefs
 
 from tests.distrakt.test_month_fragment import MonthFragmentTestCase
-from tests.support import ORIGIN
+from tests.support import ORIGIN, store_watches
 
 
 class _SettingsCase(MonthFragmentTestCase):
@@ -102,6 +106,221 @@ class TheDialogIsOnTheTrackersPageTests(_SettingsCase):
         for gone in ('id="trackerRetired"', 'name="counted:trakt"', "tracker_order-",
                      "/me/tracker-retired"):
             self.assertNotIn(gone, body)
+
+
+class ReadingTheWholeHistoryAgainTests(_SettingsCase):
+    """The dialog's "Re-read my whole history": offered for the linked services a
+    pass reads, started behind the answer, and answered with what it started."""
+
+    def test_the_dialog_offers_it_for_every_linked_service(self):
+        year, month = self.current
+        page = self.client.get(f"/distrakt?year={year}&month={month}").text
+        self.assertIn('hx-post="/api/distrakt/history/reread"', page)
+        self.assertRegex(page, r"Reads everything Trakt and Simkl\s+hold again")
+
+    def test_a_press_starts_it_and_says_what_it_started(self):
+        with patch.object(history_passes, "reread_whole",
+                          AsyncMock(return_value=(["trakt"], ["simkl"]))) as reread:
+            resp = self.client.post("/api/distrakt/history/reread", json={})
+        self.assertEqual(resp.status_code, 200)
+        reread.assert_awaited_once()
+        self.assertIn('id="settingsHistory"', resp.text)
+        self.assertIn("Reading your whole Trakt history again", resp.text)
+        self.assertIn("Simkl is still reading your history", resp.text)
+        # Nothing on the month changed yet, so it is not asked to fetch itself.
+        self.assertNotIn("month-changed", resp.headers.get("HX-Trigger", ""))
+
+
+def _read(source="trakt", mode=None, *, pages=0, plays=0, oldest=None, storing=False,
+          ended=None, finished=False, written=None, started=1_000.0):
+    """A history_passes.Progress as a value, for the status words."""
+    return SimpleNamespace(source=source, mode=mode or tracker_settings.PassMode.WHOLE,
+                           pages=pages, plays=plays, oldest=oldest, storing=storing,
+                           ended=ended, finished=finished, written=written, started=started,
+                           running=ended is None)
+
+
+class TheStatusLineSaysHowARunningReadIsGettingOnTests(_SettingsCase):
+    """What the history section says while a long read runs and after: where it
+    has got, a quip that changes as it goes, and how it ended."""
+
+    UTC = __import__("zoneinfo").ZoneInfo("UTC")
+
+    def lines(self, *reads, now=1_000.0):
+        return tracker_settings.status_lines(list(reads), self.UTC, now=now)
+
+    def test_before_the_first_page(self):
+        line, = self.lines(_read())
+        self.assertEqual((line.text, line.running), ("Knocking on Trakt's door…", True))
+        self.assertIn(line.quip, [q.format(label="Trakt") for q in tracker_settings.QUIPS])
+
+    def test_pages_plays_and_how_far_back(self):
+        line, = self.lines(_read(pages=47, plays=11_712, oldest=1_420_070_400))
+        self.assertEqual(line.text, "Reading through your Trakt history: 47 pages read, "
+                                    "11,712 plays so far — back as far as January 2015.")
+
+    def test_the_quip_changes_as_the_read_goes_on(self):
+        quips = {self.lines(_read(pages=1), now=1_000.0 + step * tracker_settings.QUIP_SECONDS)[0].quip
+                 for step in range(4)}
+        self.assertEqual(len(quips), 4)
+
+    def test_writing_what_it_read(self):
+        line, = self.lines(_read(pages=113, plays=26_397, storing=True))
+        self.assertEqual(line.text, "Trakt: filing 26,397 plays where they belong…")
+
+    def test_finished(self):
+        written = SimpleNamespace(inserted=12, updated=0, removed=3, fresh=0)
+        line, = self.lines(_read(source="simkl", pages=1, plays=19_392, ended=2_000.0,
+                                 finished=True, written=written))
+        self.assertEqual((line.text, line.quip, line.ok),
+                         ("Simkl: all done — 19,392 plays read, 12 new, 3 gone.", "", True))
+
+    def test_a_whole_read_cut_short_replaced_nothing(self):
+        line, = self.lines(_read(ended=2_000.0))
+        self.assertFalse(line.ok)
+        self.assertIn("nothing was replaced", line.text)
+
+    def test_the_block_asks_for_itself_while_a_read_runs_and_then_stops(self):
+        with patch.object(history_passes, "progress", lambda user_id: [_read(pages=2, plays=40)]):
+            running = self.client.get("/distrakt/fragments/history-reading")
+        self.assertEqual(running.status_code, 200)
+        self.assertIn('hx-trigger="every 2s"', running.text)
+        self.assertIn("2 pages read, 40 plays so far", running.text)
+        with patch.object(history_passes, "progress",
+                          lambda user_id: [_read(ended=2_000.0, finished=True, plays=40,
+                                                 written=SimpleNamespace(inserted=1, removed=0))]):
+            ended = self.client.get("/distrakt/fragments/history-reading")
+        self.assertNotIn("hx-trigger", ended.text)
+        self.assertIn("all done", ended.text)
+
+    def test_the_dialog_draws_it_under_the_button(self):
+        year, month = self.current
+        with patch.object(history_passes, "progress", lambda user_id: [_read(pages=2, plays=40)]):
+            page = self.client.get(f"/distrakt?year={year}&month={month}").text
+        self.assertIn('id="historyReading"', page)
+        self.assertLess(page.index('hx-post="/api/distrakt/history/reread"'),
+                        page.index('id="historyReading"'))
+
+
+_STEP = re.compile(r'<dialog id="(\w+Ask-\w+)"[^>]*data-open-modal.*?</dialog>', re.S)
+
+
+def _step_token(test, resp) -> str:
+    test.assertEqual(resp.status_code, 200, resp.text)
+    found = _STEP.search(resp.text)
+    test.assertIsNotNone(found, "answered with the question")
+    vals = re.search(r"hx-vals='([^']*)'", found.group(0)).group(1)
+    return json.loads(unescape(vals))["confirm"]
+
+
+class ForgettingAnUnlinkedServicesHistoryTests(_SettingsCase):
+    """"Forget Simkl's history": for a service no longer linked, pressed twice,
+    deleting that service's plays and no other's."""
+
+    def setUp(self):
+        super().setUp()
+        asyncio.run(store_watches(self.user_id, "show:tmdb:5", {1: {1: "2026-01-02",
+                                                                     2: "2026-01-03"}},
+                                  "simkl", ids={"simkl": "77"}))
+        asyncio.run(store_watches(self.user_id, "show:tmdb:5", {1: {1: "2026-01-02"}},
+                                  "trakt", ids={"trakt": "66"}))
+        asyncio.run(db.execute("UPDATE watch_sweeps SET account_id = '900' WHERE user_id = ? "
+                               "AND source = 'trakt'", (self.user_id,)))
+        asyncio.run(db.execute("DELETE FROM linked_identities WHERE user_id = ? AND "
+                               "provider = 'simkl'", (self.user_id,)))
+
+    def counts(self) -> tuple[int, int]:
+        return tuple(asyncio.run(plays.count(self.user_id, source))
+                     for source in ("simkl", "trakt"))
+
+    def forget(self, **body):
+        return self.client.post("/api/distrakt/history/forget", json={"source": "simkl", **body})
+
+    def test_it_is_offered_for_an_unlinked_service_holding_plays_and_no_other(self):
+        year, month = self.current
+        page = self.client.get(f"/distrakt?year={year}&month={month}").text
+        self.assertIn("Forget Simkl's history", page)
+        self.assertNotIn("Forget Trakt", page)
+        self.assertRegex(page, r"2 plays\s+from Simkl")
+
+    def test_the_first_press_only_asks(self):
+        resp = self.forget()
+        _step_token(self, resp)
+        self.assertNotIn("month-changed", resp.headers.get("HX-Trigger", ""))
+        self.assertEqual(self.counts(), (2, 1))
+
+    def test_the_second_press_forgets_that_service_alone(self):
+        resp = self.forget(confirm=_step_token(self, self.forget()))
+        self.assertIn("Deleted 2 plays of your Simkl history.", resp.text)
+        self.assertIn("month-changed", resp.headers.get("HX-Trigger", ""))
+        self.assertEqual(self.counts(), (0, 1))
+        self.assertNotIn("Forget Simkl", resp.text, "nothing left to offer")
+
+    def test_a_made_up_token_is_only_asked_again(self):
+        _step_token(self, self.forget(confirm="x" * 40))
+        self.assertEqual(self.counts(), (2, 1))
+
+    def test_a_linked_service_is_not_forgotten_here(self):
+        resp = self.client.post("/api/distrakt/history/forget", json={"source": "trakt"})
+        self.assertIn("nothing of that service", resp.text)
+        self.assertEqual(self.counts(), (2, 1))
+
+
+class ReplacingAChangedAccountsHistoryTests(_SettingsCase):
+    """Trakt linked to account 900 while its history was read from 800: asked on
+    the month, with one answer, pressed twice."""
+
+    def setUp(self):
+        super().setUp()
+        asyncio.run(store_watches(self.user_id, "show:tmdb:5", {1: {1: "2026-01-02",
+                                                                     2: "2026-01-03"}},
+                                  "trakt", ids={"trakt": "66"}))
+        asyncio.run(db.execute("UPDATE watch_sweeps SET account_id = '800', "
+                               "account_label = 'Before' WHERE user_id = ?", (self.user_id,)))
+        # Trakt alone, whose reads `offline` stands in for.
+        asyncio.run(db.execute("DELETE FROM linked_identities WHERE user_id = ? AND "
+                               "provider = 'simkl'", (self.user_id,)))
+
+    def month(self) -> str:
+        year, month = self.current
+        outer, season, calendar = self.offline()
+        with outer, season, calendar:
+            return self.client.get(f"/distrakt/fragments/month?year={year}&month={month}").text
+
+    def replace(self, **body):
+        year, month = self.current
+        outer, season, calendar = self.offline()
+        with outer, season, calendar:
+            return self.client.post(f"/api/distrakt/history/replace?year={year}&month={month}",
+                                    json={"source": "trakt", **body})
+
+    def test_the_month_asks_with_one_answer(self):
+        month = self.month()
+        self.assertIn("Your Trakt account changed from Before to", month)
+        self.assertIn("Replace Before&#39;s 2 plays", month)
+        self.assertIn('hx-post="/api/distrakt/history/replace', month)
+
+    def test_a_month_with_no_source_left_to_ask_still_asks_it(self):
+        """The viewer's one service is now another account, so the month has no
+        source to read — and the question is what it draws, never "not
+        configured", or there would be no way to answer it."""
+        from app.distrakt import routes as distrakt_routes
+        refused = AsyncMock(return_value=({"ok": False, "error": "Not configured"}, 400))
+        with patch.object(distrakt_routes, "_distrakt_month_payload", refused):
+            month = self.month()
+        self.assertIn("Your Trakt account changed from Before to", month)
+        self.assertNotIn("Not configured", month)
+
+    def test_the_first_press_only_asks_and_the_second_replaces(self):
+        token = _step_token(self, self.replace())
+        self.assertEqual(asyncio.run(plays.count(self.user_id, "trakt")), 2)
+        with patch.object(history_passes, "ensure_current", AsyncMock(return_value=[])) as passes:
+            resp = self.replace(confirm=token)
+        self.assertIn("Deleted 2 plays; reading your Trakt history now.", resp.text)
+        self.assertEqual(asyncio.run(plays.count(self.user_id, "trakt")), 0)
+        self.assertTrue(any(call.kwargs.get("wait") is False for call in passes.await_args_list),
+                        "the new account's first read started behind the answer")
+        self.assertNotIn("Your Trakt account changed", resp.text)
 
 
 class RetiringATrackersHistoryTests(_SettingsCase):

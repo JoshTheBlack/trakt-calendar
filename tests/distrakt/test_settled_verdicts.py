@@ -32,15 +32,11 @@ from app.clock import today
 from app.config import Settings
 from app.distrakt import counts, lifecycle, routes as distrakt_routes, store
 from app.distrakt import watch_history as wh
-from app.providers.base import (ItemKey, LibraryEntry, LibraryRead, PlayCounts,
-                                SourceUnavailable,
-                                UnlistedSeasons)
+from app.providers.base import ItemKey
 from app.providers.trakt import transport
-from tests.support import AppTestCase, ORIGIN, tracker_month, migrated_db
+from tests.support import (AppTestCase, ORIGIN, mark_swept, migrated_db, store_watches,
+                           tracker_month)
 
-# One service's "last changed at" blob, the gate an incremental sync opens with.
-BEACON = {"episodes": {"watched_at": "T1", "removed_at": None},
-          "movies": {"watched_at": "T1", "removed_at": None}}
 
 KEY = "show:tmdb:1"
 ITEM = ItemKey("show", "tmdb", "1")
@@ -153,73 +149,52 @@ class WhatCountsAsWithdrawnTests(unittest.TestCase):
 class WhatTheServicesSayNowTests(unittest.IsolatedAsyncioTestCase):
     """The reader the comparison runs against. It has to tell a season set back to
     unwatched from a season nothing was ever asked about, and those two look
-    identical in storage unless the TITLE is consulted."""
+    identical in the plays unless the TITLE is consulted."""
 
     async def asyncSetUp(self):
         migrated_db("settled-verdicts-state")
+        now = db.now()
+        self.user_id = (await db.execute(
+            "INSERT INTO users (username, created_at, updated_at, distrakt_approved) "
+            "VALUES ('v', ?, ?, 1)", (now, now))).lastrowid
 
     async def asyncTearDown(self):
         db.close_thread_connection()
 
-    def _state(self) -> dict:
-        return {"cursors": {}, "beacons": {}, "shows": {}, "movies": {}}
+    async def _state(self, ids=None) -> dict:
+        return await wh.load_state(self.user_id, [wh.Wanted(
+            KEY, ids if ids is not None else {"trakt": 7, "simkl": 5}, frozenset({SEASON}))])
 
-    def test_a_service_that_has_answered_but_holds_no_slot_reports_zero(self):
-        """The observed shape. Both services drop their slot when the season is
-        set back to unwatched, and the season then leaves the state entirely — so
-        a reader that took a missing season for "nothing known" could never see
-        the retraction it was asked to look for."""
-        state = self._state()
-        wh._set_show_baseline(state, KEY, {"trakt": 7}, {1: _episodes(1, 2)}, "trakt",
-                              unlisted=UnlistedSeasons.ZERO)
-        wh._set_show_baseline(state, KEY, {"simkl": 5}, {1: _episodes(1, 2)}, "simkl",
-                              unlisted=UnlistedSeasons.ZERO)
-        self.assertNotIn(str(SEASON), state["shows"][KEY]["seasons"])
-        self.assertEqual(wh.season_counts(state, KEY, SEASON, ORDER),
-                         {"trakt": 0, "simkl": 0})
+    async def test_a_service_that_holds_the_title_but_none_of_the_season_reports_zero(self):
+        """The observed shape. Both services' plays of the season are gone when it
+        is set back to unwatched — so a reader that took a missing season for
+        "nothing known" could never see the retraction it was asked to look for."""
+        await store_watches(self.user_id, KEY, {1: _episodes(1, 2)}, "trakt", ids={"trakt": 7})
+        await store_watches(self.user_id, KEY, {1: _episodes(1, 2)}, "simkl", ids={"simkl": 5})
+        state = await self._state()
+        self.assertEqual(wh.season_counts(state, KEY, SEASON, ORDER), {"trakt": 0, "simkl": 0})
 
-    def test_a_service_that_has_never_answered_about_the_title_is_absent(self):
+    async def test_a_service_that_does_not_speak_about_the_title_is_absent(self):
         """Zero and never-asked are the two answers that must never be confused:
-        one of them retracts a verdict and the other says nothing whatsoever."""
-        state = self._state()
-        wh._set_show_baseline(state, KEY, {"trakt": 7}, {SEASON: _episodes(*range(1, 11))},
-                              "trakt")
-        self.assertEqual(wh.season_counts(state, KEY, SEASON, ORDER), {"trakt": 10})
+        one of them retracts a verdict and the other says nothing whatsoever. A
+        library-date source holding nothing of the title says nothing of it."""
+        await store_watches(self.user_id, KEY, {SEASON: _episodes(*range(1, 11))}, "trakt",
+                            ids={"trakt": 7})
+        await mark_swept(self.user_id, "simkl")
+        self.assertEqual(wh.season_counts(await self._state(), KEY, SEASON, ORDER),
+                         {"trakt": 10})
 
-    def test_a_title_the_state_has_never_held_answers_nothing(self):
-        self.assertEqual(wh.season_counts(self._state(), KEY, SEASON, ORDER), {})
+    async def test_a_title_nothing_holds_answers_nothing(self):
+        self.assertEqual(wh.season_counts(await self._state(ids={}), KEY, SEASON, ORDER), {})
 
-    def test_only_the_services_asked_for_are_reported(self):
+    async def test_only_the_services_asked_for_are_reported(self):
         """The caller names which services actually answered this pass, so one
         that could not be read cannot vouch for a verdict or withdraw one."""
-        state = self._state()
-        wh._set_show_baseline(state, KEY, {}, {SEASON: _episodes(1)}, "trakt")
-        wh._set_show_baseline(state, KEY, {}, {SEASON: _episodes(1, 2)}, "simkl")
-        self.assertEqual(wh.season_counts(state, KEY, SEASON, ("trakt",)), {"trakt": 1})
-
-    def test_a_whole_title_claim_answers_for_a_season_it_never_itemized(self):
-        state = self._state()
-        wh._set_show_baseline(state, KEY, {}, {}, "simkl",
-                              unlisted=UnlistedSeasons.WATCHED)
-        self.assertEqual(wh.season_counts(state, KEY, SEASON, ("simkl",)),
-                         {"simkl": counts.ALL_EPISODES})
-
-    def test_the_claiming_service_is_not_read_as_a_flat_zero(self):
-        """The same claim from the service an unlabelled stored season resolves
-        to. A season the state does not hold at all must not be read through the
-        helper that reads one it does — that helper answers "the legacy service
-        has seen none of this season", which here would report a retraction that
-        never happened for the very service claiming the whole title."""
-        state = self._state()
-        wh._set_show_baseline(state, KEY, {}, {}, "trakt",
-                              unlisted=UnlistedSeasons.WATCHED)
-        self.assertEqual(wh.season_counts(state, KEY, SEASON, ("trakt",)),
-                         {"trakt": counts.ALL_EPISODES})
-        self.assertEqual(
-            counts.no_longer_finished({"trakt": TOTAL},
-                                      wh.season_counts(state, KEY, SEASON, ("trakt",)),
-                                      TOTAL),
-            [])
+        await store_watches(self.user_id, KEY, {SEASON: _episodes(1)}, "trakt", ids={"trakt": 7})
+        await store_watches(self.user_id, KEY, {SEASON: _episodes(1, 2)}, "simkl",
+                            ids={"simkl": 5})
+        self.assertEqual(wh.season_counts(await self._state(), KEY, SEASON, ("trakt",)),
+                         {"trakt": 1})
 
 
 # ---------------------------------------------------------------------------
@@ -585,11 +560,8 @@ class TheMonthActuallyRaisesItTests(AppTestCase):
     allowed to believe, and that a settled record reaches it at all despite being
     kept out of the live pass on purpose.
 
-    THE WATCH STATE IS SEEDED RATHER THAN SYNCED INTO EXISTENCE, because that is
-    what the real one looks like: the title was baselined while the season was on
-    the viewer's list, the season left the list when it settled, and the cached
-    rows stayed behind. Nothing in an ordinary load re-baselines a title the
-    roster no longer names.
+    THE PLAYS ARE STORED AS A PASS LEAVES THEM: both services hold the title's
+    first season and, the second set back to unwatched, nothing of it.
     """
 
     def make_settings(self):
@@ -606,39 +578,15 @@ class TheMonthActuallyRaisesItTests(AppTestCase):
         self.month = _month_back(0)
         asyncio.run(distrakt_store.add_month_record(
             self.user_id, self.month, _verdict({"trakt": 10, "simkl": 10})))
-        # Trakt has answered about the title and has nothing for the season: its
-        # slot went when the season was set back to unwatched, and a service that
-        # lists only what it has watches in is saying zero about the rest.
-        state = asyncio.run(wh.load_state(self.user_id))
-        wh._set_show_baseline(state, KEY, {"trakt": 7, "tmdb": 1},
-                              {1: _episodes(1, 2)}, "trakt",
-                              unlisted=UnlistedSeasons.ZERO)
-        asyncio.run(wh._save(self.user_id, state))
+        for source, own in (("trakt", 7), ("simkl", 5)):
+            asyncio.run(store_watches(self.user_id, KEY, {1: _episodes(1, 2)}, source,
+                                      ids={source: own}))
 
     def _month(self):
-        # Simkl's half arrives as the whole-library read that source really makes,
-        # holding the title and saying nothing about the season — which for a
-        # service that itemizes what it is part-way through is a zero.
-        library = LibraryRead(
-            entries={KEY: LibraryEntry(ids={"simkl": 5, "tmdb": 1},
-                                       seasons={1: _episodes(1, 2)},
-                                       unlisted_seasons=UnlistedSeasons.ZERO)},
-            events=[], complete=True)
         with patch("app.calendar.cache.read_month",
                    new=AsyncMock(return_value=([], None))), \
-             patch("app.providers.trakt.sync.fetch_last_activities",
-                   new=AsyncMock(return_value=BEACON)), \
              patch("app.providers.trakt.sync.fetch_history",
-                   new=AsyncMock(return_value=[])), \
-             patch("app.providers.trakt.sync.fetch_progress_details",
-                   new=AsyncMock(return_value={})),              patch("app.providers.trakt.sync.fetch_play_counts",
-                   new=AsyncMock(return_value=PlayCounts({}, False))), \
-             patch("app.providers.simkl.sync.fetch_last_activities",
-                   new=AsyncMock(return_value=BEACON)), \
-             patch("app.providers.simkl.sync.fetch_library",
-                   new=AsyncMock(return_value=library)), \
-             patch("app.providers.simkl.sync.fetch_progress_details",
-                   new=AsyncMock(return_value={})):
+                   new=AsyncMock(return_value=[])):
             day = today()
             return tracker_month(self.user_id, day.year, day.month)
 
@@ -811,67 +759,53 @@ class ReAddDecidesFromAFreshReadTests(AppTestCase):
         self.sign_in_as(self.user_id)
         self.month = _month_back(0)
 
-    def _settle(self, record: dict | None = None) -> None:
-        """The verdict on the month under way, with the STALE cache behind it: both
-        services still holding the whole season, which is the state the row was
-        settled from and the state a re-derive would reach for."""
+    def _settle(self, record: dict | None = None, *, simkl: bool = True) -> None:
+        """The verdict on the month under way, with the STORED plays behind it
+        still whole: the state the row was settled from and the state a re-derive
+        would reach for. A second title with plays of its own, so a re-read of
+        the whole history would be visible as a second title asked about."""
         asyncio.run(distrakt_store.add_month_record(
             self.user_id, self.month, record or _verdict({"trakt": 10, "simkl": 10})))
-        state = asyncio.run(wh.load_state(self.user_id))
         whole = {SEASON: _episodes(*range(1, TOTAL + 1))}
-        wh._set_show_baseline(state, KEY, {"trakt": 7, "tmdb": 1}, whole, "trakt")
-        wh._set_show_baseline(state, KEY, {"simkl": 5, "tmdb": 1}, whole, "simkl")
-        # A second tracked title, so a whole-roster re-baseline would be visible as
-        # a second id in the call the re-add places.
-        wh._set_show_baseline(state, "show:tmdb:2", {"trakt": 8, "simkl": 6, "tmdb": 2},
-                              {1: _episodes(1)}, "trakt")
-        wh._set_show_baseline(state, "show:tmdb:2", {"trakt": 8, "simkl": 6, "tmdb": 2},
-                              {1: _episodes(1)}, "simkl")
-        # A stored play-count sweep agreeing with what the service reports, so the
-        # month this request re-renders afterwards finds that nothing has moved and
-        # asks about no title of its own. Without it the render's own sweep has
-        # nothing to compare against and re-reads the roster once, which is correct
-        # behaviour and would drown out what these tests are counting.
-        state["play_counts"] = {"trakt": {"7": TOTAL, "8": 1}}
-        asyncio.run(wh._save(self.user_id, state))
+        for source, own, other in (("trakt", 7, 8), ("simkl", 5, 6))[:2 if simkl else 1]:
+            asyncio.run(store_watches(self.user_id, KEY, whole, source, ids={source: own}))
+            asyncio.run(store_watches(self.user_id, "show:tmdb:2", {1: _episodes(1)}, source,
+                                      ids={source: other}))
 
-    def _readd(self, *, trakt_progress=None, simkl_progress=None,
-               simkl_error: Exception | None = None):
-        """Press Re-add with each service scripted. The default answer is the real
-        one for a season whose plays were removed: the id IS in the answer, holding
-        nothing. That distinction is the protocol's (see
-        SyncPort.fetch_progress_details) — an id present with an empty map is "this
-        person has watched none of it", and an id absent altogether is "I could not
-        read this one", which retracts nothing and leaves the stored count alone."""
-        trakt = AsyncMock(return_value=trakt_progress if trakt_progress is not None
-                          else {7: {}})
-        simkl = (AsyncMock(side_effect=simkl_error) if simkl_error is not None
-                 else AsyncMock(return_value=simkl_progress
-                                if simkl_progress is not None else {5: {}}))
-        library = LibraryRead(entries={}, events=[], complete=True)
+    def _readd(self, *, simkl_error: bool = False):
+        """Press Re-add with each service's title re-read scripted. The default
+        answer is the real one for a season whose plays were removed at the
+        service: the title's plays, read again, hold nothing of it. A service
+        that cannot be read changes nothing it held."""
+        asked: list[tuple[str, str]] = []
+
+        async def reread_title(settings, user_id, media, ids):
+            unreadable = []
+            for source in ("trakt", "simkl"):
+                own = ids.get(source)
+                if own in (None, ""):
+                    continue
+                asked.append((source, str(own)))
+                if source == "simkl" and simkl_error:
+                    unreadable.append(source)
+                    continue
+                await store_watches(user_id, KEY, {}, source, ids={source: own})
+            return unreadable
+
         with patch.object(transport, "shared_client", return_value=_CatalogueClient()), \
              patch("app.calendar.cache.read_month",
                    new=AsyncMock(return_value=([], None))), \
-             patch("app.providers.trakt.sync.fetch_last_activities",
-                   new=AsyncMock(return_value=BEACON)), \
              patch("app.providers.trakt.sync.fetch_history",
                    new=AsyncMock(return_value=[])), \
-             patch("app.providers.trakt.sync.fetch_progress_details", new=trakt), \
-             patch("app.providers.trakt.sync.fetch_play_counts",
-                   new=AsyncMock(return_value=PlayCounts({"7": TOTAL, "8": 1}, True))), \
-             patch("app.providers.simkl.sync.fetch_last_activities",
-                   new=AsyncMock(return_value=BEACON)), \
-             patch("app.providers.simkl.sync.fetch_library",
-                   new=AsyncMock(return_value=library)), \
-             patch("app.providers.simkl.sync.fetch_progress_details", new=simkl):
+             patch("app.distrakt.history_passes.reread_title", reread_title):
             resp = self.client.post("/api/distrakt/verdict-readd",
                                     json={"key": KEY, "season": SEASON},
                                     headers={"Origin": ORIGIN})
-        return resp, trakt, simkl
+        return resp, asked
 
     def _now(self) -> dict:
-        return wh.season_counts(asyncio.run(wh.load_state(self.user_id)),
-                                KEY, SEASON, ORDER)
+        return wh.season_counts(asyncio.run(wh.load_state(self.user_id, [wh.Wanted(
+            KEY, {"trakt": 7, "simkl": 5}, frozenset({SEASON}))])), KEY, SEASON, ORDER)
 
     def _listed(self) -> list[dict]:
         return asyncio.run(distrakt_store.user_records(self.user_id))
@@ -884,7 +818,7 @@ class ReAddDecidesFromAFreshReadTests(AppTestCase):
         """The regression, as the viewer met it. Both services now report none of
         the season; the row must come back onto the list and STAY there."""
         self._settle()
-        resp, _trakt, _simkl = self._readd()
+        resp, _asked = self._readd()
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(self._settled(), [],
                          "the withdrawn verdict was written straight back")
@@ -894,49 +828,41 @@ class ReAddDecidesFromAFreshReadTests(AppTestCase):
 
     def test_the_stored_counts_are_what_the_services_say_now(self):
         """Not merely "the row survived": the numbers it survived ON are the fresh
-        ones. A cache left at 10 would settle the row again on the next load."""
+        ones. Plays left at 10 would settle the row again on the next load. Trakt,
+        a log read whole that names the title by its own id, says zero; Simkl's
+        library dates, holding nothing of the title any more, say nothing — a
+        library-date source speaks only of a title it holds (watch_history's
+        module docstring says why)."""
         self._settle()
         self._readd()
-        self.assertEqual(self._now(), {"trakt": 0, "simkl": 0})
+        self.assertEqual(self._now(), {"trakt": 0})
 
     def test_it_asks_about_the_one_title_and_not_the_roster(self):
         """The viewer asked about one season. Asking about everything is what the
-        Refresh button is, and it is one provider call per tracked title — counted
-        here rather than described, because that cost is the whole reason the
-        incremental gate exists."""
+        Refresh button is."""
         self._settle()
-        _resp, trakt, simkl = self._readd()
-        # The TITLES asked about. A call carrying no ids at all is the month this
-        # request re-renders afterwards, whose own sweep found that nothing had
-        # moved — which is the property being claimed here, not noise against it.
-        self.assertEqual([list(c.args[1]) for c in trakt.await_args_list if c.args[1]],
-                         [[7]])
-        self.assertEqual([list(c.args[1]) for c in simkl.await_args_list if c.args[1]],
-                         [[5]])
+        _resp, asked = self._readd()
+        self.assertEqual(asked, [("trakt", "7"), ("simkl", "5")])
 
-    def test_a_service_with_no_id_for_the_title_is_not_asked(self):
+    def test_a_service_nothing_knows_the_title_by_is_not_asked(self):
         """Asking Simkl with Trakt's id would either 404 or, far worse, answer
-        about a different title."""
+        about a different title — and a service whose own id neither the record
+        nor the title store holds has no id to be asked with. (One the store
+        knows is asked even when the record does not carry it.)"""
         record = _verdict({"trakt": 10, "simkl": 10})
         record["ids"] = {"trakt": 7, "tmdb": 1, "slug": "the-agency"}
-        self._settle(record)
-        _resp, trakt, simkl = self._readd()
-        # Titles again, not calls: Trakt is asked about the one the viewer named,
-        # and the service with no id for it is asked about none.
-        self.assertEqual([list(c.args[1]) for c in trakt.await_args_list if c.args[1]],
-                         [[7]])
-        self.assertEqual([list(c.args[1]) for c in simkl.await_args_list if c.args[1]],
-                         [])
+        self._settle(record, simkl=False)
+        _resp, asked = self._readd()
+        self.assertEqual(asked, [("trakt", "7")])
 
-    def test_a_service_that_cannot_be_read_leaves_its_slot_alone(self):
+    def test_a_service_that_cannot_be_read_leaves_its_plays_alone(self):
         """One service being down must not sink the re-add, and must not be read as
-        having retracted anything: its stored number is left exactly as it was and
-        the other service's fresh answer still lands. What the row then BECOMES is
-        the ordinary rule about a service nobody could read, and is not this
-        control's to decide differently."""
+        having retracted anything: its plays are left exactly as they were and the
+        other service's fresh answer still lands. What the row then BECOMES is the
+        ordinary rule about a service nobody could read, and is not this control's
+        to decide differently."""
         self._settle()
-        resp, _trakt, _simkl = self._readd(
-            simkl_error=SourceUnavailable("simkl is down"))
+        resp, _asked = self._readd(simkl_error=True)
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(self._now(), {"trakt": 0, "simkl": 10})
 
@@ -979,35 +905,21 @@ class ASettledRowLearnsACountThatWentUpTests(AppTestCase):
         # was found in.
         asyncio.run(distrakt_store.add_month_record(
             self.user_id, self.month, _verdict({"trakt": 10, "simkl": 9})))
-        state = asyncio.run(wh.load_state(self.user_id))
-        wh._set_show_baseline(state, KEY, {"trakt": 7, "tmdb": 1},
-                              {SEASON: _episodes(*range(1, 11))}, "trakt",
-                              unlisted=UnlistedSeasons.ZERO)
-        asyncio.run(wh._save(self.user_id, state))
+        asyncio.run(store_watches(self.user_id, KEY, {SEASON: _episodes(*range(1, 11))},
+                                  "trakt", ids={"trakt": 7}))
 
     def _month(self, simkl_watched=range(1, 11), simkl_fails=False):
-        library = LibraryRead(
-            entries={KEY: LibraryEntry(ids={"simkl": 5, "tmdb": 1},
-                                       seasons={SEASON: _episodes(*simkl_watched)},
-                                       unlisted_seasons=UnlistedSeasons.ZERO)},
-            events=[], complete=True)
+        """The month under way with Simkl's plays of the season as its pass left
+        them — or, failing, the pass unread and its plays as they were."""
+        if not simkl_fails:
+            asyncio.run(store_watches(self.user_id, KEY, {SEASON: _episodes(*simkl_watched)},
+                                      "simkl", ids={"simkl": 5}))
         with patch("app.calendar.cache.read_month",
                    new=AsyncMock(return_value=([], None))), \
-             patch("app.providers.trakt.sync.fetch_last_activities",
-                   new=AsyncMock(return_value=BEACON)), \
              patch("app.providers.trakt.sync.fetch_history",
                    new=AsyncMock(return_value=[])), \
-             patch("app.providers.trakt.sync.fetch_progress_details",
-                   new=AsyncMock(return_value={})), \
-             patch("app.providers.trakt.sync.fetch_play_counts",
-                   new=AsyncMock(return_value=PlayCounts({}, False))), \
-             patch("app.providers.simkl.sync.fetch_last_activities",
-                   new=AsyncMock(return_value=BEACON)), \
-             patch("app.providers.simkl.sync.fetch_library",
-                   new=AsyncMock(side_effect=SourceUnavailable("simkl is down"))
-                   if simkl_fails else AsyncMock(return_value=library)), \
-             patch("app.providers.simkl.sync.fetch_progress_details",
-                   new=AsyncMock(return_value={})):
+             patch("app.distrakt.history_passes.ensure_current",
+                   new=AsyncMock(return_value=["simkl"] if simkl_fails else [])):
             day = today()
             return tracker_month(self.user_id, day.year, day.month)
 

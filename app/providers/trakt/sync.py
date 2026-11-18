@@ -39,6 +39,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time as _time
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 
@@ -93,10 +94,10 @@ async def fetch_watched_map(settings: Settings, trakt_ids) -> dict[tuple[int, in
 
 
 # ---------------------------------------------------------------------------
-# Incremental watch-history cache primitives (app/distrakt/watch_history.py).
-# The cache baselines a show once (progress -> completed episode numbers), then applies
-# only NEW plays from /users/me/history since the last sync, gated by
-# /sync/last_activities. Movies come through the same history sweep.
+# A person's recent viewing and its change beacon. Their whole history is read by
+# history.py's pass into the stored plays (app/metadata/plays.py); these answer
+# the tracker's smaller questions: what changed (/sync/last_activities), and what
+# they have been watching lately (/users/me/history over a recent window).
 # ---------------------------------------------------------------------------
 
 async def fetch_last_activities(settings: Settings) -> dict:
@@ -151,80 +152,15 @@ async def _progress_record(settings: Settings, trakt_id,
         return None
 
 
-def _seasons_from_progress(res) -> dict[int, dict[int, str]]:
-    """A progress body as {season: {episode: watched_at}}.
-
-    `last_watched_at` is carried per episode rather than discarded because WHEN a
-    season was finished is what decides which month records it as finished: the
-    date of its last episode names that month, and a season finished in July is
-    July's whatever month the reader happens to be looking at. It is "" when Trakt
-    reports an episode as completed without a timestamp, which reads as "date
-    unknown" everywhere downstream and never as a date.
-    """
-    out: dict[int, dict[int, str]] = {}
-    if isinstance(res, dict):
-        for season in res.get("seasons") or []:
-            num = season.get("number")
-            if num is None:
-                continue
-            eps: dict[int, str] = {}
-            for e in (season.get("episodes") or []):
-                if not e.get("completed") or e.get("number") is None:
-                    continue
-                eps[int(e["number"])] = str(e.get("last_watched_at") or "")
-            out[int(num)] = dict(sorted(eps.items()))
-    return out
-
-
-async def fetch_show_progress_detail(settings: Settings, trakt_id,
-                                     client: httpx.AsyncClient | None = None):
-    """/shows/{id}/progress/watched -> {season_number: {episode_number: watched_at}},
-    or None when this show could not be read.
-    The per-show baseline: authoritative, deduped completion straight from Trakt.
-    Never cached — this is one person's viewing, and the cache key is the URL.
-    Pass a shared `client` when batching.
-    """
-    res = await _progress_record(settings, trakt_id, client=client)
-    return None if res is None else _seasons_from_progress(res)
-
-
-async def fetch_progress_details(settings: Settings,
-                                 show_ids) -> dict[int, dict[int, dict[int, str]]]:
-    """fetch_show_progress_detail for several shows at once, as
-    {trakt_id: {season: {episode: watched_at}}}.
-
-    The fan-out lives here rather than in the caller because the pooled client is
-    this package's business: the tracker baselines a whole roster in one go and
-    has no reason to hold an httpx client to do it. Ids are de-duplicated, so a
-    roster carrying two seasons of one show costs one call.
-
-    A SHOW THAT COULD NOT BE READ IS ABSENT FROM THE ANSWER rather than present
-    with an empty record, which is the protocol's way of saying "I have nothing to
-    tell you about this one". Its caller leaves what it already knew alone. A
-    refused credential is not one show failing and propagates, which the tracker
-    degrades per source: this service is named on the page and every one of its
-    stored rows is left standing.
-    """
-    unique = list(dict.fromkeys(int(t) for t in show_ids if t is not None))
-    if not unique:
-        return {}
-    client = transport.shared_client()
-    # ONE CALL PER SHOW, and the count is on the line because that is the number
-    # that explains the duration: the fan-out is issued all at once but paced by
-    # the outbound rate gate, so this scales with the roster divided by that
-    # concurrency, not with the network. A caller wondering why a re-baseline took
-    # four seconds wants to see how many shows it asked about.
-    with span("trakt.progress_details", n=len(unique)):
-        details = await asyncio.gather(*(
-            fetch_show_progress_detail(settings, tid, client=client) for tid in unique
-        ))
-    return {tid: seasons for tid, seasons in zip(unique, details) if seasons is not None}
-
-
 async def fetch_play_counts(settings: Settings, limit: int = 250,
-                            max_pages: int = 40) -> PlayCounts:
+                            max_pages: int = 40, *, kind: str = "shows",
+                            paced: Callable[[], Awaitable[None]] | None = None) -> PlayCounts:
     """/sync/watched/shows -> {trakt id: plays}, and whether the whole listing was
-    read (app/providers/base.py's PlayCounts).
+    read (app/providers/base.py's PlayCounts). `kind="movies"` asks the same of
+    /sync/watched/movies, whose `plays` MEASURED equal to the film's history rows
+    for all 580 of one viewer's films. `paced`, where given, is awaited before
+    each request: a history pass spends its own share of the reads
+    (history.py's pass pacer).
 
     WHAT THIS ENDPOINT IS ACTUALLY GOOD FOR. It carries no seasons[] and no
     episodes[] in any variant — see api_headers, where the measurement that
@@ -260,14 +196,17 @@ async def fetch_play_counts(settings: Settings, limit: int = 250,
     absence".
     """
     client = transport.shared_client()
+    body = {"shows": "show", "movies": "movie"}[kind]
 
     async def _page(number: int):
         params = {"limit": str(limit), "page": str(number)}
-        url = f"{transport.API_BASE}/sync/watched/shows?{urlencode(params)}"
+        url = f"{transport.API_BASE}/sync/watched/{kind}?{urlencode(params)}"
+        if paced is not None:
+            await paced()
         t0 = _time.perf_counter()
         resp = await transport.send_or_unavailable(
             client, "GET", url, headers=transport.api_headers(settings, paginate=False))
-        _perf.debug("netGET    sync/watched/shows?page=%s -> %s  %.0fms", number,
+        _perf.debug("netGET    sync/watched/%s?page=%s -> %s  %.0fms", kind, number,
                     resp.status_code, (_time.perf_counter() - t0) * 1000.0)
         if resp.status_code != 200:
             logger.warning("fetch_play_counts: HTTP %s: %s", resp.status_code, resp.text[:200])
@@ -281,7 +220,7 @@ async def fetch_play_counts(settings: Settings, limit: int = 250,
         for entry in batch if isinstance(batch, list) else ():
             if not isinstance(entry, dict):
                 continue
-            trakt_id = ((entry.get("show") or {}).get("ids") or {}).get("trakt")
+            trakt_id = ((entry.get(body) or {}).get("ids") or {}).get("trakt")
             if trakt_id is None:
                 continue
             counts[str(trakt_id)] = int(entry.get("plays") or 0)
@@ -319,8 +258,8 @@ async def fetch_play_counts(settings: Settings, limit: int = 250,
                 complete = False
                 continue
             _fold(answer[0], counts)
-    logger.info("fetch_play_counts: %d show(s) over %d page(s), complete=%s",
-                len(counts), wanted, complete)
+    logger.info("fetch_play_counts: %d %s over %d page(s), complete=%s",
+                len(counts), kind, wanted, complete)
     return PlayCounts(counts=counts, complete=complete)
 
 
@@ -406,10 +345,6 @@ def watched_progress_from(events: list[dict]) -> list[dict]:
     """The aggregation half of fetch_watched_progress, over events already in
     hand: [{ids, season, watched, title, network}].
 
-    Split out so a caller that needs BOTH the seasons and the movies from one
-    window (app/distrakt/backfill.py) can sweep the history once and read it twice,
-    rather than paying for the same paged sweep twice over.
-
     THE WHOLE ID MAP TRAVELS, not the two ids the first caller happened to need:
     the tracker files a row under whichever shared id it can, so dropping the rest
     here would decide that question on its behalf, and they cost nothing — Trakt
@@ -435,26 +370,6 @@ def watched_progress_from(events: list[dict]) -> list[dict]:
         "ids": rec["ids"], "season": season, "watched": len(rec["eps"]),
         "title": rec["title"], "network": rec["network"],
     } for (_tid, season), rec in agg.items()]
-
-
-def movie_plays_from(events: list[dict]) -> list[dict]:
-    """The film plays in a history sweep, as [{ids, title, year, watched_at}].
-
-    The film counterpart to watched_progress_from, and here for the same reason:
-    knowing which key of an event holds a film and where its ids sit is knowledge
-    about Trakt's payload, and the tracker should not have to carry it.
-    """
-    out: list[dict] = []
-    for event in events:
-        if event.get("type") != "movie":
-            continue
-        movie = event.get("movie") or {}
-        ids = _ids.normalize(movie.get("ids") or {})
-        if not ids:
-            continue
-        out.append({"ids": ids, "title": movie.get("title") or "",
-                    "year": movie.get("year"), "watched_at": str(event.get("watched_at") or "")})
-    return out
 
 
 async def fetch_ratings(settings: Settings) -> list[dict]:

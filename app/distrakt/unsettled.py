@@ -231,17 +231,17 @@ async def _record_completions(user_id: int, settings) -> None:
     listed = await store.user_records(user_id)
     if not listed:
         return
-    state = await watch_history.sync_and_baseline(settings, user_id, listed)
+    state = await watch_history.current_state(settings, user_id, listed)
     watched = watch_history.watched_map(state)
     completed_on = watch_history.season_completed_map(
         state, watch_history.viewer_tz(settings))
     # WHICH SERVICE DECIDES, ONCE FOR THE WHOLE DRAIN — the account's linked
-    # trackers, most trusted first (watch_history.tracker_sources). The same
+    # trackers, most trusted first (watch_history.history_sources). The same
     # question the live pass asks, so a season settled here and one settled by
     # lifecycle.advance are settled on the same service's number; asking the
     # registry here instead would have this path record a verdict the open month
     # would then disagree with.
-    order = await watch_history.tracker_sources(settings, user_id)
+    order = await watch_history.history_sources(settings, user_id)
     settled = 0
     for record in listed:
         # ONE NUMBER, THE PRIMARY SOURCE'S. Deciding whether a season is finished

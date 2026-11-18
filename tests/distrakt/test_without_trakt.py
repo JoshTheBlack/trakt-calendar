@@ -511,7 +511,7 @@ class ADegradedRefreshKeepsTheListOnTheScreenTests(AppTestCase):
         # whichever of its calls was the one to raise.
         with patch("app.calendar.cache.read_month", new=AsyncMock(return_value=([], None))), \
              patch("app.distrakt.rollover.history_records", AsyncMock(return_value=[])), \
-             patch("app.distrakt.watch_history.sync_and_baseline", _boom):
+             patch("app.distrakt.watch_history.current_state", _boom):
             return tracker_month(self.user_id, today.year, today.month, fresh=True)
 
     def test_the_row_is_still_there(self):
@@ -627,8 +627,7 @@ class TheMonthPayloadCarriesTheBannerTests(AppTestCase):
                    new=AsyncMock(return_value=beacon)), \
              patch("app.providers.trakt.sync.fetch_history",
                    new=AsyncMock(return_value=[])), \
-             patch("app.providers.trakt.sync.fetch_progress_details",
-                   new=AsyncMock(return_value={})),              patch("app.providers.trakt.sync.fetch_play_counts",
+             patch("app.providers.trakt.sync.fetch_play_counts",
                    new=AsyncMock(return_value=PlayCounts({}, False))), \
              patch("app.providers.trakt.detail.fetch_season_detail", _boom):
             body = tracker_month(self.user_id, today.year, today.month)
@@ -658,8 +657,7 @@ class TheMonthPayloadCarriesTheBannerTests(AppTestCase):
                    new=AsyncMock(return_value=beacon)), \
              patch("app.providers.trakt.sync.fetch_history",
                    new=AsyncMock(return_value=[])), \
-             patch("app.providers.trakt.sync.fetch_progress_details",
-                   new=AsyncMock(return_value={})),              patch("app.providers.trakt.sync.fetch_play_counts",
+             patch("app.providers.trakt.sync.fetch_play_counts",
                    new=AsyncMock(return_value=PlayCounts({}, False))), \
              patch("app.providers.trakt.detail.fetch_season_detail", _season):
             body = tracker_month(self.user_id, today.year, today.month)
@@ -682,8 +680,8 @@ class SimklOnlyAccountReachesItsOwnTrackerTests(AppTestCase):
 
     EACH ONE NOW ASKS WHAT IT ACTUALLY NEEDS. Importing needs a calendar to
     import from; looking a season up needs the instance's client id, which is
-    what /search and /seasons already ask for; surveying a backfill needs some
-    service that can be asked for a history, which is the question the month
+    what /search and /seasons already ask for; a backfill needs some service
+    whose history it can read, which is the question the month
     list already asks. The repair is the one already made to the month list in
     this same file, applied to the routes it was not applied to.
 
@@ -741,13 +739,13 @@ class SimklOnlyAccountReachesItsOwnTrackerTests(AppTestCase):
         self.assertNotEqual(self.refusal(resp), "Not configured")
         self.assertIn("season", self.refusal(resp).lower())
 
-    def test_surveying_a_backfill_is_not_refused(self):
-        """This one genuinely reads a history — but from whichever service can be
-        asked, and this account has one."""
-        resp = self.client.post("/api/distrakt/backfill/survey",
-                                json={"start": "2026-7", "end": "2026-08"})
-        self.assertNotIn("could be asked", self.refusal(resp))
-        self.assertIn("YYYY-MM", self.refusal(resp))
+    def test_a_backfill_is_not_refused(self):
+        """This one genuinely reads a history — the stored plays of whichever
+        service this account has linked, and it has one."""
+        resp = self.client.get("/distrakt/fragments/backfill?year=2020&month=1")
+        self.assertEqual(resp.status_code, 200, resp.text[:200])
+        self.assertNotIn("No service here can be asked", resp.text)
+        self.assertIn("Nothing to add", resp.text)
 
     def test_saying_yes_to_an_unknown_episode_is_not_refused(self):
         resp = self.client.post("/api/distrakt/unknown-add", json={})
@@ -760,8 +758,7 @@ class SimklOnlyAccountReachesItsOwnTrackerTests(AppTestCase):
         empty = self.make_user("no_tokens", distrakt_approved=True, calendar_approved=True)
         self.link_identity(empty, "simkl", 4343, "")
         self.sign_in_as(empty)
-        resp = self.client.post("/api/distrakt/backfill/survey",
-                                json={"start": "2026-07", "end": "2026-08"})
+        resp = self.client.get("/distrakt/fragments/backfill?year=2020&month=1")
         self.assertIn("No service here can be asked", self.refusal(resp))
 
 
@@ -1074,7 +1071,7 @@ class AddRoutesAskWhoeverKnowsTheTitleTests(AppTestCase):
         with _quiet_sources(), self._network() as network, \
              patch("app.providers.simkl.detail.fetch_season_detail", simkl_call), \
              patch("app.providers.trakt.detail.fetch_season_detail", trakt_call), \
-             patch("app.distrakt.watch_history.baseline_show", AsyncMock(return_value=None)),              self._picked(self.SIMKL_ONLY_IDS, "Shingeki no Kyojin Season 3"):
+             patch("app.distrakt.watch_history.refresh_title", AsyncMock(return_value=[])),              self._picked(self.SIMKL_ONLY_IDS, "Shingeki no Kyojin Season 3"):
             self.client.post("/api/distrakt/add?year=2026&month=8",
                              json={"q": "aot", "key": "show:tmdb:1429", "season": 3})
         trakt_call.assert_not_awaited()
@@ -1105,7 +1102,7 @@ class AddRoutesAskWhoeverKnowsTheTitleTests(AppTestCase):
         with _quiet_sources(), \
              patch("app.providers.simkl.detail.fetch_season_detail", simkl_call), \
              patch("app.providers.trakt.detail.fetch_season_detail", trakt_call), \
-             patch("app.distrakt.watch_history.baseline_show", AsyncMock(return_value=None)),              self._picked({"trakt": 1388, "tmdb": 1396}, "Breaking Bad", "AMC"):
+             patch("app.distrakt.watch_history.refresh_title", AsyncMock(return_value=[])),              self._picked({"trakt": 1388, "tmdb": 1396}, "Breaking Bad", "AMC"):
             self.client.post("/api/distrakt/add?year=2026&month=8",
                              json={"q": "bb", "key": "show:tmdb:1396", "season": 3})
         simkl_call.assert_not_awaited()
@@ -1153,7 +1150,7 @@ class TheLastTwoTraktOnlySeasonLookupsTests(unittest.IsolatedAsyncioTestCase):
         simkl_call = AsyncMock(return_value=dict(self.SEASON))
         with patch("app.providers.simkl.detail.fetch_season_detail", simkl_call):
             form = await distrakt_routes._live_form_source(
-                SIMKL_CATALOGUE_ONLY, dict(self.SIMKL_RECORD), 3)
+                SIMKL_CATALOGUE_ONLY, 1, dict(self.SIMKL_RECORD), 3)
         self.assertEqual(form["total"], 12)
         self.assertEqual(form["premiere"], "7/23")
         self.assertEqual(form["watched"], 4)
@@ -1168,5 +1165,22 @@ class TheLastTwoTraktOnlySeasonLookupsTests(unittest.IsolatedAsyncioTestCase):
                    AsyncMock(return_value=dict(self.SEASON, season=3))), \
              patch("app.providers.trakt.sync.fetch_watched_map",
                    AsyncMock(return_value={(7, 3): 9})):
-            form = await distrakt_routes._live_form_source(settings, record, 3)
+            form = await distrakt_routes._live_form_source(settings, 1, record, 3)
         self.assertEqual(form["watched"], 9)
+
+    async def test_a_trakt_linked_to_another_account_is_not_asked(self):
+        """Linked to a different account than its history was read from, Trakt
+        is asked nothing until the viewer answers the Replace question: the
+        record's own number stands."""
+        settings = Settings(trakt_client_id="cid", trakt_access_token="tok")
+        record = {"media": "show", "ids": {"trakt": 7, "tmdb": 1}, "season": 3,
+                  "title": "Silo", "watched": 4, "total": 8}
+        watched = AsyncMock(return_value={(7, 3): 9})
+        with patch("app.providers.trakt.detail.fetch_season_detail",
+                   AsyncMock(return_value=dict(self.SEASON, season=3))), \
+             patch("app.providers.trakt.sync.fetch_watched_map", watched), \
+             patch("app.distrakt.history_passes.withheld",
+                   AsyncMock(return_value=frozenset({"trakt"}))):
+            form = await distrakt_routes._live_form_source(settings, 1, record, 3)
+        self.assertEqual(form["watched"], 4)
+        watched.assert_not_awaited()

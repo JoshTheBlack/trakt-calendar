@@ -178,6 +178,12 @@ def _hold(conn, user_id: int, board_id: int, key: ItemKey, *, title: str = "Old"
     conn.execute("INSERT INTO watchlist_writes (user_id, source, match_source, match_id, "
                  "status_before, state, updated_at) VALUES (?, 'simkl', ?, ?, 'none', "
                  "'written', 1)", (user_id, key.match_source, key.match_id))
+    conn.execute("INSERT INTO watch_plays (user_id, source, play_id, media, title_key, own_id, "
+                 "season, number, watched_at) VALUES (?, 'trakt', ?, 'show', ?, ?, 1, 1, ?)",
+                 (user_id, f"play-{flat}", flat, f"own-{key.match_id}", 1_700_000_000))
+    conn.execute("INSERT INTO distrakt_month_film_hides (user_id, month, title_key, "
+                 "covered_until, created_at) VALUES (?, ?, ?, 1, 1)",
+                 (user_id, f"2026-0{month}", flat))
 
 
 # What `_hold` fills, which must be every holder a re-key moves — the identity's
@@ -189,14 +195,15 @@ _FIXTURE_TABLES = {
     "distrakt_unsettled_rows", "distrakt_movie_watches", "distrakt_open_prompts",
     "distrakt_prompt_dismissals", "distrakt_show_progress", "distrakt_slug_repairs",
     "distrakt_months", "tier_items", "tier_item_removals", "tier_category_removals",
-    "watchlist_writes",
+    "watchlist_writes", "watch_plays", "distrakt_month_film_hides",
 }
 
 
 def _count(conn, table: str, key: ItemKey) -> int:
     """How many rows of `table` hold `key`."""
     flat = str(key)
-    if table in ("seasons", "episodes", "service_ids", "share_highlights", "title_posters"):
+    if table in ("seasons", "episodes", "service_ids", "share_highlights", "title_posters",
+                 "watch_plays", "distrakt_month_film_hides"):
         return conn.execute(f"SELECT COUNT(*) FROM {table} WHERE title_key = ?", (flat,)).fetchone()[0]
     if table == "not_watching_shows":
         return conn.execute("SELECT COUNT(*) FROM not_watching_shows WHERE item_id = ?",
@@ -281,6 +288,23 @@ class ARekeyMovesEveryHolderTests(DatabaseTestCase):
         self.assertEqual(await db.fetch_value("SELECT COUNT(*) FROM distrakt_user_seasons"), 1)
         self.assertEqual(await db.fetch_value("SELECT COUNT(*) FROM not_watching_shows"), 1)
         self.assertEqual(await db.fetch_value("SELECT COUNT(*) FROM watchlist_writes"), 1)
+        # A play is its source's play: two keys' plays of one title never collide.
+        self.assertEqual(await db.fetch_value(
+            "SELECT COUNT(*) FROM watch_plays WHERE title_key = ?", (str(NEW),)), 2)
+
+    async def test_a_film_taken_off_one_month_under_both_keys_is_one_mark_hiding_both(self):
+        """Each mark says the viewer took that film off that month; the one left
+        hides every play either hid, and is as old as the first."""
+        await db.transaction(lambda conn: _hold(conn, self.user_id, self.board_id, OLD))
+        await db.execute("INSERT INTO distrakt_month_film_hides (user_id, month, title_key, "
+                         "covered_until, created_at) VALUES (?, '2026-06', ?, 500, 40)",
+                         (self.user_id, str(NEW)))
+        await db.execute("UPDATE distrakt_month_film_hides SET covered_until = 900, "
+                         "created_at = 70 WHERE title_key = ?", (str(OLD),))
+        await self.rekey()
+        rows = await db.fetch_all("SELECT title_key, covered_until, created_at FROM "
+                                  "distrakt_month_film_hides WHERE month = '2026-06'")
+        self.assertEqual([tuple(row) for row in rows], [(str(NEW), 900, 40)])
 
     async def test_the_more_complete_tracker_row_survives_under_the_new_key(self):
         """The row under the OLD key has watched more: it is the viewer's record,

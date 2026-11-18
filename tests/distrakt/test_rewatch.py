@@ -42,6 +42,7 @@ from app.providers.base import ItemKey, Media, TitleFacts
 from tests.support import RewatchPrompt, STATIC_DIR, migrated_db
 from tests.distrakt.test_gating import DistraktTestCase
 
+UTC = ZoneInfo("UTC")
 KEY = ItemKey("show", "tmdb", "1396")
 OTHER = ItemKey("show", "tmdb", "9999")
 
@@ -50,6 +51,20 @@ def _state(*, watched: dict, key=KEY, season=1, source="trakt") -> dict:
     """A watch state holding one season's plays, in the shape the cache keeps:
     {source: {episode: watched_at}}."""
     return {"shows": {str(key): {"seasons": {str(season): {source: dict(watched)}}}}}
+
+
+def _logged(logs: dict, key=KEY, season=1) -> dict:
+    """A watch state built from EVERY play, {source: {episode: [watched_at, ...]}},
+    as load_state builds one from stored plays: each episode's latest play in
+    `seasons` and all of them, oldest first, in `plays`."""
+    return {"shows": {str(key): _logged_entry(logs, season)}}
+
+
+def _logged_entry(logs: dict, season=1) -> dict:
+    return {"seasons": {str(season): {source: {str(n): max(whens) for n, whens in eps.items()}
+                                      for source, eps in logs.items()}},
+            "plays": {str(season): {source: {str(n): sorted(whens) for n, whens in eps.items()}
+                                    for source, eps in logs.items()}}}
 
 
 class _RosterAddCase(DistraktTestCase):
@@ -63,10 +78,10 @@ class _RosterAddCase(DistraktTestCase):
     were found in a browser instead. A double that is generous in one place is a
     hole in every test that reuses it, so there is now one and it is faithful.
 
-    FAITHFUL MEANS THE STATE IS EMPTY UNTIL `baseline_show` HAS BEEN CALLED,
-    which is what the real pair does: `distrakt_show_progress` holds nothing for
-    a title nobody has ever asked a service about. `self.baselines` counts the
-    calls, so a test can assert the fetch happened at all.
+    FAITHFUL MEANS THE STATE IS EMPTY UNTIL THE TITLE HAS BEEN RE-READ
+    (`refresh_title`): the question is asked of the history as the services hold
+    it now, which the add reads before asking. `self.baselines` counts the
+    re-reads, so a test can assert the read happened at all.
 
     BOTH ROUTES' LOOKUPS ARE PATCHED TOGETHER. Both reach `live.season_detail`
     and `live.title_facts` through arrival.describe. Patching a name the route
@@ -99,20 +114,28 @@ class _RosterAddCase(DistraktTestCase):
         self.baselines = 0
 
     @contextmanager
-    def _services(self, *, history=None, source="trakt", sources=None, detail=None):
+    def _services(self, *, history=None, source="trakt", sources=None, logs=None,
+                  detail=None):
         """`sources` names SEVERAL services at once — {name: {episode: day}} —
         for the questions that are about two of them agreeing or disagreeing.
-        `history` plus `source` is the one-service shorthand for everything else."""
+        `history` plus `source` is the one-service shorthand for everything else.
+        Both hold one play per episode, as the tracker's old record did; `logs`
+        — {name: {episode: [day, ...]}} — is a history read from stored plays,
+        every play of each episode, which is what runs are split from."""
         seen: dict = {"shows": {}}
-        slots = ({name: dict(eps) for name, eps in sources.items()} if sources
-                 else {source: dict(history or {})})
-        full = {"shows": {str(KEY): {"seasons": {"1": slots}}}}
+        if logs is not None:
+            full = {"shows": {str(KEY): _logged_entry(logs)}}
+        else:
+            slots = ({name: dict(eps) for name, eps in sources.items()} if sources
+                     else {source: dict(history or {})})
+            full = {"shows": {str(KEY): {"seasons": {"1": slots}}}}
 
         async def _baseline(settings, user_id, record):
             self.baselines += 1
             seen["shows"] = dict(full["shows"])
+            return []
 
-        async def _load(_user_id):
+        async def _load(_user_id, _titles, **kw):
             return {"shows": dict(seen["shows"])}
 
         async def _sync(settings, user_id, roster, *a, **kw):
@@ -121,7 +144,7 @@ class _RosterAddCase(DistraktTestCase):
             # that would exercise a pipeline this app does not have.
             return watch_history.apply_history_floor(
                 {"shows": dict(seen["shows"])},
-                watch_history.history_floors(roster))
+                watch_history.history_floors(roster), UTC)
 
         # ONE FLAG OVERRIDDEN AND THE REST OF THE OBJECT REAL. unknown-add
         # refuses outright without a catalogue, and that refusal is not what any
@@ -149,8 +172,8 @@ class _RosterAddCase(DistraktTestCase):
                    lambda settings: AsyncMock(return_value=season)), \
              patch("app.distrakt.live.title_facts",
                    AsyncMock(return_value=TitleFacts("", "AMC"))), \
-             patch("app.distrakt.watch_history.baseline_show", _baseline), \
-             patch("app.distrakt.watch_history.sync_and_baseline", _sync), \
+             patch("app.distrakt.watch_history.refresh_title", _baseline), \
+             patch("app.distrakt.watch_history.current_state", _sync), \
              patch("app.distrakt.watch_history.load_state", _load):
             yield
 
@@ -171,7 +194,7 @@ class _RosterAddCase(DistraktTestCase):
                 title="Breaking Bad", network="AMC", year=None, ids=dict(self.IDS),
                 seasons=[], named_season=None, media=Media.SHOW)))
 
-    def _search_add(self, *, history=None, source="trakt", sources=None,
+    def _search_add(self, *, history=None, source="trakt", sources=None, logs=None,
                     detail=None, year=2026, month=9, **extra):
         """The search door: /api/distrakt/add.
 
@@ -179,12 +202,12 @@ class _RosterAddCase(DistraktTestCase):
         acts on is a reference the server resolves (see routes._viewed_month), so
         a test naming one has to put it where the route reads it."""
         with self._services(history=history, source=source, sources=sources,
-                            detail=detail), self._picked():
+                            logs=logs, detail=detail), self._picked():
             return self.client.post(
                 f"/api/distrakt/add?year={year}&month={month}",
                 json={"q": "breaking bad", "i": 0, "season": 1, **extra})
 
-    def _prompt_add(self, *, history=None, source="trakt", sources=None,
+    def _prompt_add(self, *, history=None, source="trakt", sources=None, logs=None,
                     detail=None, **extra):
         """The history door: /api/distrakt/unknown-add.
 
@@ -196,7 +219,7 @@ class _RosterAddCase(DistraktTestCase):
                                       title="Breaking Bad", ids=dict(self.IDS),
                                       watched_at="2026-09-01T00:00:00Z"))
         with self._services(history=history, source=source, sources=sources,
-                            detail=detail):
+                            logs=logs, detail=detail):
             return self.client.post(
                 "/api/distrakt/unknown-add?year=2026&month=9",
                 json={"key": str(KEY), "season": 1, **extra})
@@ -213,7 +236,7 @@ class TheFloorFiltersTheHistoryTests(unittest.TestCase):
     def test_plays_before_the_floor_stop_counting(self):
         state = _state(watched={**self.OLD_RUN, **self.NEW_RUN})
         floored = watch_history.apply_history_floor(
-            state, {(str(KEY), 1): "2026-08-01"})
+            state, {(str(KEY), 1): "2026-08-01"}, UTC)
         self.assertEqual(watch_history.watched_map(floored)[(str(KEY), 1)],
                          {"trakt": 1})
 
@@ -230,14 +253,14 @@ class TheFloorFiltersTheHistoryTests(unittest.TestCase):
         self.assertEqual(
             watch_history.season_completed_map(state, ZoneInfo("UTC"))[(str(KEY), 1)], "2026-09-01")
         floored = watch_history.apply_history_floor(
-            state, {(str(KEY), 1): "2026-08-01"})
+            state, {(str(KEY), 1): "2026-08-01"}, UTC)
         self.assertEqual(
             watch_history.season_completed_map(floored, ZoneInfo("UTC"))[(str(KEY), 1)], "2026-09-01")
 
     def test_a_season_whose_every_play_predates_the_floor_reads_as_unstarted(self):
         state = _state(watched=self.OLD_RUN)
         floored = watch_history.apply_history_floor(
-            state, {(str(KEY), 1): "2026-08-01"})
+            state, {(str(KEY), 1): "2026-08-01"}, UTC)
         self.assertEqual(watch_history.watched_map(floored)[(str(KEY), 1)],
                          {"trakt": 0})
         self.assertNotIn((str(KEY), 1), watch_history.season_completed_map(floored, ZoneInfo("UTC")))
@@ -248,7 +271,7 @@ class TheFloorFiltersTheHistoryTests(unittest.TestCase):
         dropping the rest would shrink a count over a fact nobody stated."""
         state = _state(watched={"1": "", "2": "2020-02-08"})
         floored = watch_history.apply_history_floor(
-            state, {(str(KEY), 1): "2026-08-01"})
+            state, {(str(KEY), 1): "2026-08-01"}, UTC)
         self.assertEqual(watch_history.watched_map(floored)[(str(KEY), 1)],
                          {"trakt": 1})
 
@@ -259,7 +282,7 @@ class TheFloorFiltersTheHistoryTests(unittest.TestCase):
             str(OTHER): {"seasons": {"1": {"trakt": {"1": "2020-02-01"}}}},
         }}
         floored = watch_history.apply_history_floor(
-            state, {(str(KEY), 1): "2026-08-01"})
+            state, {(str(KEY), 1): "2026-08-01"}, UTC)
         counts = watch_history.watched_map(floored)
         self.assertEqual(counts[(str(KEY), 1)], {"trakt": 0})
         self.assertEqual(counts[(str(KEY), 2)], {"trakt": 1})
@@ -269,13 +292,13 @@ class TheFloorFiltersTheHistoryTests(unittest.TestCase):
         """Every account that has never answered the question is on this path,
         so it must cost nothing and change nothing."""
         state = _state(watched=self.OLD_RUN)
-        self.assertIs(watch_history.apply_history_floor(state, {}), state)
+        self.assertIs(watch_history.apply_history_floor(state, {}, UTC), state)
 
     def test_it_does_not_mutate_the_state_handed_in(self):
         """The cache object is shared with whatever saved it, and a filtered
         view must never be written back as though it were the whole history."""
         state = _state(watched=self.OLD_RUN)
-        watch_history.apply_history_floor(state, {(str(KEY), 1): "2026-08-01"})
+        watch_history.apply_history_floor(state, {(str(KEY), 1): "2026-08-01"}, UTC)
         self.assertEqual(watch_history.watched_map(state)[(str(KEY), 1)],
                          {"trakt": 3})
 
@@ -428,66 +451,44 @@ class TheAddAsksBeforeItWritesAnythingTests(_RosterAddCase):
         self.assertIsNone(self._row(),
                           "the season was added before the question was answered")
 
-    def test_the_offered_start_is_the_day_after_the_old_finish(self):
-        """The last episode of that run was watched ON the finish day, so a
-        floor including it would show a fresh run starting at one."""
+    def test_the_answers_are_each_run_and_a_fresh_start_from_today(self):
+        """One radio per run the history holds — its value the day the run
+        began, which is the floor choosing it sets — and today's for a fresh
+        start. The days are the server's: there is no date to type."""
         asked = RewatchPrompt(self._post(history=self.OLD_RUN).text)
-        self.assertEqual(asked.suggested_from, "2020-02-15")
+        self.assertEqual(asked.choices, [
+            ("2020-02-02", "Pass 1: 2 – 14 February 2020, E01–E13 · every episode"),
+            (self.TODAY, "Start fresh from today")])
 
-    def test_the_button_opens_naming_the_day_the_field_already_holds(self):
-        """The field is pre-filled, so "Start a fresh run" beside it was the
-        question offering a day and denying it in the same breath. Every day
-        this prompt can show is spelled by the server — the opening label and
-        both presets — which leaves the browser only a day somebody types."""
-        asked = RewatchPrompt(self._post(history=self.OLD_RUN).text)
-        self.assertEqual(asked.submit_label, "Start the run from 15 February 2020")
-
-    def test_a_restart_draws_both_presets_as_the_two_days_either_side(self):
-        """The presets ARE the two answers anybody means — count those episodes
-        or do not — and each carries the DAY that means, computed server-side.
-        Neither carries a spelling any more: pressing one fills the date field,
-        and the field asks the server what the button should now say."""
+    def test_nothing_is_chosen_for_the_viewer(self):
+        """Which run they are in is the one thing only the viewer knows, and a
+        pre-chosen radio is a guess about recency the rule refuses to make. The
+        group is required, so the browser will not send it unanswered."""
         restarted = {**self.OLD_RUN, "1": "2026-09-01", "2": "2026-09-03"}
         asked = RewatchPrompt(self._post(history=restarted).text)
-        self.assertEqual(asked.presets, ["2026-09-01", "2026-09-04"])
-        self.assertNotIn("data-fill-label", asked.html)
+        self.assertEqual(asked.preselected, [])
+        self.assertTrue(asked.all_required)
 
-    def test_the_field_asks_the_server_what_the_button_should_say(self):
-        """The one day this question could not spell in advance is one somebody
-        TYPES, and it used to be spelled by toLocaleDateString — which does not
-        agree with watch_history.day_label. Measured in Firefox 155 and Chromium 153: the
-        browser said "September 5, 2026" where the server says "5 September
-        2026", matching only on a en-GB locale. So the button was drawn naming a
-        day one way and renamed itself the other as soon as the field was
-        touched. It asks now, and one function answers for all four days."""
+    def test_no_date_is_spelled_or_filled_in_the_browser(self):
+        """The question used to be a date field with presets a script filled and
+        a route the field asked what its button should say. Choosing a run is a
+        radio, so none of that is left — and ui.js formats no date."""
         asked = RewatchPrompt(self._post(history=self.OLD_RUN).text)
-        self.assertEqual(asked.label_source, "/distrakt/fragments/day-label")
-        for gone in ("data-day-label", "data-label-prefix", "data-label-empty"):
-            with self.subTest(attribute=gone):
+        for gone in ('type="date"', "data-fill", "hx-get", "day-label"):
+            with self.subTest(gone=gone):
                 self.assertNotIn(gone, asked.html)
-        # The CALL, not the name: ui.js's comments still say what it removed,
-        # which is the house style and not a leftover.
+        self.assertEqual(self.client.get("/distrakt/fragments/day-label").status_code, 404)
         ui = (STATIC_DIR / "js" / "ui.js").read_text(encoding="utf-8")
         self.assertNotIn("toLocaleDateString(", ui)
         self.assertNotIn("new Date(", ui)
 
-    def test_the_day_label_route_spells_a_day_the_way_the_page_does(self):
-        answer = self.client.get(
-            "/distrakt/fragments/day-label?history_from=2026-09-05")
-        self.assertEqual(answer.status_code, 200)
-        self.assertEqual(answer.text, "Start the run from 5 September 2026")
-
-    def test_an_empty_or_unreadable_day_names_no_run(self):
-        """The empty case is part of the SENTENCE rather than an attribute on the
-        button, and anything unparseable lands in it — which is also why the
-        answer needs no escaping: it is built from a parsed date and two
-        literals, so nothing of the query can reach it."""
-        for value in ("", "not-a-day", "<script>alert(1)</script>", "2026-13-40"):
-            with self.subTest(sent=value):
-                answer = self.client.get(
-                    "/distrakt/fragments/day-label",
-                    params={"history_from": value})
-                self.assertEqual(answer.text, "Start a fresh run")
+    def test_an_answer_naming_no_run_is_asked_again(self):
+        """"Count everything" is a choice about whose viewing gets recorded, and
+        a body that left the field out did not make it."""
+        resp = self._post(history=self.OLD_RUN, decided=True)
+        self.assertTrue(RewatchPrompt(resp.text).asked)
+        self.assertIsNone(self._row())
+        self.assertIsNone(self._completed())
 
     def test_asking_writes_no_month_record_either(self):
         """Not merely no roster row: nothing at all. A question is not a change."""
@@ -517,14 +518,15 @@ class TheAddAsksBeforeItWritesAnythingTests(_RosterAddCase):
                 return self.client.post("/api/distrakt/add?year=2026&month=9", json=body)
 
         asked = post({"t": stored, "season": 1})
-        self.assertTrue(RewatchPrompt(asked.text).asked)
+        prompt = RewatchPrompt(asked.text)
+        self.assertTrue(prompt.asked)
         answers = [json.loads(unescape(vals)) for vals in
                    re.findall(r"hx-vals='([^']*)'", asked.text)]
-        self.assertEqual(len(answers), 2, asked.text[:500])
-        for body in answers:
-            with self.subTest(body=body):
-                self.assertEqual((body.get("t"), "q" in body, body["season"]), (stored, False, 1))
-        resp = post(answers[0])
+        self.assertEqual(len(answers), 1, asked.text[:500])
+        body, = answers
+        self.assertEqual((body.get("t"), "q" in body, body["season"]), (stored, False, 1))
+        first_run, _label = prompt.choices[0]
+        resp = post(prompt.answer(first_run))
         self.assertEqual(resp.status_code, 200, resp.text[:300])
         self.assertNotIn("search has expired", resp.text)
         self.assertNotIn("no longer stored", resp.text)
@@ -541,7 +543,7 @@ class TheAddAsksBeforeItWritesAnythingTests(_RosterAddCase):
         self.assertIsNotNone(row, "the fresh run never made it onto the list")
         self.assertEqual(row["history_from"], "2020-02-15")
         floored = watch_history.apply_history_floor(
-            _state(watched=self.OLD_RUN), watch_history.history_floors([row]))
+            _state(watched=self.OLD_RUN), watch_history.history_floors([row]), UTC)
         self.assertEqual(watch_history.watched_map(floored)[(str(KEY), 1)],
                          {"trakt": 0})
 
@@ -616,7 +618,7 @@ class TheAddAsksBeforeItWritesAnythingTests(_RosterAddCase):
         row = self._row()
         self.assertEqual(row["history_from"], "2026-08-20")
         floored = watch_history.apply_history_floor(
-            _state(watched=recent), watch_history.history_floors([row]))
+            _state(watched=recent), watch_history.history_floors([row]), UTC)
         self.assertEqual(watch_history.watched_map(floored)[(str(KEY), 1)],
                          {"trakt": 2}, "the two recent plays did not count")
 
@@ -670,11 +672,10 @@ class TheHistoryIsFetchedBeforeTheQuestionTests(_RosterAddCase):
     definition not on your list, so every add of one is a first add; the question
     could not see the single case it exists for.
 
-    THE CLASS ABOVE CANNOT CATCH THIS AND THAT IS WORTH SAYING OUT LOUD. Its
-    double patches `baseline_show` to a no-op and hands `load_state` a fully
-    populated state, so it supplies for free the exact thing the route had failed
-    to fetch. The double here is the honest one: the state is EMPTY until
-    `baseline_show` has been called, which is what the real pair does.
+    A DOUBLE THAT PATCHED THE TITLE'S RE-READ TO A NO-OP AND HANDED `load_state`
+    A FULLY POPULATED STATE could not catch this: it supplied for free the exact
+    thing the route had failed to read. The double here is the honest one: the
+    state is EMPTY until `refresh_title` has been called.
     """
 
     USER = "first-adder"
@@ -741,13 +742,15 @@ class TheQuestionDoesNotDependOnWhichServiceSawItTests(_RosterAddCase):
                         "a Simkl-only account was not asked about a finished season")
         self.assertEqual(asked.finished_on, "14 February 2020")
 
-    def test_it_asks_the_plainer_version_with_no_restart_detail(self):
-        """Nothing in a library snapshot can say a second pass has begun, so the
-        question offers the day after the last play and names no episodes."""
+    def test_its_run_is_labelled_as_library_dates(self):
+        """A library holds one date per episode, when it was marked, so the run
+        it shows is said to be read from library dates — as the panel's list of
+        plays labels such a date."""
         asked = RewatchPrompt(self._post(source="simkl", history=self.RUN).text)
-        self.assertEqual(asked.presets, [])
-        self.assertEqual(asked.episodes, [])
-        self.assertEqual(asked.suggested_from, "2020-02-15")
+        (first, label), fresh = asked.choices
+        self.assertEqual(first, "2020-02-02")
+        self.assertIn("Simkl library dates", label)
+        self.assertEqual(fresh, (self.TODAY, "Start fresh from today"))
 
     def test_answering_it_completes_the_season_the_same_way(self):
         self._post(source="simkl", history=self.RUN, decided=True, history_from="")
@@ -907,127 +910,281 @@ class SayingYesToAnUnplacedPlayAsksTooTests(_RosterAddCase):
         self.assertEqual(named, [{"key": str(KEY), "season": 1}])
 
 
-class TheOfferedStartFindsARestartTests(unittest.TestCase):
-    """`watch_history.restart_day` — where a second pass through a season began.
+class TheLogIsSplitIntoPassesTests(unittest.TestCase):
+    """`watch_history.passes` — the runs a viewer has made through one season.
 
-    THE ANSWER IT REPLACES WAS THE WORST ONE FOR THIS SHAPE. The day offered was
-    the day AFTER the last play, which is right for somebody who has not begun
-    again and wrong for everybody who has: their most recent play is INSIDE the
-    new run, so the offer landed after it and reported the run as empty. A viewer
-    three episodes into a re-watch was shown zero.
-
-    ORDER IS THE SIGNAL AND NOT ELAPSED TIME. Episodes are watched forwards, so
-    the sequence going BACKWARDS is somebody returning to the start. That is a
-    fact about the plays rather than a threshold on a gap — and no threshold is
-    defensible, which is why this feature refused to define one.
+    A PASS ENDS WHERE A PLAY GOES BACK ONTO AN EPISODE THE PASS ALREADY HOLDS.
+    That is a fact about the log, not a threshold on a gap: no definition of
+    "recent" separates a hiatus from a restart for everybody, which is why the
+    viewer is shown the runs and chooses.
     """
 
-    def _state(self, plays, key=KEY, season=1, source="trakt"):
-        return {"shows": {str(key): {"seasons": {str(season): {source: dict(plays)}}}}}
+    def _passes(self, logs, tz=UTC):
+        return watch_history.passes(_logged(logs), KEY, 1, tz)
 
-    def test_it_finds_where_the_sequence_turned_back(self):
-        """THE REPORTED SHAPE, from a real library: fifteen episodes watched
-        across two years, then episodes one to three on a single later day."""
-        plays = {str(n): "2021-1%d-01" % (n % 10) for n in range(4, 10)}
-        plays.update({str(n): "2022-0%d-01" % (n % 9 + 1) for n in range(10, 19)})
-        plays.update({"1": "2023-04-30", "2": "2023-04-30", "3": "2023-04-30"})
-        self.assertEqual(
-            watch_history.restart_day(self._state(plays), KEY, 1), "2023-04-30")
+    def _shape(self, runs):
+        return [(run.first, run.last, run.episodes) for run in runs]
 
-    def test_a_season_watched_forwards_reports_no_restart(self):
-        """The ordinary case, and the one that must not be disturbed: a viewer
-        who has watched a season once still gets the day after their last play.
-        """
-        plays = {str(n): "2026-08-%02d" % n for n in range(1, 9)}
-        self.assertEqual(watch_history.restart_day(self._state(plays), KEY, 1), "")
+    def test_the_ghosts_case_is_two_runs_and_neither_is_guessed_away(self):
+        """THE OWNER'S OWN COUNTEREXAMPLE to every recency rule: the season
+        watched right through as it aired in 2020, then episodes one to three
+        again a month later. In 2026 they want a fresh run. Both runs are
+        listed as they are; the viewer, not a threshold, says which is theirs."""
+        log = {str(n): ["2020-03-%02d" % n] for n in range(1, 11)}
+        for n in (1, 2, 3):
+            log[str(n)].append("2020-04-%02d" % n)
+        self.assertEqual(self._shape(self._passes({"trakt": log})), [
+            ("2020-03-01", "2020-03-10", tuple(range(1, 11))),
+            ("2020-04-01", "2020-04-03", (1, 2, 3))])
 
-    def test_a_season_finished_over_two_sittings_is_not_a_restart(self):
-        """MEASURED AGAINST A REAL LIBRARY, where this was the near miss:
-        episodes 1-11 one autumn and 12-20 the next. The gap is long and the
-        order never turns back, so nothing restarted — which is exactly why the
-        rule reads the order rather than the gap."""
-        plays = {str(n): "2018-11-%02d" % n for n in range(1, 12)}
-        plays.update({str(n): "2019-09-%02d" % (n - 11) for n in range(12, 21)})
-        self.assertEqual(watch_history.restart_day(self._state(plays), KEY, 1), "")
+    def test_out_of_order_viewing_is_one_pass(self):
+        """E1, E3, E2 played nothing twice. The order test split it — 72 of the
+        327 seasons it flagged on one viewer's log were exactly this."""
+        log = {"1": ["2026-01-01"], "3": ["2026-01-02"], "2": ["2026-01-03"],
+               "4": ["2026-01-04"]}
+        self.assertEqual(self._shape(self._passes({"trakt": log})),
+                         [("2026-01-01", "2026-01-04", (1, 2, 3, 4))])
 
-    def test_the_most_recent_turn_back_wins(self):
-        """Somebody may have gone round more than once, and the pass they are in
-        now is the last one."""
-        plays = {"1": "2020-01-01", "2": "2020-01-02", "3": "2020-01-03"}
-        state = self._state(plays)
-        state["shows"][str(KEY)]["seasons"]["1"]["trakt"].update(
-            {"1": "2024-06-01", "2": "2024-06-02"})
-        # The map holds one date per episode, so a re-watch moves the date; what
-        # survives is the later pass, and the turn-back is where it starts.
-        self.assertEqual(watch_history.restart_day(state, KEY, 1), "2024-06-01")
+    def test_three_passes(self):
+        log = {str(n): ["2019-05-%02d" % n, "2022-06-%02d" % n] for n in range(1, 5)}
+        log["1"].append("2025-07-01")
+        log["2"].append("2025-07-02")
+        self.assertEqual(self._shape(self._passes({"trakt": log})), [
+            ("2019-05-01", "2019-05-04", (1, 2, 3, 4)),
+            ("2022-06-01", "2022-06-04", (1, 2, 3, 4)),
+            ("2025-07-01", "2025-07-02", (1, 2))])
 
-    def test_a_season_with_no_dated_plays_answers_nothing(self):
-        self.assertEqual(
-            watch_history.restart_day(self._state({"1": "", "2": None}), KEY, 1), "")
+    def test_a_single_replayed_episode_is_a_pass_of_its_own(self):
+        """A finale watched again straight after is still a second viewing of
+        something this run already played — the order test, which only saw a
+        LOWER episode coming later, could never see it."""
+        log = {str(n): ["2024-03-%02d" % n] for n in range(1, 9)}
+        log["8"].append("2024-11-30")
+        self.assertEqual(self._shape(self._passes({"trakt": log})), [
+            ("2024-03-01", "2024-03-08", tuple(range(1, 9))),
+            ("2024-11-30", "2024-11-30", (8,))])
 
-    def test_each_service_is_read_on_its_own(self):
-        """TWO SERVICES CAN DATE THE SAME EPISODES QUITE DIFFERENTLY — one may
-        carry a bulk import stamped a single day — so mixing their dates into one
-        sequence would invent an order neither reported."""
-        state = {"shows": {str(KEY): {"seasons": {"1": {
-            "simkl": {str(n): "2011-11-29" for n in range(1, 9)},
-            "trakt": {**{str(n): "2026-02-%02d" % n for n in range(4, 9)},
-                      "1": "2026-03-01", "2": "2026-03-01"},
-        }}}}}
-        self.assertEqual(watch_history.restart_day(state, KEY, 1), "2026-03-01")
+    def test_a_replay_in_the_middle_of_a_run_folds_into_it(self):
+        """THE OWNER'S RULE, 2026-11-18, on Anna Pigeon S1's shape: episodes
+        replayed days later on the way through the season are one viewing, not
+        three runs — neither piece the replays cut is whole."""
+        log = {str(n): ["2026-08-%02d" % (2 * n)] for n in range(1, 10)}
+        log["4"].append("2026-08-09")
+        log["7"].append("2026-08-17")
+        self.assertEqual(self._shape(self._passes({"trakt": log})),
+                         [("2026-08-02", "2026-08-18", tuple(range(1, 10)))])
+
+    def test_a_restart_that_finishes_stands_beside_the_run_it_abandoned(self):
+        log = {str(n): ["2024-01-%02d" % n] for n in range(1, 4)}
+        for n in range(1, 7):
+            log.setdefault(str(n), []).append("2024-05-%02d" % n)
+        self.assertEqual(self._shape(self._passes({"trakt": log})), [
+            ("2024-01-01", "2024-01-03", (1, 2, 3)),
+            ("2024-05-01", "2024-05-06", tuple(range(1, 7)))])
+
+    def test_an_abandoned_rewatch_between_two_whole_runs_is_its_own(self):
+        log = {str(n): ["2019-05-%02d" % n, "2023-06-%02d" % n] for n in range(1, 5)}
+        log["1"].insert(1, "2021-01-01")
+        log["2"].insert(1, "2021-01-02")
+        self.assertEqual(self._shape(self._passes({"trakt": log})), [
+            ("2019-05-01", "2019-05-04", (1, 2, 3, 4)),
+            ("2021-01-01", "2021-01-02", (1, 2)),
+            ("2023-06-01", "2023-06-04", (1, 2, 3, 4))])
+
+    def test_one_viewing_logged_twice_is_one_pass(self):
+        """MEASURED: of the places one viewer's log went back onto an episode its
+        run held, half came within an hour of that episode's play before —
+        mostly a scrobble and then a "watched" mark of the same evening."""
+        log = {"1": ["2025-02-01T20:00:00.000Z", "2025-02-01T20:40:00.000Z"],
+               "2": ["2025-02-02T20:00:00.000Z", "2025-02-02T21:00:00.000Z"]}
+        self.assertEqual(self._shape(self._passes({"trakt": log})),
+                         [("2025-02-01", "2025-02-02", (1, 2))])
+
+    def test_a_repeat_past_the_hour_is_a_run_of_its_own(self):
+        log = {"1": ["2025-02-01T20:00:00.000Z", "2025-02-01T21:00:01.000Z"]}
+        self.assertEqual(len(self._passes({"trakt": log})), 2)
+
+    def test_a_season_marked_at_one_instant_is_one_pass(self):
+        """A service's bulk "watched on this day" add stamps a whole season with
+        one time; taken in episode order, it is one run."""
+        log = {str(n): ["2023-02-02T10:00:00.000Z"] for n in range(10, 0, -1)}
+        self.assertEqual(len(self._passes({"trakt": log})), 1)
+
+    def test_an_undated_play_is_in_no_pass(self):
+        log = {"1": [""], "2": ["2026-02-02"], "3": ["2026-02-03"]}
+        self.assertEqual(self._shape(self._passes({"trakt": log})),
+                         [("2026-02-02", "2026-02-03", (2, 3))])
+
+    def test_nothing_dated_is_no_pass_at_all(self):
+        self.assertEqual(self._passes({"trakt": {"1": [""], "2": [""]}}), [])
+
+    def test_every_day_is_the_viewers(self):
+        """Every day shown or set is the viewer's: an evening in New York is
+        the day it was there, not the next day in UTC."""
+        log = {"1": ["2026-03-02T01:30:00.000Z"], "2": ["2026-03-03T01:30:00.000Z"]}
+        run, = self._passes({"trakt": log}, ZoneInfo("America/New_York"))
+        self.assertEqual((run.first, run.last), ("2026-03-01", "2026-03-02"))
+
+    def test_each_source_is_split_on_its_own_and_the_latest_run_shows(self):
+        """Interleaving two services' plays would invent an order neither
+        reported. The source whose latest run began latest is the one shown."""
+        trakt = {str(n): ["2021-01-%02d" % n] for n in range(1, 5)}
+        trakt["1"].append("2026-02-01")
+        local = {str(n): ["2021-01-%02d" % n] for n in range(1, 5)}
+        with patch.object(watch_history, "play_logs", lambda: frozenset({"trakt", "local"})):
+            runs = watch_history.passes(_logged({"local": local, "trakt": trakt}), KEY, 1, UTC)
+        self.assertEqual({run.source for run in runs}, {"trakt"})
+        self.assertEqual(len(runs), 2)
+
+    def test_a_log_is_preferred_to_a_library(self):
+        """A season any log-keeping source dated is split by the log alone."""
+        trakt = {str(n): ["2021-01-%02d" % n] for n in range(1, 4)}
+        simkl = {"3": ["2026-01-01"], "1": ["2026-01-02"], "2": ["2026-01-03"]}
+        runs = watch_history.passes(_logged({"simkl": simkl, "trakt": trakt}), KEY, 1, UTC)
+        self.assertEqual([(run.source, run.library) for run in runs], [("trakt", False)])
+
+    def test_a_simkl_only_title_keeps_the_order_test(self):
+        """THE LIMIT, HELD. A library keeps one date per episode, so a re-watch
+        has overwritten the run it repeated: the last drop in episode order is
+        where the current run began, and that is all it can say."""
+        simkl = {**{str(n): ["2021-06-%02d" % n] for n in range(4, 9)},
+                 "1": ["2026-01-01"], "2": ["2026-01-02"]}
+        runs = watch_history.passes(_logged({"simkl": simkl}), KEY, 1, UTC)
+        self.assertEqual(self._shape(runs), [("2021-06-04", "2021-06-08", (4, 5, 6, 7, 8)),
+                                              ("2026-01-01", "2026-01-02", (1, 2))])
+        self.assertTrue(all(run.library for run in runs))
+
+    def test_the_old_record_is_read_by_the_order_test_too(self):
+        """A source still read from the tracker's old record has one play per
+        episode and no log, whatever source it is."""
+        state = _state(watched={**{str(n): "2021-06-%02d" % n for n in range(4, 9)},
+                                "1": "2026-01-01"})
+        runs = watch_history.passes(state, KEY, 1, UTC)
+        self.assertEqual([run.first for run in runs], ["2021-06-04", "2026-01-01"])
+        self.assertFalse(any(run.library for run in runs))
+
+    def test_out_of_order_viewing_still_splits_where_there_is_no_log(self):
+        """The price of the order test, written down: with no log it cannot tell
+        out-of-order viewing from a restart."""
+        simkl = {"1": ["2026-01-01"], "3": ["2026-01-02"], "2": ["2026-01-03"]}
+        self.assertEqual(len(watch_history.passes(_logged({"simkl": simkl}), KEY, 1, UTC)), 2)
 
 
-class TheQuestionShowsWhatWasWatchedSinceTests(unittest.TestCase):
-    """`watch_history.restart_details` — the modal's own content.
+class TheFinishDayIsWhenTheSeasonBecameWholeTests(unittest.TestCase):
+    """`watch_history.became_whole` — the latest of the episodes' first plays —
+    through `season_completed_map` (which month a season is recorded on) and
+    `season_dates_by_source` (each service's day beside it)."""
 
-    THE QUESTION USED TO BE A DATE AND NOTHING ELSE, so answering it meant
-    dating your own viewing from memory. The episodes are already known; naming
-    them lets the choice be made by looking.
-    """
+    def _finished(self, logs, floors=None):
+        state = watch_history.apply_history_floor(_logged(logs), floors or {}, UTC)
+        return (watch_history.season_completed_map(state, UTC).get((str(KEY), 1)),
+                watch_history.season_dates_by_source(state, UTC).get((str(KEY), 1)))
 
-    def _state(self, plays, key=KEY, season=1, source="trakt"):
-        return {"shows": {str(key): {"seasons": {str(season): {source: dict(plays)}}}}}
+    def test_a_replayed_finale_does_not_move_the_finish_day(self):
+        """266 of one viewer's 1,941 seasons had their finale played again after
+        the season became whole, and were dated by the replay."""
+        log = {str(n): ["2024-03-%02d" % n] for n in range(1, 9)}
+        log["8"].append("2024-11-30")
+        self.assertEqual(self._finished({"trakt": log}), ("2024-03-08", {"trakt": "2024-03-08"}))
 
-    def test_it_names_the_episodes_watched_since_the_turn_back(self):
-        plays = {str(n): "2022-04-%02d" % n for n in range(4, 19)}
-        plays.update({"1": "2023-04-30", "2": "2023-04-30", "3": "2023-05-02"})
-        got = watch_history.restart_details(self._state(plays), KEY, 1)
-        self.assertEqual(got["began"], "2023-04-30")
-        self.assertEqual([e["episode"] for e in got["episodes"]], [1, 2, 3])
-        self.assertEqual(got["episodes"][2]["day"], "2023-05-02")
+    def test_an_episode_filled_in_after_the_finale_finishes_it(self):
+        """A finale watched before an episode it skipped is not the end of the
+        season; the episode filled in later is (Animal Control S04's shape)."""
+        log = {"1": ["2026-04-01"], "2": ["2026-04-28"], "3": ["2026-04-23"]}
+        self.assertEqual(self._finished({"trakt": log})[0], "2026-04-28")
 
-    def test_the_previous_run_ends_before_the_restart_and_not_at_the_last_play(self):
-        """THE BUG THIS FIXES IN PASSING. `season_completed_map` answers "when
-        was the last episode of this season watched", and for anybody mid-restart
-        that is a play from the NEW run — so the page said "you finished this on
-        30 April 2023" about the day they watched episode one. The old run ended
-        at the last play BEFORE the turn-back.
-        """
-        plays = {str(n): "2022-04-%02d" % n for n in range(4, 19)}
-        plays.update({"1": "2023-04-30", "2": "2023-04-30"})
-        got = watch_history.restart_details(self._state(plays), KEY, 1)
-        self.assertEqual(got["finished_on"], "2022-04-18")
-        self.assertNotEqual(got["finished_on"], got["began"])
+    def test_a_chosen_pass_is_finished_inside_itself(self):
+        """With the floor at the second run, the day it became whole is that
+        run's, whatever the first one did."""
+        log = {str(n): ["2020-01-%02d" % n, "2025-05-%02d" % n] for n in range(1, 5)}
+        self.assertEqual(self._finished({"trakt": log}, {(str(KEY), 1): "2025-05-01"})[0],
+                         "2025-05-04")
+        self.assertEqual(self._finished({"trakt": log})[0], "2020-01-04")
 
-    def test_a_season_watched_once_has_nothing_to_show(self):
-        """Which is the ordinary case, and the page then asks the plainer
-        version of the question rather than an empty list."""
-        plays = {str(n): "2026-08-%02d" % n for n in range(1, 9)}
-        self.assertEqual(watch_history.restart_details(self._state(plays), KEY, 1), {})
+    def test_a_log_decides_and_a_library_fills_only_what_it_never_dated(self):
+        """A library's one date per episode is when it was marked — measured, a
+        third of Simkl's dates are more than a day from every Trakt play — so a
+        log's first plays decide, and a library's date stands in only for an
+        episode no log dated. Each service's own day is its own record's."""
+        trakt = {"1": ["2026-01-01"], "2": ["2026-01-09"]}
+        simkl = {"1": ["2026-01-05"], "2": ["2026-01-02"], "3": ["2026-01-20"]}
+        self.assertEqual(self._finished({"trakt": trakt, "simkl": simkl}),
+                         ("2026-01-20", {"trakt": "2026-01-09", "simkl": "2026-01-20"}))
+        del simkl["3"]
+        self.assertEqual(self._finished({"trakt": trakt, "simkl": simkl}),
+                         ("2026-01-09", {"trakt": "2026-01-09", "simkl": "2026-01-02"}))
 
-    def test_the_episodes_come_from_the_service_that_saw_the_restart(self):
-        """Two services can date the same episodes differently, so the list has
-        to come from the same sequence the day came from — otherwise it names
-        plays that service never placed there."""
-        state = {"shows": {str(KEY): {"seasons": {"1": {
-            "simkl": {str(n): "2011-11-29" for n in range(1, 9)},
-            "trakt": {**{str(n): "2026-02-%02d" % n for n in range(4, 9)},
-                      "1": "2026-03-01"},
-        }}}}}
-        got = watch_history.restart_details(state, KEY, 1)
-        self.assertEqual(got["began"], "2026-03-01")
-        self.assertEqual([e["episode"] for e in got["episodes"]], [1])
-        self.assertEqual(got["finished_on"], "2026-02-08")
+    def test_with_no_log_the_finale_decides(self):
+        """THE LIMIT, HELD. One date per episode is its latest, so "the latest
+        first play" read from it would be the latest play of any episode — the
+        rule that moved a February finish to July. The finale's day is what such
+        a record can say."""
+        simkl = {"3": ["2026-01-30"], "4": ["2026-07-05"], "5": ["2026-02-02"]}
+        self.assertEqual(self._finished({"simkl": simkl}),
+                         ("2026-02-02", {"simkl": "2026-02-02"}))
+
+
+def _ghosts() -> dict:
+    """The Ghosts shape: the whole season early in 2020, then E1-E3 again."""
+    log = {str(n): ["2020-02-%02d" % (n + 1)] for n in range(1, 14)}
+    for n in (1, 2, 3):
+        log[str(n)].append("2020-04-%02d" % n)
+    return {"trakt": log}
+
+
+class ChoosingARunSetsTheFloorTests(_RosterAddCase):
+    """The answer half: the radio chosen IS the floor written."""
+
+    USER = "chooser"
+    GHOSTS = _ghosts()
+
+    def test_every_run_is_offered(self):
+        asked = RewatchPrompt(self._search_add(logs=self.GHOSTS).text)
+        self.assertEqual(asked.choices, [
+            ("2020-02-02", "Pass 1: 2 – 14 February 2020, E01–E13 · every episode"),
+            ("2020-04-01", "Pass 2: 1 – 3 April 2020, E01–E03"),
+            (self.TODAY, "Start fresh from today")])
+        self.assertEqual(asked.finished_on, "14 February 2020")
+
+    def test_the_chosen_run_sets_history_from(self):
+        asked = RewatchPrompt(self._search_add(logs=self.GHOSTS).text)
+        self._search_add(logs=self.GHOSTS, **asked.answer("2020-04-01"))
+        row = self._row()
+        self.assertIsNotNone(row, "the run in progress never made the list")
+        self.assertEqual(row["history_from"], "2020-04-01")
+        self.assertIsNone(self._completed())
+
+    def test_starting_fresh_sets_today(self):
+        """The Ghosts answer: a fresh run, at zero."""
+        asked = RewatchPrompt(self._search_add(logs=self.GHOSTS).text)
+        self._search_add(logs=self.GHOSTS, **asked.answer(self.TODAY))
+        self.assertEqual(self._row()["history_from"], self.TODAY)
+
+    def test_choosing_the_first_run_counts_everything_and_finishes_it(self):
+        """A run holding every episode finishes the season: it is filed as
+        completed on the month being looked at, and nothing is left on the list."""
+        asked = RewatchPrompt(self._search_add(logs=self.GHOSTS).text)
+        self._search_add(logs=self.GHOSTS, **asked.answer("2020-02-02"))
+        done = self._completed()
+        self.assertIsNotNone(done, "a run with every episode was not filed as finished")
+        self.assertEqual((done["watched"], done["total"]), (13, 13))
+        self.assertIsNone(self._row())
+
+    def test_a_later_run_watched_right_through_finishes_it_too(self):
+        logs = {"trakt": {str(n): ["2019-01-%02d" % n, "2023-08-%02d" % n]
+                          for n in range(1, 14)}}
+        asked = RewatchPrompt(self._search_add(logs=logs).text)
+        self.assertEqual([value for value, _ in asked.choices],
+                         ["2019-01-01", "2023-08-01", self.TODAY])
+        self._search_add(logs=logs, **asked.answer("2023-08-01"))
+        self.assertIsNotNone(self._completed())
+        self.assertIsNone(self._row())
+
+    def test_the_history_door_takes_the_same_answer(self):
+        asked = RewatchPrompt(self._prompt_add(logs=self.GHOSTS).text)
+        self.assertTrue(asked.asked)
+        self._prompt_add(logs=self.GHOSTS, **asked.answer("2020-04-01"))
+        self.assertEqual(self._row()["history_from"], "2020-04-01")
 
 
 class AddingToAMonthThatIsOverDoesNotAskTests(_RosterAddCase):
@@ -1063,7 +1220,7 @@ class AddingToAMonthThatIsOverDoesNotAskTests(_RosterAddCase):
         the question is a dialog and its absence is what "not questioned" is."""
         resp = self._add_to_past()
         self.assertEqual(resp.status_code, 200, resp.text)
-        self.assertNotIn("rewatchSubmit", resp.text)
+        self.assertFalse(RewatchPrompt(resp.text).asked)
 
     def test_it_lands_as_a_completion_on_the_month_that_was_named(self):
         self._add_to_past()
@@ -1097,4 +1254,4 @@ class AddingToAMonthThatIsOverDoesNotAskTests(_RosterAddCase):
         """The boundary, pinned from this side too: the same add, the same
         history, one month later, still raises the question."""
         resp = self._search_add(history=dict(self.OLD_RUN))
-        self.assertIn("rewatchSubmit", resp.text)
+        self.assertTrue(RewatchPrompt(resp.text).asked)

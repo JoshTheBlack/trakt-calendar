@@ -16,7 +16,7 @@ dot access, which reads identically either way.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import MISSING as MISSING_DEFAULT
 from dataclasses import dataclass, field, fields
 from datetime import date, datetime, timedelta, timezone
@@ -1155,6 +1155,176 @@ class Capabilities:
         return True
 
 
+class HistoryDeclaration(NamedTuple):
+    """What a HISTORY SOURCE is — a service whose port reads one person's
+    viewing, or the app's own record of plays made here — declared by the source
+    and read by whatever stores or counts its plays, so no reader names a source
+    to decide any of it (app/metadata/plays.py, providers.history_sources).
+
+    `keeps_play_log`: every viewing is a play of its own (Trakt's history, a
+    mark made here). A source that keeps ONE date per episode — Simkl's library,
+    which cannot say how often — is a stand-in, never counted as "how many
+    times".
+    `has_remote_pass`: a pass reads the source's plays from a service. A source
+    without one (plays made here) has no gate, no clock and no sweep row.
+    `readable_back`: what the source holds can be read again from it, so a
+    backup need not carry its plays; a source this app alone holds is backed up.
+    `unknown_before`: epoch seconds UTC — a date the source reports before this
+    is its way of saying "watched, day unknown" (Trakt dates such a play in
+    1970, Simkl before 2000), stored as no date at all. None: every date it
+    gives is one."""
+    keeps_play_log: bool
+    has_remote_pass: bool
+    readable_back: bool
+    unknown_before: int | None = None
+
+
+class HistoryPlay(NamedTuple):
+    """One play as a history source reports it — what a port's pass hands the
+    store (app/metadata/plays.py, which calls it `Play`).
+
+    `play_id` is the source's own spelling of the play: a log's own id for it, or
+    `entry_play_id`'s spelling where the source keeps one date per episode and
+    gives the play no id of its own. `own_id` is the source's own id for the
+    title (rows.own_id's spelling) — None for a source with no ids of its own,
+    whose play is found by its title alone. `season` / `number` are the episode
+    as the source numbers it for that entry; `stated`, where the source itself
+    says which episode of the TITLE it is (Simkl's per-episode tvdb coordinate for
+    an entry that is one season of its title), is that. `title_key` is a key the
+    caller already holds for the title — a play made here names the title it was
+    made on. `watched_at` is epoch seconds UTC as the source gave it; the store
+    decides whether it is a date (metadata.plays.known_date)."""
+    play_id: str
+    media: str
+    watched_at: int | None
+    ids: Mapping[str, Any] | None = None
+    own_id: str | None = None
+    season: int | None = None
+    number: int | None = None
+    stated: tuple[int, int] | None = None
+    title_key: str | None = None
+
+
+def entry_play_id(own_id: Any, season: int | None, number: int | None) -> str:
+    """The play id of a source that keeps ONE date per episode and gives a play
+    no id of its own: its entry and the episode as the ENTRY numbers it —
+    '<own id>:S2E5', or '<own id>:film'. One row per episode, which is all such a
+    source can say.
+
+    THE STORE READS THE COORDINATE BACK FROM THIS SPELLING — app/metadata/
+    plays.py's `_own_season` parses it in SQL to re-file a play whose season of
+    its title it learns later — so it is spelled here, by the one function every
+    port calls, and a change to it is a change to that parse."""
+    if season is None and number is None:
+        return f"{own_id}:film"
+    return f"{own_id}:S{int(season)}E{int(number)}"
+
+
+class PassMode(StrEnum):
+    """Which pass over a source's history is being made — decided by the app from
+    what it holds (app/distrakt/history_passes.py), never by the port.
+
+    FIRST: the source's history read whole for the first time, RESUMABLE — what
+    it writes stays written if it is cut short, and the next pass carries on.
+    NEWS: the gated pass that keeps a stored history current — what changed
+    since the last one, and only that.
+    WHOLE: the viewer's "read my whole history again": read whole into memory,
+    then stored as exactly what the source holds — not resumable, so cut short it
+    has changed nothing."""
+    FIRST = "first"
+    NEWS = "news"
+    WHOLE = "whole"
+
+
+class HistorySink(Protocol):
+    """WHERE A PASS WRITES, for one viewer and one source — what a port's pass is
+    handed instead of a database, so the pass is the port's (only it knows its
+    payloads, its pagination and its quota) and the store stays the app's.
+
+    WHAT A WRITE IS TO THE TRACKER IS THE PASS MODE'S, NOT THE PORT'S: the sink
+    was made for one pass, and a play it writes is news or history by that pass's
+    mode alone. A port never says.
+
+    A REPLACE IS BY THE SOURCE'S OWN ID FOR THE TITLE, keyed (media, own id): a
+    title's re-read is a question the source answers about its own entry."""
+
+    async def upsert(self, plays: Sequence[HistoryPlay]) -> None:
+        """These plays, by play id — the rest of what is stored left alone."""
+        ...
+
+    async def replace_titles(self, titles: Mapping[tuple[str, str], Sequence[HistoryPlay]]) -> None:
+        """Each title's plays made exactly these; an empty list removes them."""
+        ...
+
+    async def retire_absent(self, held: Collection[tuple[str, str]]) -> None:
+        """Every stored title NOT in `held` — a complete read's whole answer to
+        "what does this person's history hold" — has its plays removed. A read
+        that names NONE of the stored titles is not believed and removes
+        nothing."""
+        ...
+
+    async def newest(self) -> int | None:
+        """When the newest dated play stored for this source was watched."""
+        ...
+
+    async def listed(self, held: Collection[str], *, whole: bool) -> None:
+        """What the source's LIBRARY lists, by its own ids for the titles — a
+        library holds titles nobody has played yet (a plan to watch), so this is
+        not what the plays say. `whole`: the listing is the whole library, so a
+        title absent from it is one the library no longer holds. A source with no
+        library never calls this."""
+        ...
+
+    async def checkpoint(self, kept: Mapping[str, Any]) -> None:
+        """Keep what the port keeps between passes (`kept`) NOW, part-way through
+        a pass — a resumable read's resume point, written after the plays it
+        speaks for."""
+        ...
+
+    async def reading(self, *, pages: int, plays: int, oldest: int | None) -> None:
+        """How far a long read has got, for the page to say while it runs: the
+        answers (pages) read so far, the plays in them, and the oldest instant
+        they reached. It says nothing about what is stored and writes nothing; a
+        port whose read is one answer calls it once."""
+        ...
+
+
+@runtime_checkable  # see the note on SyncPort below
+class HistoryPassPort(Protocol):
+    """A source whose history the app keeps a copy of, made current by a PASS
+    the port runs: which calls, in what order, paced how, and what it keeps
+    between passes are all the port's — the app hands it a sink, its own `kept`
+    from last time, and the mode.
+
+    WHAT IT KEEPS IS ITS OWN (`kept`, stored as watch_sweeps.port_json): a resume
+    point, a gate's last answer, a previous count sweep — whatever its service
+    needs to ask only for what changed. The app stores it and never reads it.
+
+    A FAILURE RAISES (SourceUnavailable), AND WHAT WAS WRITTEN BEFORE IT STAYS:
+    every write a pass makes is true on its own, so a pass cut short is a pass
+    the next one finishes — and a pass that raises leaves `kept` as it was last
+    checkpointed, so the next one asks again for what this one could not confirm.
+    """
+
+    async def pass_history(self, settings: Settings, sink: HistorySink,
+                           kept: Mapping[str, Any] | None, *, mode: PassMode) -> dict:
+        """Run one pass of `mode` through `sink`; return what to keep for the
+        next. A NEWS pass is GATED: a source that says nothing has changed costs
+        its one cheap call."""
+        ...
+
+    async def reread_title(self, settings: Settings, sink: HistorySink,
+                           kept: Mapping[str, Any] | None, *, media: str,
+                           own_id: str) -> dict:
+        """Make ONE title's stored plays what the source holds now — the title
+        the source calls `own_id` — through `sink`, whatever the gate says; return
+        what to keep. What a viewer's "work this out again" and a title arriving
+        on the tracker ask: the cheapest read that restates that title, which is
+        the source's to know (a title's own history where it has one; otherwise
+        its ordinary pass, ungated)."""
+        ...
+
+
 # runtime_checkable so the suite can isinstance-check a registered source against
 # these declarations. It buys a MEMBER-PRESENCE check and nothing more — see
 # tests/providers/test_protocol_conformance.py, which states that limit — but
@@ -1167,6 +1337,9 @@ class SyncPort(Protocol):
     """The private, per-person reads a source must answer before it can back the
     tracker: what somebody has watched, when they watched it, and a cheap way to
     tell whether any of that has changed since last time.
+
+    `history` DECLARES WHAT KIND OF HISTORY SOURCE IT IS (HistoryDeclaration) —
+    a port answers for its own service, and every port must say it.
 
     ITS OWN PROTOCOL, not part of `Provider`, because the consumer and the
     failure story are different: the calendar degrades to "this month could not
@@ -1185,6 +1358,8 @@ class SyncPort(Protocol):
     is a second set to normalize against; inventing the neutral shape from one
     example would be guessing.
     """
+
+    history: HistoryDeclaration
 
     async def fetch_last_activities(self, settings: Settings) -> dict:
         """A small, fixed-size "last changed at" blob, independent of library
@@ -1207,53 +1382,12 @@ class SyncPort(Protocol):
         """
         ...
 
-    async def fetch_history(self, settings: Settings, start_at: str | None = None) -> list[dict]:
-        """This person's watch EVENTS, optionally only those since `start_at`
-        (YYYY-MM-DD). Re-seeing an event already applied must be harmless."""
-        ...
-
-    async def fetch_progress_details(self, settings: Settings,
-                                     show_ids) -> dict[int, dict[int, dict[int, str]]]:
-        """{show_id: {season: {episode: watched_at}}} for several shows at once.
-
-        A batch call rather than one-per-show because pooling the connections is
-        the source's business, not its caller's — the tracker baselines a whole
-        roster at a time and should not have to hold a client to do it.
-
-        AN ID THAT WAS ANSWERED ABOUT IS PRESENT; AN ID THAT COULD NOT BE READ IS
-        ABSENT. That is the one thing this shape has to say beyond the counts, and
-        it has to be said here because every implementation has to uphold it. An
-        empty map against an id is a real answer — this person has seen none of
-        that show — and the caller acts on it by retiring the seasons it had
-        stored. A show whose own request failed has said nothing at all, and
-        flattening the two into one empty map deletes watch history over a
-        transient failure, one show at a time, with nothing on the page to say so.
-        Absence therefore means "I have nothing to tell you about this one" and
-        the caller leaves what it already knew alone.
-
-        A REFUSED CREDENTIAL IS NOT ONE SHOW FAILING and must raise rather than
-        emptying the answer, for the reason SourceUnavailable exists: it is true of
-        every request that token will make, so tolerating it per show composes a
-        whole roster of refusals into a library nobody has watched.
-        """
-        ...
-
     async def fetch_watched_progress(self, settings: Settings,
                                      since_days: int | None = None) -> list[dict]:
         """Recently-active seasons, as candidates for "you seem to be watching
-        this". A recency signal, not a completion record."""
-        ...
-
-    def watched_progress_from(self, events: list[dict]) -> list[dict]:
-        """The same seasons, aggregated out of events the caller already has, as
-        [{ids, season, watched, title, network}]. Pure. Here so a caller that
-        needs both the seasons and the films from one window can sweep the history
-        once, and so reading a source's event shape stays the source's job."""
-        ...
-
-    def movie_plays_from(self, events: list[dict]) -> list[dict]:
-        """The film plays in those same events, as
-        [{ids, title, year, watched_at}]. Pure, for the same reason."""
+        this", as [{ids, season, watched, title, network}]. A recency signal, not
+        a completion record: what a person has watched is their stored plays
+        (HistoryPassPort keeps them), and nothing reads a history through this."""
         ...
 
 
@@ -1332,9 +1466,9 @@ class LibraryRead(NamedTuple):
     Shows only: a film is a play on a day rather than a count out of a total, and
     it arrives through `events` like any other play.
 
-    `events` are the plays inside that same read, in the shape
-    `SyncPort.fetch_history` returns, so one pull answers both questions instead
-    of two pulls answering one each.
+    `events` are the plays inside that same read, in the source's own event
+    shape, so one pull answers both questions instead of two pulls answering one
+    each.
 
     `complete` says whether this read covered the WHOLE library. A partial read
     is what makes skipping unchanged lists safe: a title missing from a complete
@@ -1353,14 +1487,13 @@ class LibraryPort(Protocol):
     the shared title identity.
 
     SEPARATE FROM SyncPort, AND OPTIONAL, because it is a different question
-    rather than a bigger version of the same one. `SyncPort.fetch_progress_details`
-    asks "what has this person seen of the titles I can already name to you",
-    which needs the source's own id for every title before it can be placed. This
-    asks "what does this person's library say", and answers about titles the
-    caller could not have named — which is the only way a roster built entirely
-    from one service ever learns what a second service holds. A source with no
-    endpoint that returns a whole library simply does not implement this and its
-    caller keeps asking per title.
+    rather than a bigger version of the same one. A per-title read asks "what has
+    this person seen of the titles I can already name to you", which needs the
+    source's own id for every title before it can be placed. This asks "what does
+    this person's library say", and answers about titles the caller could not
+    have named — which is the only way a roster built entirely from one service
+    ever learns what a second service holds. A source with no endpoint that
+    returns a whole library simply does not implement this.
 
     THE IDENTITY RULE IS NOT RESTATED HERE OR IN ANY IMPLEMENTATION. `resolve_key`
     above is the one waterfall; an implementation runs its own payload's ids

@@ -207,6 +207,9 @@ WIPE_DATA_TABLES: tuple[tuple[str, str], ...] = (
     ("distrakt_show_progress", "user_id"),
     ("distrakt_movie_watches", "user_id"),
     ("distrakt_prefs", "user_id"),
+    ("distrakt_month_film_hides", "user_id"),
+    ("watch_plays", "user_id"),
+    ("watch_sweeps", "user_id"),
 )
 
 

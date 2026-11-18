@@ -1134,6 +1134,83 @@ class SharePageHasNoSeasonPickerTests(_ShareDetailsTestCase):
             self.assertRefused(self._details("media=show&trakt=999&season=2"))
 
 
+class TheOwnersTicksAndNothingMoreTests(_ShareDetailsTestCase):
+    """THE SHARE PAGE DRAWS TICKS ONLY, from the owner's stored plays of any title
+    the link shows — tracked or not — and never how many times, on which days, or
+    anything about a title or a season the link does not show. The owner's own
+    panel draws counts and days (tests/distrakt/test_drawn_plays.py); this page
+    asks for the ticks alone (`for_season(..., plays=False)`), so there is no day
+    or count in hand to draw. Every read here is local: the stand-in client
+    fails the test if anything is asked upstream.
+
+    The owner here tracks nothing: Test Show's plays are the history alone."""
+
+    PLAYED_ON = ("16 July 2026", "18 July 2026", "20 July 2026", "2 March 2026")
+
+    def _panel(self, query: str) -> DetailsPanel:
+        resp = self._details(query)
+        self.assertEqual(resp.status_code, 200, resp.text)
+        return DetailsPanel(resp.text)
+
+    def setUp(self):
+        super().setUp()
+        from app.metadata import plays as stored_plays
+        from tests.support import mark_swept
+
+        async def history():
+            ids = {"tmdb": "789", "trakt": "123"}
+            # Episode 5 three times at Trakt and once in Simkl's library; and
+            # season 1, which this link does not show, once.
+            await stored_plays.upsert(self.user_id, "trakt", [
+                stored_plays.Play(f"t{n}", "show", stamp, ids=ids, own_id="123", season=season,
+                                  number=number, title_key="show:tmdb:789")
+                for n, (season, number, stamp) in enumerate(
+                    [(2, 5, 1784217600), (2, 5, 1784390400), (2, 5, 1784563200),
+                     (1, 1, 1772452800)])], news=False)
+            await stored_plays.upsert(self.user_id, "simkl", [
+                stored_plays.Play("90:S2E5", "show", 1784217600, ids={"tmdb": "789"},
+                                  own_id="90", season=2, number=5,
+                                  title_key="show:tmdb:789")], news=False)
+            # A title this link does not show at all.
+            await stored_plays.upsert(self.user_id, "trakt", [
+                stored_plays.Play("x1", "show", 1784217600, ids={"tmdb": "1", "trakt": "999"},
+                                  own_id="999", season=2, number=5,
+                                  title_key="show:tmdb:1")], news=False)
+            await mark_swept(self.user_id, "trakt")
+            await mark_swept(self.user_id, "simkl")
+        asyncio.run(history())
+
+    def test_ticks_for_an_untracked_title_and_no_count_or_day(self):
+        self._seed_detail_cache()
+        with self._no_network():
+            panel = self._panel("media=show&trakt=123&season=2")
+        self.assertEqual(panel.watched, [5])
+        self.assertEqual(panel.by_source, {"simkl": [5], "trakt": [5]})
+        self.assertFalse(panel.draws_plays)
+        self.assertNotIn("×", panel.html)
+        self.assertNotIn("library date", panel.html)
+        for day in self.PLAYED_ON:
+            self.assertNotIn(day, panel.html)
+
+    def test_the_switch_off_draws_no_tick_at_all(self):
+        self._seed_detail_cache()
+        asyncio.run(auth.update_user_prefs(self.user_id, share_watch_history=False))
+        with self._no_network():
+            panel = self._panel("media=show&trakt=123&season=2")
+        self.assertEqual(panel.services, [])
+        self.assertFalse(panel.draws_plays)
+
+    def test_a_watched_title_the_link_does_not_show_is_refused(self):
+        with self._no_network():
+            self.assertRefused(self._details("media=show&trakt=999&season=2"))
+
+    def test_a_watched_season_the_link_does_not_show_is_refused(self):
+        """The owner watched season 1; the link shows season 2 alone."""
+        self._seed_detail_cache()
+        with self._no_network():
+            self.assertRefused(self._details("media=show&trakt=123&season=1"))
+
+
 
 class ASharePageDrawsEachEpisodeOnTheOwnersDayTests(SharePageTestCase):
     """One episode two services date days apart is ONE card on a share page too,

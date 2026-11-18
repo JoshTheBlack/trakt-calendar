@@ -2,9 +2,10 @@
 {% import '_distrakt_add_film.html' as add_film %}
 {% import '_distrakt_rewatch.html' as rewatch %}
 {% import '_distrakt_import.html' as imports %}
+{% import '_distrakt_backfill.html' as backfills %}
 {% import '_source_logo.html' as src with context %}
-{# THE THREE OVERLAYS THE ADD FLOW USES, drawn together because they are reset
-   together.
+{# THE OVERLAYS THE ADD FLOW AND THE MONTH'S IMPORT AND BACKFILL USE, drawn
+   together because they are reset together.
 
    EVERY ANSWER TO A PRESS BRINGS THEM BACK CLOSED AND EMPTY (`oob=true`), and
    that is one rule rather than a decision per route. The two ways to press one
@@ -32,4 +33,5 @@
 {{ add_film.modal(search_label, film_day, film_max, month_query, oob=oob) }}
 {{ rewatch.modal(oob=oob) }}
 {{ imports.modal(oob=oob) }}
+{{ backfills.modal(oob=oob) }}
 {% endmacro %}

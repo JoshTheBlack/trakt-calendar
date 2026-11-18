@@ -29,6 +29,8 @@ import unittest
 from datetime import date
 from unittest.mock import AsyncMock, patch
 
+from zoneinfo import ZoneInfo
+
 from app import cache, distrakt as distrakt_store
 from app.distrakt import watch_history
 from app.config import Settings
@@ -63,6 +65,13 @@ SIMKL_MOVIE_HIT = {"title": "Heat", "year": 1995,
                    "ids": {"simkl_id": 4242, "tmdb": 949, "slug": "heat-1995"}}
 
 
+def _films_of(user_id: int) -> dict:
+    """{key: the film} January 2026 draws — where every add in this file files
+    its film."""
+    return {film["key"]: film for film in asyncio.run(
+        watch_history.films_in_month(user_id, "2026-01", ZoneInfo("UTC")))}
+
+
 class AddFlowTestCase(AppTestCase):
     def make_settings(self):
         # A catalogue to search, and no calendar source: these are about the add
@@ -84,7 +93,8 @@ class AddFlowTestCase(AppTestCase):
         self.quiet = patch.multiple(
             "app.distrakt.watch_history",
             tracker_ports=AsyncMock(return_value=[]),
-            baseline_show=AsyncMock(return_value=None),
+            history_sources=AsyncMock(return_value=[]),
+            refresh_title=AsyncMock(return_value=[]),
         )
         self.no_calendar = patch("app.calendar.cache.read_month",
                                  new=AsyncMock(return_value=([], None)))
@@ -222,7 +232,8 @@ class AddingAFilmTests(AddFlowTestCase):
     comes back out of the one cached search."""
 
     def _watches(self):
-        return asyncio.run(watch_history.load_state(self.user_id))["movies"]
+        """The films January draws, by key — read from the plays the add made."""
+        return _films_of(self.user_id)
 
     def test_it_stores_the_services_own_title_and_year(self):
         self.warm((MOVIE_SEARCH_URL, [MOVIE_HIT]))
@@ -260,7 +271,7 @@ class AddingAFilmTests(AddFlowTestCase):
         self.assertEqual(find.await_args.args[2], {"tmdb": 949})
         (key, watch), = self._watches().items()
         self.assertEqual(key, "movie:tmdb:949")
-        self.assertEqual(watch["ids"].get("trakt"), 6)
+        self.assertEqual(str(watch["ids"].get("trakt")), "6")
 
     def test_a_service_that_cannot_be_asked_costs_the_add_nothing(self):
         from app.providers.trakt import TraktError
@@ -315,16 +326,15 @@ class AddingWhatOnlyTheOtherServiceListsTests(AddFlowTestCase):
         resp = self.add("/api/distrakt/add-movie",
                         {"q": "heat", "also": "trakt,simkl", "i": 0, "watched_on": "2026-01-05"})
         self.assertEqual(resp.status_code, 200, resp.text[:300])
-        watches = asyncio.run(watch_history.load_state(self.user_id))["movies"]
+        watches = _films_of(self.user_id)
         self.assertEqual(list(watches), ["movie:tmdb:949"])
         watch, = watches.values()
         self.assertEqual((watch["title"], watch["year"]), ("Heat", 1995))
-        # THE PROOF OF WHOSE ANSWER THIS IS. A row is filed under the shared id
-        # both services would have named, and keeps the CALL id beside it — so
-        # the second catalogue's own id being the one stored is what says the
-        # row came out of its stored answer rather than out of a title the page
-        # sent.
-        self.assertEqual(watch["ids"], {"simkl": 4242})
+        # THE PROOF OF WHOSE ANSWER THIS IS. The film is filed under the shared id
+        # both services would have named, and the store knows the second
+        # catalogue's own id for it — so it came out of that catalogue's stored
+        # answer rather than out of a title the page sent.
+        self.assertEqual(str(watch["ids"].get("simkl")), "4242")
 
 
 class TheSeasonPickerNamesTheResultTooTests(AddFlowTestCase):
