@@ -74,7 +74,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from typing import NamedTuple
 
-from . import counts, live, store, watch_history
+from . import counts, discord_fmt, live, store, watch_history
 from .store import RecordKind
 from .. import db
 from ..providers.base import ItemKey, parse_item_key
@@ -217,7 +217,15 @@ def listed_kind(show: Mapping) -> RecordKind:
     of it exists. There is nothing to catch up ON yet, so it is the waiting state
     or nothing at all; a season that has not begun properly belongs to its month's
     announcement rather than to this list at all (see advance).
+
+    A SEASON NOTHING KNOWS RIGHT NOW (discord_fmt.season_known) keeps the kind it
+    has: its flags are None, and reading them would move a catch-up to keep-up
+    because a service was down. One that has no list kind yet waits as keep-up,
+    the state that claims nothing about it.
     """
+    if not discord_fmt.season_known(show):
+        kind = show.get("kind")
+        return RecordKind(kind) if kind in store.USER_KINDS else RecordKind.KEEPUP
     if not show.get("started_airing"):
         return RecordKind.KEEPUP
     if show.get("cadence") == "b":
@@ -247,23 +255,6 @@ async def follow(user_id: int, show: dict) -> dict:
     """
     return await store.add_user_record(
         user_id, {**show, "kind": listed_kind(show)})
-
-
-async def correct_premiere(user_id: int, month: str, show: Mapping) -> dict:
-    """Write back the episode total a season lookup now gives a premiere record.
-
-    The total alone, and never `watched`: a premiere record carries no viewer
-    progress. Its season's dates, cadence and airing flags are not the record's
-    to keep (store.SEASON_FACTS) — the title store holds them.
-    """
-    return await store.add_month_record(user_id, month, {
-        "kind": show["kind"],
-        "media": show["media"],
-        "match_source": show["match_source"],
-        "match_id": show["match_id"],
-        "season": int(show["season"]),
-        **({"total": show["total"]} if "total" in show else {}),
-    })
 
 
 def by_source_of(show: Mapping) -> dict:
@@ -1037,21 +1028,23 @@ def shape_of(records: list[dict], listed: list[dict] | None = None) -> MonthShap
     )
 
 
-async def announce(user_id: int, month: str, premieres: list[dict]) -> MonthShape:
-    """A month that is not the one under way: correct what its premiere records
-    say about the shows, and report what it holds.
+async def announce(user_id: int, month: str) -> MonthShape:
+    """A month that is not the one under way: report what it holds — its
+    premiere records and what it settled — and run nothing.
 
     NO VIEWER LIST. What somebody is keeping up with belongs to no month, and a
     month that is over settled its own verdicts while one that has not begun has
     nothing in hand yet — so neither has a list to show, and neither has any
-    transition to run. The premiere corrections still happen, because a revised
-    episode count is a fact about the show and is true of the month whenever it is
-    learned.
+    transition to run. NOR IS ANYTHING WRITTEN: what a premiere's season turned
+    out to be — its episode total, its dates — is a fact about the show, which
+    the title store holds and the page lays on as it draws (routes' overlay), so
+    a premiere record has nothing to be corrected with.
+
+    THE RECORDS AS STORED, as advance reports them, so the two standings draw
+    their premieres from one shape.
     """
-    for show in premieres:
-        await correct_premiere(user_id, month, show)
-    return shape_of(
-        premieres + await store.month_records(user_id, month, store.SETTLED_KINDS))
+    return shape_of(await store.month_records(
+        user_id, month, store.PREMIERE_KINDS | store.SETTLED_KINDS))
 
 
 def premieres_in(show: Mapping, month: str) -> bool:
@@ -1134,12 +1127,13 @@ async def advance(user_id: int, month: str, *, premieres: list[dict],
     working = list(listed)
 
     for show in premieres:
-        await correct_premiere(user_id, month, show)
         # A premiere that has begun airing is now something the viewer is either
         # keeping up with or behind on, so it is copied onto their list. The
         # premiere record stays where it is: what the month announced does not
-        # change because the show started.
-        if (show.get("started_airing") and live.live_key(show) not in held
+        # change because the show started. ONLY ON AN ANSWER THAT SAYS SO: a
+        # premiere nothing knows the facts of right now (its flag None) waits.
+        if (discord_fmt.season_known(show) and show.get("started_airing")
+                and live.live_key(show) not in held
                 and live.live_key(show) not in decided):
             # Joined to the working set rather than written here: the loop below
             # follows everything on it, so writing it now would be the same row
@@ -1156,6 +1150,15 @@ async def advance(user_id: int, month: str, *, premieres: list[dict],
 
     still_listed: list[dict] = []
     for show in working:
+        # NOT KNOWN IS NOT "NOT STARTED", AND IT DECIDES NOTHING. A season whose
+        # service could not be read this load and that the title store holds no
+        # shape of has its flags None: read as False, a season half watched would
+        # be filed back as this month's announcement, moved from catch-up to
+        # keep-up, or — on a total nobody could confirm — finished. It stays on
+        # the list exactly as it is, drawn as not known, until a load knows.
+        if not discord_fmt.season_known(show):
+            still_listed.append(show)
+            continue
         if not show.get("started_airing") and await _announce_instead(
                 user_id, month, show, announced):
             continue

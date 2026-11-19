@@ -24,14 +24,16 @@ import asyncio
 import json
 import re
 import unittest
-from datetime import date
+from datetime import date, timedelta
 from html import unescape
 from unittest.mock import AsyncMock, patch
 
 from app import cache, db, distrakt as distrakt_store
 from app.config import Settings
 from tests.support import save_settings
-from app.distrakt import live, routes as distrakt_routes
+from app.distrakt import discord_fmt, live, routes as distrakt_routes
+from app.metadata import descriptions
+from app.providers import season as season_rules
 from app.providers import title_search
 from app.providers.base import Media, PlayCounts, TitleFacts
 from app.providers.trakt import TraktError
@@ -288,19 +290,43 @@ class TheRowSaysWhichSilenceItIsTests(_CatalogueFailureTestCase):
         row, = await self._rows(NO_CATALOGUES)
         self.assertTrue(row["unavailable"])
 
-    async def test_the_stored_counts_and_dates_are_drawn_rather_than_blanked(self):
-        """The record already holds a last-known copy of every live field, so
-        there is a real number to show. Disappearing is never the right answer
-        for a fact the row already has on hand."""
-        record = dict(self.RECORD, total=8, cadence="Tue", premiere="7/1",
-                      finale="9/2", started_airing=True)
-        rows = await live.compute_live_shows(
-            self.user_id, [record], NO_CATALOGUES, watched_lookup={},
-            allow_degrade=True, sources_read=("trakt",))
+    async def test_the_stores_facts_are_drawn_rather_than_blanked(self):
+        """The title store holds what a service last said about the season, so
+        there is a real answer to show. Disappearing is never the right answer
+        for a fact the store already has on hand — and the record keeps no copy
+        of it to fall back on."""
+        days = [date(2026, 7, 7) + timedelta(weeks=week) for week in range(8)]
+        summary = {"season": 1, **season_rules.derive_season(days, date(2026, 8, 1))}
+        await db.transaction(lambda conn: descriptions.write_season_summary(
+            conn, "trakt", "show", 7, summary, ids=self.RECORD["ids"], now=db.now()))
+        # The service was asked this load and could not answer.
+        down = AsyncMock(side_effect=TraktError("Could not reach Trakt"))
+        with patch("app.distrakt.live.store_panel.season_facts", down):
+            rows = await live.compute_live_shows(
+                self.user_id, [dict(self.RECORD, total=3)], BOTH_CATALOGUES,
+                watched_lookup={}, allow_degrade=True, sources_read=("trakt",))
+        self.assertTrue(rows[0]["unavailable"])
         self.assertEqual(rows[0]["total"], 8)
         self.assertEqual(rows[0]["cadence"], "Tue")
-        self.assertEqual(rows[0]["premiere"], "7/1")
-        self.assertEqual(rows[0]["finale"], "9/2")
+        self.assertEqual(rows[0]["premiere"], "7/7")
+        self.assertEqual(rows[0]["finale"], "8/25")
+        self.assertTrue(discord_fmt.season_known(rows[0]))
+
+    async def test_a_season_nothing_knows_is_drawn_as_not_known(self):
+        """No answer and no shape in the store: the flags are NOT KNOWN, never
+        "not started", the row keeps the kind its record has and the total it
+        last read, and says why its counts are not this load's."""
+        rows = await live.compute_live_shows(
+            self.user_id, [dict(self.RECORD, kind="catchup")], NO_CATALOGUES,
+            watched_lookup={}, allow_degrade=True, sources_read=("trakt",))
+        row, = rows
+        self.assertFalse(discord_fmt.season_known(row))
+        self.assertIsNone(row["started_airing"])
+        self.assertIsNone(row["cadence"])
+        self.assertEqual(row["total"], 8)
+        self.assertEqual(row["bucket"], "cleanup")
+        self.assertTrue(row["unavailable"])
+        self.assertIn("last counts read", row["counts_note"])
 
     async def test_it_says_the_service_is_not_configured_rather_than_unreachable(self):
         """The whole sentence is the server's — the browser only draws it — and

@@ -745,6 +745,20 @@ class MonthFreezesOnTheClockTests(RolloverTestCase):
         self.assertIn(True, forced)
         self.assertEqual([film["key"] for film in doc["movies"]], ["movie:tmdb:603"])
 
+    async def test_the_freeze_asks_nobody_about_a_premiere_and_writes_nothing_onto_it(self):
+        """What a premiere's season turned out to be is the title store's, drawn
+        in every standing: the freeze closes the month and snapshots its films,
+        and its premiere records stay exactly as they were filed."""
+        from app.metadata import panel as metadata_panel
+        await self._open_july()
+        before = await distrakt.month_records(self.user_id, self.CLOSING)
+        asked = AsyncMock(side_effect=AssertionError("the freeze asked about a season"))
+        with patch.object(metadata_panel, "season_facts", asked):
+            doc = await self._ensure(2026, 7, date(2026, 8, 20))
+        self.assertTrue(doc["closed"])
+        asked.assert_not_called()
+        self.assertEqual(await distrakt.month_records(self.user_id, self.CLOSING), before)
+
     async def test_a_gap_does_not_stop_it(self):
         """A month built far out ahead is not the month after July, so the
         prior-month freeze cannot be what closes July."""

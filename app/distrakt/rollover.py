@@ -11,14 +11,12 @@ per-user main-calendar not-watching store (app/calendar/state.py).
 """
 from __future__ import annotations
 
-import asyncio
 from datetime import date
 
 from .. import clock, db
 from ..calendar import state as calendar_state
 from ..providers.base import Media, collect_ids
 from . import arrival, calendar_import, lifecycle, live, store
-from .live import compute_live_shows, live_key
 from .store import (
     ADDED_BY_HISTORY,
     list_months,
@@ -143,23 +141,23 @@ async def maybe_freeze_prior(user_id: int, month_key: str, settings, today: date
 
 
 async def freeze_month(user_id: int, doc: dict, settings) -> dict:
-    """Take one final snapshot for `doc`: correct what its records say about the
-    shows, snapshot the films watched during it, mark it closed and stamp
+    """Close `doc`: snapshot the films watched during it, mark it closed and stamp
     totals_refreshed_at. After this the month renders from its own rows with no
     provider calls.
 
-    WHAT A FREEZE MAY REWRITE HAS NARROWED, because the records themselves now
-    carry their own answers. A settled record — completed, abandoned — already
-    holds the counts it settled on, written at the moment the verdict was reached,
-    and re-deriving them here from today's history would let a rewatch months
-    later rewrite what a month recorded. A PREMIERE record carries no viewer
-    progress at all, so the only thing a lookup can tell us about it is how many
-    episodes the season turned out to have, which is corrected here. When it
-    started and ended is not the record's to keep (store.SEASON_FACTS).
+    WHAT A MONTH FREEZES IS ITS MEMBERSHIP: which seasons it premiered, which it
+    completed or gave up on, and the films watched in it. A settled record
+    already holds the counts it settled on, written at the moment the verdict was
+    reached, and re-deriving them here from today's history would let a rewatch
+    months later rewrite what a month recorded. A PREMIERE record carries no
+    viewer progress and no copy of its season's facts (store.SEASON_FACTS): what
+    the season turned out to be — its episode total, its dates — is the show's,
+    which the title store holds and every reader draws in every standing, so a
+    closed month's first notice prints what is known about each premiere when it
+    is drawn. There is nothing about a premiere for the freeze to ask.
     """
     from . import watch_history
     records = doc.get("shows") or []
-    premieres = [rec for rec in records if rec["kind"] in store.PREMIERE_KINDS]
     # THE FILM LIST HAS TO BE COMPLETE, because a closed month never recomputes
     # it — so the freeze waits for a pass of every source whatever the hour
     # (`force`): a film watched in the month's last hour, by a pass the hourly
@@ -169,19 +167,6 @@ async def freeze_month(user_id: int, doc: dict, settings) -> dict:
     mstart, mend = watch_history.month_bounds(doc["month"])
     state = await watch_history.current_state(settings, user_id, records, force=True,
                                               films_between=(mstart, mend))
-    if premieres:
-        shows = await compute_live_shows(
-            user_id, premieres, settings, fresh=True,
-            watched_lookup=watch_history.watched_map(state),
-            # The freeze read the history above, so it is the one that knows
-            # which services answered for this account.
-            sources_read=await watch_history.history_sources(settings, user_id))
-        by_key = {live_key(s): s for s in shows}
-        for rec in premieres:
-            live = by_key.get(live_key(rec))
-            if live is None:
-                continue
-            rec["total"] = live["total"]
     # Snapshot the movies watched during this month so the frozen second notice
     # keeps its **Movies** section offline forever.
     doc["movies"] = watch_history.movies_in_range(

@@ -21,6 +21,7 @@ All notable changes to this project are documented here. Format loosely follows 
 - An evening's watching is dated that evening everywhere, rather than the next morning in some places.
 - Something is finished the day you'd seen all of it — watching a bit again later no longer moves it — and when you pick it up again you're shown each time through to choose from, rather than a date to type; an episode seen again on the way through doesn't count as starting over. One evening noted twice — or noted by two places at different hours — now counts once, while different days add up wherever they were noted.
 - A month gone by is filled in from what you watched in it, one month at a time and from the month itself: what it would gain is listed first — new, replacing, or seen through again — and only what you tick is kept. A film it can't name yet names itself while you look.
+- A past month's first notice shows what is known about each premiere today, rather than what was known when the month ended — and something that can't be looked up for a moment stays exactly where it was, marked as not known, instead of being moved.
 
 ## 🏷️ [1.3.0] - 2026-11-11
 

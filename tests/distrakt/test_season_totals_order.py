@@ -142,7 +142,8 @@ class ARowNobodyAnsweredKeepsTheViewersOrderTests(DatabaseTestCase):
     def test_the_stored_page_files_every_total_under_the_order_it_was_handed(self):
         """The rate-limited page reads no history at all, so the watched counts'
         order is the declared one; the totals order is Simkl first."""
-        shows = live.stored_shows([dict(self.REC)], ALL, order=("simkl", "trakt", "tmdb"))
+        shows = live.stored_shows([dict(self.REC)], ALL, order=("simkl", "trakt", "tmdb"),
+                                  facts={})
         self.assertEqual(shows[0]["total_by_source"], {"simkl": 10})
 
 

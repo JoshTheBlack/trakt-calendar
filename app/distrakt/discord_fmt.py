@@ -25,8 +25,14 @@ renderers below read):
 record keeps no copy of them; store.SEASON_FACTS):
   cadence ("b" | "Sun".."Sat" | None),
   premiere (str "M/D" | None), finale (str "M/D" | None),
-  started_airing (bool), finished_airing (bool).
-A field not laid on reads as unknown: no date, no cadence, not started.
+  started_airing (bool | None), finished_airing (bool | None),
+  season_known (bool).
+`season_known` False says NOTHING KNOWS THE SEASON — no answer this load and no
+shape in the title store — and then the four facts are None: NOT KNOWN, which is
+not "not started". A date reads "?/?" and no cadence is drawn, and no reader may
+decide anything from a flag it does not have (`season_known` below). A show the
+marker was never laid on is one built from an answer, and its facts are what
+that answer said.
 
 Exact literal formats below are verified against a hand-provided sample of a
 real month's posts, since Discord markdown spacing/punctuation is easy to get
@@ -138,6 +144,30 @@ PAGE_BUCKET_ORDER: tuple[Bucket, ...] = (
 # second copy of these seven strings in a second language is exactly what the
 # browser used to carry.
 WEEKDAY_ORDER = ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
+
+# WHERE A KEEPUP ROW GOES WHEN ITS AIR DAY IS NOT KNOWN — after every weekday,
+# under a heading that says so. A season whose facts nothing knows right now (see
+# `season_known`) stays on the viewer's list in the kind it had, and grouped by
+# weekday alone it fell under no heading and vanished from the page and the
+# notice both: the one outcome a row that is merely not known yet must never have.
+UNKNOWN_DAY = "?"
+
+# The key a show carries saying whether anything knows its season's facts — see
+# the LIVE SHOW SHAPE above.
+SEASON_KNOWN = "season_known"
+
+
+def season_known(show: dict) -> bool:
+    """Whether a show's season facts are an answer — this load's, or the title
+    store's — rather than NOT KNOWN.
+
+    EVERY DECISION THAT READS `started_airing`, `finished_airing` OR `cadence`
+    ASKS THIS FIRST. A not-known season's flags are None, and None read as False
+    says "has not started": a season the viewer is half-way through would be
+    filed back as its month's announcement, or moved from catch-up to keep-up,
+    because a service was down for one load. A show built from an answer carries
+    no marker, and is known."""
+    return show.get(SEASON_KNOWN) is not False
 
 
 _LEADING_ARTICLES = ("the ", "a ", "an ")
@@ -298,7 +328,9 @@ def freeze_form(show: dict) -> str:
     season_tag = _season_tag(show.get("season"))
     watched = int(show.get("watched") or 0)
     total = int(show.get("total") or 0)
-    if not show.get("started_airing"):
+    # A season nobody knows the facts of right now is not "not started": it
+    # takes the started forms, which with no cadence to name read the same.
+    if season_known(show) and not show.get("started_airing"):
         cadence = show.get("cadence")
         cad_part = f", {cadence}" if cadence else ""
         return f"`{title} {season_tag} ({_counts(show)}{cad_part})`"
@@ -346,17 +378,8 @@ def _group_by_bucket(shows: list[dict]) -> dict[Bucket, list[dict]]:
 
 
 def _render_keepup(shows: list[dict], emoji_map: dict, default_emoji: str) -> str:
-    by_day: dict[str, list[dict]] = {d: [] for d in WEEKDAY_ORDER}
-    for show in shows:
-        day = show.get("cadence")
-        if day in by_day:
-            by_day[day].append(show)
     lines = [f"## **{BUCKET_LABELS[Bucket.KEEPUP]}**"]
-    for day in WEEKDAY_ORDER:
-        group = by_day[day]
-        if not group:
-            continue
-        group.sort(key=lambda s: _sort_title(s.get("title")))
+    for day, group in _by_weekday(shows):
         lines.append(f"*{day}*")
         lines.extend(_keepup_line(s, emoji_map, default_emoji) for s in group)
     return "\n".join(lines)
@@ -464,16 +487,18 @@ def page_sections(shows: list[dict]) -> list[PageSection]:
 
 def _by_weekday(shows: list[dict]) -> list[tuple[str, list[dict]]]:
     """Keepup's rows under their air weekday, Sun..Sat, skipping empty days —
-    the same grouping `_render_keepup` writes into the notice, and a row whose
-    cadence names no weekday (a binge) is left out of both by the same test.
+    the page's grouping and the notice's (`_render_keepup`), one rule for both.
+    A row whose cadence names no weekday (a binge) is left out of both by the
+    same test; a row whose season is NOT KNOWN goes under `UNKNOWN_DAY`, last.
     """
-    by_day: dict[str, list[dict]] = {day: [] for day in WEEKDAY_ORDER}
+    order = (*WEEKDAY_ORDER, UNKNOWN_DAY)
+    by_day: dict[str, list[dict]] = {day: [] for day in order}
     for show in shows:
-        day = show.get("cadence")
+        day = show.get("cadence") if season_known(show) else UNKNOWN_DAY
         if day in by_day:
             by_day[day].append(show)
     return [(day, sorted(by_day[day], key=lambda s: _sort_title(s.get("title"))))
-            for day in WEEKDAY_ORDER if by_day[day]]
+            for day in order if by_day[day]]
 
 
 def page_films(movies: list[dict] | None) -> list[dict]:

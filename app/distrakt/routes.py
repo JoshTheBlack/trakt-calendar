@@ -571,10 +571,48 @@ def _untracked(show: Mapping, tracked_by: Sequence[str] | None) -> bool:
     return not any(ids.get(str(source)) not in (None, "") for source in tracked_by)
 
 
+def _with_season_facts(shape: lifecycle.MonthShape,
+                       facts: Mapping[tuple[str, int], Mapping]) -> lifecycle.MonthShape:
+    """`shape` with every premiere's and every listed season's facts laid on —
+    total, cadence, premiere and finale, whether it has started and finished
+    airing — from ONE mapping (live.month_facts: this load's answer where it has
+    one, the title store's otherwise, NOT KNOWN where neither says).
+
+    THE ONE OVERLAY, FOR EVERY STANDING. A record keeps no copy of a season's
+    facts (store.SEASON_FACTS): what a month premiered is the month's, and what
+    those seasons turned out to be is the show's, followed for ever — so a closed
+    month's first notice, re-drawn a year on, prints what is known about each
+    premiere now. The page's rows and the first notice both read the shape this
+    returns, which is why the overlay is laid on the shape and not on the rows
+    alone: the notice announces premieres the page leaves out.
+
+    A PREMIERE'S TOTAL IS THE STORE'S, NEVER ITS RECORD'S. The record's `total`
+    is what it was imported with, and nothing writes it again; drawn beside the
+    store's dates it would be a count from one moment and a schedule from
+    another. A premiere nothing knows draws none ("x/0") until it is described.
+    A LISTED season's total is its record's where nothing knows the season: the
+    list writes it on every load that does (lifecycle.follow), so it is the last
+    count read, which is what the row's note says.
+
+    SETTLED RECORDS ARE LEFT AS THEY ARE: a verdict is drawn with the counts it
+    was reached on and no dates."""
+    def premiere(rec: dict) -> dict:
+        return {**rec, "total": 0, **facts.get(live.live_key(rec), live.NOT_KNOWN)}
+
+    def listed(rec: dict) -> dict:
+        return {**rec, **facts.get(live.live_key(rec), live.NOT_KNOWN)}
+
+    return shape._replace(
+        series_premieres=[premiere(rec) for rec in shape.series_premieres],
+        season_premieres=[premiere(rec) for rec in shape.season_premieres],
+        listed=[listed(rec) for rec in shape.listed])
+
+
 def _rows_for(shape: lifecycle.MonthShape,
               standing: distrakt_store.MonthStanding,
               tracked_by: Sequence[str] | None = None) -> list[dict]:
-    """The rows the page's list draws from, in this month's standing.
+    """The rows the page's list draws from, in this month's standing — from a
+    shape whose seasons' facts are already laid on (`_with_season_facts`).
 
     `tracked_by` names the services whose watch history this viewer's tracker
     reads (watch_history.history_sources), for a month still being kept; a row
@@ -627,11 +665,15 @@ def _rows_for(shape: lifecycle.MonthShape,
     # it has already aired (Gnomes: Simkl's calendar dates S01E01 7 October,
     # Trakt 7 September) was drawn nowhere — only the first notice named it, and
     # it could not be removed.
+    # A premiere NOTHING KNOWS the facts of right now is left out on the same
+    # terms: the list holding it is the evidence it began, and its flag being
+    # None says nothing against that.
     held = {(s["key"], int(s["season"])) for s in shape.listed}
     announced = [{**s, "bucket": distrakt_store.bucket_of_kind(s["kind"])}
                  for s in shape.premieres()
                  if (s["key"], int(s["season"])) not in decided
-                 and not (s.get("started_airing") and (s["key"], int(s["season"])) in held)]
+                 and not ((s.get("started_airing") or not discord_fmt.season_known(s))
+                          and (s["key"], int(s["season"])) in held)]
     rows = []
     for show in (*announced, *shape.listed, *shape.settled):
         if show["bucket"] not in allowed:
@@ -675,17 +717,18 @@ async def _stale_month_payload(user_id: int, month_key: str, emojis: dict, defau
                                settings) -> dict:
     """Render a month WITHOUT any provider call, from whatever is last persisted —
     the top-level fallback when a shared refresh prerequisite hit a rate limit or
-    was unreachable. Stored records already carry each show's last-known
-    watched/total/cadence/dates, so this projects them offline, attaching a
-    visible notice so stale-but-real beats a false 0/0 or a 500. `rate_limited`
-    only chooses the notice wording; both cases degrade identically and return
-    HTTP 200.
+    was unreachable. Stored records carry each show's last-known counts, and the
+    title store each season's facts (live.month_facts, asking nobody), so this
+    projects them offline, attaching a visible notice so stale-but-real beats a
+    false 0/0 or a 500. `rate_limited` only chooses the notice wording; both
+    cases degrade identically and return HTTP 200.
 
     THE VIEWER'S OWN LIST IS RENDERED TOO, and it used to be left out. The stated
     reason was that every row on it would need the season lookup that had just
     failed — true, and it does not follow that the rows cannot be drawn: each one
-    carries its own last-known counts and dates (live.stored_shows), which is
-    what the degraded LIVE path has always drawn for a single failed title. What
+    carries its own last-known counts, and the store its season's facts
+    (live.stored_shows), which is what the degraded LIVE path draws for a single
+    failed title. What
     the old shape produced instead was a page whose whole list vanished on a
     refresh and came back on a reload, which reads as data loss rather than as a
     service being briefly unreachable.
@@ -709,8 +752,13 @@ async def _stale_month_payload(user_id: int, month_key: str, emojis: dict, defau
                                                     watch_history.viewer_tz(settings))
     listed = (await distrakt_store.user_records(user_id)
               if standing is distrakt_store.MonthStanding.CURRENT else [])
-    shape = lifecycle.shape_of(distrakt_store.frozen_shows(doc) if doc else [],
-                               live.stored_shows(listed, settings, await live.totals_order(user_id)))
+    records = distrakt_store.frozen_shows(doc) if doc else []
+    order = await live.totals_order(user_id)
+    facts = await live.month_facts(
+        settings, [*lifecycle.shape_of(records).premieres(), *listed], order=order)
+    shape = _with_season_facts(
+        lifecycle.shape_of(records, live.stored_shows(listed, settings, order=order, facts=facts)),
+        facts)
     trackers = [str(source) for source in await watch_history.history_sources(settings, user_id)]
     shows = _rows_for(shape, standing, trackers)
     # EVERY SERVICE THE TRACKER READS IS NAMED, because this page is only drawn
@@ -752,13 +800,27 @@ async def _stale_month_payload(user_id: int, month_key: str, emojis: dict, defau
     }
 
 
+def _owed_source(found: metadata_panel.SeasonSummary | None) -> str | None:
+    """The service a season's store walk is still waiting for (the summary's
+    `owed`), or None — a season some service answers for, or one not read."""
+    return str(found.owed.source) if found is not None and found.owed is not None else None
+
+
 def _closed_month_payload(doc: dict, month_key: str, emojis: dict, default_emoji: str,
                           link_url: str | None,
-                          standing: distrakt_store.MonthStanding) -> dict:
-    """A frozen past month, rendered straight from its own snapshot with NO Trakt
-    calls. The snapshot is the record of what that month WAS — recomputing it
-    against today's watch history would rewrite history every time it was opened."""
-    shape = lifecycle.shape_of(distrakt_store.frozen_shows(doc))
+                          standing: distrakt_store.MonthStanding,
+                          facts: Mapping[tuple[str, int], Mapping]) -> dict:
+    """A frozen past month, rendered straight from its own records with NO
+    provider call and no write: a pure projection of the records and `facts`,
+    what the title store says now about each premiere's season (the caller
+    reads them, live.store_summaries).
+
+    WHAT THE MONTH FROZE IS ITS MEMBERSHIP — which seasons it premiered,
+    completed or gave up on, and the counts a verdict was reached on — and that
+    is drawn as recorded: recomputing it against today's watch history would
+    rewrite history every time it was opened. What a premiere's season turned
+    out to be is the show's, and is drawn as known today."""
+    shape = _with_season_facts(lifecycle.shape_of(distrakt_store.frozen_shows(doc)), facts)
     shows = _rows_for(shape, standing)
     return {
         "ok": True, "month": month_key, "closed": True, "readonly": False, "shows": shows,
@@ -1138,15 +1200,15 @@ async def _live_month_payload(user_id: int, doc: dict, month_key: str, settings,
 
     # The transitions, all of them, off the facts just gathered and with no further
     # provider call — see lifecycle.advance. A month that is not the one under way
-    # has no viewer list to move anything on or off, so it only has its premiere
-    # records corrected.
+    # has no viewer list to move anything on or off, so it only reports what it
+    # holds.
     with span("payload.lifecycle", n=len(computed)):
         if under_way:
             shape = await lifecycle.advance(
                 user_id, month_key, premieres=live_premieres, listed=live_listed,
                 completed_on=completed_lookup)
         else:
-            shape = await lifecycle.announce(user_id, month_key, live_premieres)
+            shape = await lifecycle.announce(user_id, month_key)
 
     # WHETHER WHAT THIS MONTH SETTLED IS STILL BACKED BY THE SERVICES. A verdict is
     # never recomputed — it keeps the numbers it was reached on, which is why the
@@ -1192,6 +1254,14 @@ async def _live_month_payload(user_id: int, doc: dict, month_key: str, settings,
             # questioned against the service the page is already showing.
             order=list(sources))
 
+    # WHAT EACH SEASON IS, laid on once for the rows and the first notice: this
+    # load's answers — the very facts the transitions above decided by — and the
+    # title store's for a premiere or listed season the load did not answer.
+    with span("payload.season_facts"):
+        facts = await live.month_facts(
+            settings, [*shape.premieres(), *shape.listed],
+            order=await live.totals_order(user_id), answered=computed)
+    shape = _with_season_facts(shape, facts)
     shows = _rows_for(shape, standing, [str(source) for source in sources])
     if premieres and season_fresh:
         await distrakt_store.stamp_refreshed(user_id, month_key)
@@ -1356,19 +1426,32 @@ async def _distrakt_month_payload(user_id: int, year: int, month: int, settings,
             # stored untitled; it is named from the title store before it is drawn.
             doc["movies"] = await film_snapshots.name_month(user_id, month_key,
                                                             list(doc.get("movies") or []))
+            # WHAT EACH PREMIERE'S SEASON IS NOW, from the title store alone, in
+            # the viewer's totals order — the facts its first notice prints.
+            shows = distrakt_store.frozen_shows(doc)
+            summaries = await live.store_summaries(
+                settings, lifecycle.shape_of(shows).premieres(),
+                order=await live.totals_order(user_id))
             # AND ITS ROWS DRAWN ARE TITLES VIEWED, as an open month's are below: a
             # film still untitled is described behind the page, so a later load
             # names it without anybody opening its panel (app/metadata/refresh.py).
+            # A PREMIERE THE STORE CANNOT DESCRIBE YET NAMES THE SERVICE ITS WALK
+            # IS WAITING FOR, and that one alone, as a calendar card's season line
+            # does: asking every service would spend the others' allowance on a
+            # season the walk will not read from them.
             metadata_refresh.viewed(
                 settings,
-                [metadata_refresh.Wanted(str(show.get("media") or Media.SHOW),
-                                         show.get("ids") or {}, show.get("season"))
-                 for show in distrakt_store.frozen_shows(doc)]
+                [metadata_refresh.Wanted(
+                    str(show.get("media") or Media.SHOW), show.get("ids") or {},
+                    show.get("season"),
+                    source=_owed_source(summaries.get(live.live_key(show))))
+                 for show in shows]
                 + [metadata_refresh.Wanted(str(Media.MOVIE), film.get("ids") or {})
                    for film in doc["movies"]],
                 budget=metadata_refresh.ROWS_BUDGET)
-            return _closed_month_payload(doc, month_key, emojis, default_emoji,
-                                         link_url, standing), 200
+            return _closed_month_payload(
+                doc, month_key, emojis, default_emoji, link_url, standing,
+                {key: live.facts_of(found.summary) for key, found in summaries.items()}), 200
         return await _live_month_payload(
             user_id, doc, month_key, settings, emojis, default_emoji, link_url,
             force_fresh, today)
@@ -1943,8 +2026,8 @@ async def distrakt_month_fragment(request: Request):
 
     OPEN month: live x/y plus cadence and dates recomputed (one watch-history read
     plus a season call per show), auto-refreshed if totals are stale over 24h.
-    CLOSED or past month: rendered from the frozen snapshot with NO provider
-    calls. Opening an uninitialized month lazily rolls it over first (see
+    CLOSED or past month: rendered from its own records with NO provider calls,
+    each premiere's season drawn as the title store knows it now. Opening an uninitialized month lazily rolls it over first (see
     ensure_month).
 
     THIS ANSWER LEAVES THE ADD FLOW'S DIALOGS ALONE (`overlays=False`), because

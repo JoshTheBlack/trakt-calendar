@@ -260,9 +260,21 @@ class RequestingUsersTokenTests(DistraktTestCase):
             trakt_refresh_token="APP-WIDE-REFRESH",
         ))
 
+    # THE MONTH UNDER WAY, because it is the month a read asks the services
+    # about: a month that is over draws from its own records and the title
+    # store, and its freeze asks nothing about its premieres.
+    THIS_MONTH = date.today()
+
+    def _month_key(self) -> str:
+        return f"{self.THIS_MONTH.year}-{self.THIS_MONTH.month:02d}"
+
+    def _month_url(self) -> str:
+        return (f"/distrakt/fragments/month?year={self.THIS_MONTH.year}"
+                f"&month={self.THIS_MONTH.month}")
+
     def test_every_trakt_call_a_month_read_makes_carries_the_users_token(self):
         user_id = self.tracker_user(token="USER-A-TOKEN")
-        asyncio.run(distrakt_routes.distrakt_store.add_month_record(user_id, "2026-07", {
+        asyncio.run(distrakt_routes.distrakt_store.add_month_record(user_id, self._month_key(), {
             "ids": {"trakt": 7, "tmdb": 1, "slug": "show"}, "season": 2, "title": "Show",
             "network": "HBO", "media": "show",
             "kind": distrakt_routes.distrakt_store.RecordKind.SEASON_PREMIERE,
@@ -270,7 +282,7 @@ class RequestingUsersTokenTests(DistraktTestCase):
         recorder = RecordingClient()
         self.sign_in_as(user_id)
         with patch("app.providers.trakt.transport.shared_client", return_value=recorder):
-            resp = self.client.get("/distrakt/fragments/month?year=2026&month=7")
+            resp = self.client.get(self._month_url())
         self.assertEqual(resp.status_code, 200)
         self.assertTrue(recorder.authorizations, "the month read made no Trakt call to inspect")
         self.assertEqual(set(recorder.authorizations), {"Bearer USER-A-TOKEN"})
@@ -279,9 +291,12 @@ class RequestingUsersTokenTests(DistraktTestCase):
     def test_two_users_reading_the_same_month_each_use_their_own(self):
         first = self.tracker_user("first", token="FIRST-TOKEN")
         second = self.tracker_user("second", token="SECOND-TOKEN")
-        for user_id in (first, second):
-            asyncio.run(distrakt_routes.distrakt_store.add_month_record(user_id, "2026-07", {
-                "ids": {"trakt": 7, "tmdb": 1, "slug": "show"}, "season": 2, "title": "Show",
+        # A TITLE EACH, because a season one read describes is kept in the title
+        # store, and the second read of the same title would ask nobody.
+        for number, user_id in enumerate((first, second), start=1):
+            asyncio.run(distrakt_routes.distrakt_store.add_month_record(user_id, self._month_key(), {
+                "ids": {"trakt": 6 + number, "tmdb": number, "slug": f"show-{number}"},
+                "season": 2, "title": "Show",
                 "network": "HBO", "media": "show",
                 "kind": distrakt_routes.distrakt_store.RecordKind.SEASON_PREMIERE,
             }))
@@ -291,7 +306,7 @@ class RequestingUsersTokenTests(DistraktTestCase):
             recorder = RecordingClient()
             self.sign_in_as(user_id)
             with patch("app.providers.trakt.transport.shared_client", return_value=recorder):
-                self.client.get("/distrakt/fragments/month?year=2026&month=7")
+                self.client.get(self._month_url())
             seen[name] = set(recorder.authorizations)
 
         self.assertEqual(seen["first"], {"Bearer FIRST-TOKEN"})

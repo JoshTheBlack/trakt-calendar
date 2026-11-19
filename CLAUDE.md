@@ -656,8 +656,20 @@ row's and a board row's name, network, year and counts are columns their own
 SELECT adds (`app/metadata/labels.py`): each word from the first service in the
 declared order that states it, the service HOLDING THE ROW'S SEASON naming it,
 and a whole show's counts only from a description that vouches for its season
-list. Nothing falls back to a copy — a frozen month's record is a snapshot, not a
-copy, and keeps its words. A details panel answers from the store first
+list. Nothing falls back to a copy — a frozen month's record is a snapshot of its
+MEMBERSHIP and its words, not a copy: which seasons it premiered, completed or
+gave up on, the counts a verdict was reached on, and what each title was called.
+WHAT A PREMIERE'S SEASON TURNED OUT TO BE — its total, cadence, premiere and
+finale, whether it has started and finished airing — is the store's in EVERY
+standing (no record keeps a copy: `store.SEASON_FACTS`): a month's payload lays
+ONE mapping onto its premieres and the viewer's list before it draws either
+(`live.month_facts`, routes' `_with_season_facts` — this load's answers where it
+has them, `panel.season_summaries` otherwise, in the viewer's totals order), so a
+closed month's first notice prints what is known about each premiere when it is
+drawn. Where neither says, the season is NOT KNOWN (`live.NOT_KNOWN`, flags None,
+`discord_fmt.season_known` False) — never "not started": the list's transitions
+(`lifecycle.advance`, `listed_kind`) move nothing on it, and it is drawn "?/?".
+A details panel answers from the store first
 (`app/metadata/panel.py`), a tracker total and a board season row from the
 season's row. Words a feature's record carries SEED the store only where no
 service states them (`descriptions.seed_words`), and give way to the service's.
