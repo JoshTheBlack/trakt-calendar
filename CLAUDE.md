@@ -823,9 +823,12 @@ whole read naming NONE of the stored titles removes nothing (`_Sink.
 retire_absent`), and a different account linked at a service is never read over
 the stored one. THE TRIGGER is `app/distrakt/history_trigger.py`, PURE ASGI between
 perftrace and after_response: a 200 HTML GET that is not an htmx fragment, for a
-viewer with tracker access that the page's own access check left on the request
-state, calls `start_due`, which starts a check behind the answer unless the
-viewer's in-process quiet time says nothing is owed. MEASURED on a copy of dev,
+viewer with tracker access AND a linked service that keeps a history
+(`has_tracker_identity` — the tracker's own gate is its grant alone, but a pass
+reads a service, and a viewer with none linked has nothing for one to read) that
+the page's own access check left on the request state, calls `start_due`, which
+starts a check behind the answer unless the viewer's in-process quiet time says
+nothing is owed. MEASURED on a copy of dev,
 user 1: Trakt's first read 94 s at the half-budget pace, 122 requests (113 pages,
 26,357 plays); the next pass 1 request, 10 past the gate; cut inside a 38-play
 instant and resumed, nothing missed; Simkl's first pull 2 requests, 2.3 s, 19,354
@@ -885,8 +888,20 @@ the price. `current_state` is a page's read: `history_passes.ensure_current`
 first (waited for; `force` is Refresh and the freeze — a closed month's films are
 never recomputed, so the freeze owes a pass whatever the hour), then the state,
 the viewer's floors applied. `history_sources(settings, user)` is the per-account
-answer to which sources count: the linked services in the viewer's order, then
-the app's own where it holds a show's play. THE FRESH PLAYS (`watch_plays.fresh`)
+answer to which sources count, ALL IN THE VIEWER'S TRACKER ORDER (which may name
+the app's own history — `sources/prefs.py` admits it beside the services, and the
+settings dialog's "which decides" list offers it wherever it counts): the linked
+services, and the app's own history where it holds a show's play OR where the
+account holds the tracker and has linked no service that keeps one — its whole
+record then, so a roster draws instead of answering "Not configured". THE TRACKER
+NEEDS NO LINKED SERVICE: `AuthLevel.DISTRAKT_APPROVED` is the grant alone, and the
+three reveals ask the grant alone; linking ADDS a history read for the viewer.
+WHO IS OFFERED A MARK is ONE predicate, `marks.offered(user_id)` — the grant and
+no identity row at a service that keeps a history (`auth.tracker_access`: a
+withheld link or one whose credential cannot be read still counts; an unlinked
+service's stored plays and a TMDB link do not) — asked by every surface that
+draws a mark control and every mark route; taking back one's own marks is never
+asked it. THE FRESH PLAYS (`watch_plays.fresh`)
 replace the in-memory plays a sync used to hand over: `fresh_plays` reads them,
 keyed as the tracker files their titles, and `lifecycle.reconcile_history`
 writes the questions they raise and clears them IN ONE TRANSACTION
@@ -906,7 +921,14 @@ refused; within SAME_VIEWING_SECONDS of another of the app's own plays of the
 same thing is refused "Already marked" (a service's play nearby is another log),
 read and written inside `history_passes.writing`; an episode's mark is news, a
 film's is not, and a film's words seed the store. Where a mark could instead be
-sent to a linked service is decided there and nowhere else.
+sent to a linked service is decided there and nowhere else. UNMARKING REOPENS:
+every removal of the app's own plays calls `lifecycle.plays_removed` after
+deleting, for the seasons it touched — a COMPLETED record the CURRENT, OPEN month
+filed that is no longer whole by the counting sources (the row's own rule:
+primary count against the verdict's total, the floor applied) goes back onto the
+list by the store's move (`store.migrate_to_user`, without `came_back`: nothing
+came back), a closed month is never touched, and an open question whose episode
+holds no play of any source is closed — the answer says what it did.
 TAKING ONE OFF A MONTH DELETES NO PLAY OF ANY SOURCE: an open month hides the
 plays up to now (`distrakt_month_film_hides.covered_until`, `hide_film`) and a
 later play in the month shows it again; a frozen month edits its own list. A
