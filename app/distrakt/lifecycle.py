@@ -41,6 +41,11 @@ THE LIFE OF A SEASON, and the verb that carries each step:
                           month finished is an offer to start a re-watch, and its
                           finale an offer to record it completed again. See
                           Rewatch for why neither happens by itself.
+  8. THE VIEWER TAKES
+     BACK A MARK          plays_removed(): a completion this month filed on
+                          the app's own plays, no longer whole without them,
+                          goes back onto the list — done, not asked, because
+                          the viewer's own act is what changed it.
 
 A COMPLETED VERDICT CAN BE QUESTIONED FROM THE OTHER DIRECTION TOO, and that one
 is asked rather than acted on. A season is completed on what the services said at
@@ -70,14 +75,15 @@ test can count how many were made.
 """
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from datetime import datetime, timezone
 from typing import NamedTuple
 
 from . import counts, discord_fmt, live, store, watch_history
 from .store import RecordKind
-from .. import db
+from .. import clock, db
 from ..providers.base import ItemKey, parse_item_key
+from ..sources import prefs as source_prefs
 
 # How a reopening asks what a season looks like now: given the stored record and
 # the season number, whatever the provider currently says about it — the same
@@ -403,6 +409,106 @@ async def reopen(user_id: int, placement: Placement, *,
     # columns an update may touch (see store._UPDATABLE_USER_COLUMNS), so the
     # marker just set survives the second write.
     return await follow(user_id, fresh)
+
+
+class Unmarked(NamedTuple):
+    """What taking back some of the app's own plays did to the tracker: the
+    completions withdrawn back onto the viewer's list (`reopened`, the listed
+    records), and the open questions closed because the episode they asked about
+    holds no play any more (`closed`, (key, season) each)."""
+    reopened: list[dict]
+    closed: list[tuple[str, int]]
+
+
+async def plays_removed(user_id: int, seasons: Iterable[tuple[ItemKey | str, int]], *,
+                        settings) -> Unmarked:
+    """The viewer took back some of the app's own plays of `seasons` — an Undo,
+    a play's ✕, a season's marks wiped — and the tracker follows: what the plays
+    made true and no longer is, is withdrawn. Every removal of the app's own plays
+    calls this AFTER deleting, for the seasons it touched; it reads the plays as
+    they now stand.
+
+    A COMPLETION THE CURRENT MONTH FILED, NO LONGER WHOLE, GOES BACK ONTO THE
+    LIST. A mark is news, so a load after the marks that made a season whole files
+    it finished; taking them back without this left the row "completed" on plays
+    that no longer exist, which reads as the Undo not undoing. WHOLE BY THE
+    COUNTING SOURCES, as the row's own count is reached — each source the account
+    counts (watch_history.history_sources, less what it retired), in its order,
+    the first with a number deciding (counts.primary_count) against the total the
+    verdict recorded, the viewer's floor applied — so a season another counted
+    service still holds whole stays finished. The move is the store's own
+    (store.migrate_to_user, which `reopen` makes too): the month's verdict row
+    goes and the season is listed again, under whichever kind it was, the next
+    load correcting the kind from the season's facts. WITHOUT `came_back`: that
+    marker says a season turned out to have MORE episodes, and nothing came back
+    here — the viewer's own record changed.
+
+    ONLY THE CURRENT MONTH, AND ONLY WHILE IT IS OPEN. A closed month's
+    membership is frozen — what it recorded is not a live claim, and a play taken
+    back today must not rewrite what an earlier month settled. An earlier month's
+    completion stays exactly as it is, as the re-watch rules leave it.
+
+    AN OPEN QUESTION ABOUT A PLAY THAT HAS GONE IS CLOSED. A stored question
+    (store.open_prompts) names one episode of a season and is re-judged on every
+    load against the records, never against the plays (standing_questions), so
+    one raised by a mark would go on asking "you watched this — add it?" about a
+    viewing the viewer had just taken back. While the episode it names is still
+    played anywhere the question still stands; once it holds no play of any
+    source, it is closed.
+
+    Returns what it did, so the answer to the removal can say so."""
+    wanted = {(str(key), int(season)) for key, season in seasons}
+    if not wanted:
+        return Unmarked([], [])
+    today = clock.today()
+    month = store.month_key(today.year, today.month)
+    doc = await store.load_month(user_id, month)
+    completed = []
+    if doc is not None and not doc.get("closed"):
+        for key, season in sorted(wanted):
+            found = await store.find_month_record(user_id, month, RecordKind.COMPLETED,
+                                                  parse_item_key(key), season)
+            if found is not None:
+                completed.append(found)
+    prompts = [row for row in await store.open_prompts(user_id)
+               if (str(row["key"]), int(row["season"])) in wanted]
+    if not completed and not prompts:
+        return Unmarked([], [])
+
+    tz = watch_history.viewer_tz(settings)
+    state = await watch_history.load_state(user_id, watch_history.wanted(
+        [*completed, *({"key": str(row["key"]), "ids": row["ids"], "season": row["season"]}
+                       for row in prompts)]))
+    floored = watch_history.apply_history_floor(state, watch_history.history_floors(completed),
+                                                tz)
+    retired = (await source_prefs.load(user_id)).retired_trackers()
+    order = [name for name in await watch_history.history_sources(settings, user_id)
+             if name not in retired]
+    watched = watch_history.watched_map(floored)
+
+    reopened = []
+    for record in completed:
+        key, season = str(record["key"]), int(record["season"])
+        total = int(record.get("total") or 0)
+        per_source = {name: count for name, count
+                      in (watched.get((key, season)) or {}).items() if name in order}
+        if not total or counts.primary_count(per_source, order, total) >= total:
+            continue
+        moved = await store.migrate_to_user(
+            user_id, parse_item_key(key), season, month=month,
+            from_kind=RecordKind.COMPLETED, kind=listed_kind(record))
+        if moved is not None:
+            reopened.append(moved)
+
+    closed = []
+    for row in prompts:
+        key, season = str(row["key"]), int(row["season"])
+        played = watch_history.season_plays(state, key, season)
+        if any(episodes.get(int(row["number"])) for episodes in played.values()):
+            continue
+        await store.close_prompt(user_id, parse_item_key(key), season)
+        closed.append((key, season))
+    return Unmarked(reopened, closed)
 
 
 async def finish_if_done(user_id: int, row: dict,
