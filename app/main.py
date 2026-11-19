@@ -61,10 +61,12 @@ from .calendar import share_routes
 from .distrakt import history_forgetting as distrakt_history_forgetting
 from .distrakt import history_trigger as distrakt_history_trigger
 from .distrakt import routes as distrakt_routes
+from .distrakt import store as distrakt_store
 from .integrations import routes as integrations_routes
 from .media import artwork, logos, posters
 from .metadata import backfill as metadata_backfill
 from .metadata import picture_routes
+from .metadata import refresh as metadata_refresh
 from .ranker import core as ranker_core
 from .ranker import routes as ranker_routes
 from .auth import AuthLevel
@@ -169,6 +171,30 @@ async def _sweep_auth_rows() -> None:
     await anyio.to_thread.run_sync(share_card_cache.sweep, settings.share_card_cache_max_bytes)
 
 
+async def _describe_held_premieres(settings) -> None:
+    """Queue, behind what viewers asked for, the description each premiere
+    season the tracker holds is still owed by a service (in the instance's
+    declared order) — the tracker naming what it holds, the title store deciding
+    what is owed and keeping the heartbeat's queue to a minute of each service's
+    allowance (app/metadata/refresh.py's `queue_owed_seasons`). The next tick's
+    refresh pass describes them.
+
+    HERE, IN THE COMPOSITION ROOT, because the two halves belong to two features
+    that do not import each other this way round: the calendar's heartbeat work
+    (app/calendar/completion.py) must not reach into the tracker.
+
+    MEASURED on a copy of the production database migrated to schema 52: 101
+    premiere records held 100 seasons; the store described 68 and TMDB owed the
+    other 32 (the seasons of months nobody had opened since the title store
+    was built). The first tick queued all 32 — TMDB's minute is 600, so one tick
+    queues them and the next tick's refresh pass describes them — and a second
+    tick queued nothing. A season TMDB answers empty is handed to the next
+    service on a later tick, at that service's pace.
+    """
+    wanted = await distrakt_store.held_premiere_seasons()
+    await metadata_refresh.queue_owed_seasons(settings, wanted, today=clock.today())
+
+
 async def _heartbeat_tick() -> None:
     """One pass of the background maintenance work, each job isolated from the
     others.
@@ -215,6 +241,10 @@ async def _heartbeat_tick() -> None:
         # slow pace (app/calendar/completion.py). A tick runs one job at a time,
         # so one pass at a time.
         lambda: calendar_completion.run(settings),
+        # And beside it, the seasons the tracker holds as premieres that a
+        # service still owes the title store a description of — what a month
+        # nobody opens would otherwise draw as not known for good.
+        lambda: _describe_held_premieres(settings),
     ):
         try:
             await job()

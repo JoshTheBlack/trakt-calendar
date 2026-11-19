@@ -699,6 +699,13 @@ the service has no group of leaves a BARE group carrying the failure
 (`descriptions.plan_failures`) where the service's own id names the title —
 TMDB's — so it becomes an owed group like any sparse listing, backed off and given
 up at five; a service whose own id names no title (Trakt, Simkl) records nothing.
+SO IS A SEASON THE TRACKER HOLDS AS A PREMIERE: the heartbeat hands every viewer's
+held premiere seasons (`distrakt.store.held_premiere_seasons`, one aggregated
+read; the job is app/main.py's, since the calendar's heartbeat work must not
+reach into the tracker) to `refresh.queue_owed_seasons`, which queues the service
+each season's store walk is still owed by (`panel.season_summaries`' `owed`, in
+the declared order) inside the same minute, backing off and giving up at five —
+so a month nobody opens does not draw its premieres as not known for good.
 A HOLDER KEEPS ITS TITLE'S GROUPS (`rows.sweep_unlisted` asks
 `holders.held_keys`); only a service's ceiling clears them. A RE-KEY THAT FINDS A
 FEATURE'S ROW UNDER BOTH KEYS keeps the MORE COMPLETE one — one rank per table,

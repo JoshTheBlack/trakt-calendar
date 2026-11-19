@@ -83,9 +83,22 @@ class HeartbeatTickTests(unittest.TestCase):
              mock.patch.object(main.settings_routes, "maybe_refresh_trakt_token", job("token")), \
              mock.patch.object(main, "_sweep_auth_rows", job("sweep", fail=True)), \
              mock.patch.object(main.calendar_cache, "refresh_months", job("months")), \
-             mock.patch.object(main.calendar_enrich, "run_drain", job("drain")):
+             mock.patch.object(main.calendar_enrich, "run_drain", job("drain")), \
+             mock.patch.object(main, "_describe_held_premieres", job("premieres")):
             asyncio.run(main._heartbeat_tick())
-        self.assertEqual(ran, ["health", "token", "sweep", "months", "drain"])
+        self.assertEqual(ran, ["health", "token", "sweep", "months", "drain", "premieres"])
+
+    def test_the_held_premieres_job_hands_the_trackers_seasons_to_the_title_store(self):
+        """The tracker names what it holds; the title store's queue decides what
+        is owed — the job is the hand-over and nothing else."""
+        held = [object()]
+        queued = mock.AsyncMock(return_value=1)
+        with mock.patch.object(main.distrakt_store, "held_premiere_seasons",
+                               mock.AsyncMock(return_value=held)), \
+             mock.patch.object(main.metadata_refresh, "queue_owed_seasons", queued):
+            asyncio.run(main._describe_held_premieres("SETTINGS"))
+        queued.assert_awaited_once()
+        self.assertEqual(queued.await_args.args, ("SETTINGS", held))
 
 
 class SweepTests(unittest.TestCase):

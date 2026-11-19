@@ -61,6 +61,7 @@ from enum import StrEnum
 from .. import clock, db, metadata
 from ..metadata import descriptions
 from ..metadata import labels as title_labels
+from ..metadata import panel as store_panel
 from ..providers.base import ItemKey, Media, collect_ids, item_key, resolve_key
 
 _MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
@@ -971,18 +972,60 @@ async def stamp_refreshed(user_id: int, month_key: str) -> None:
 
 
 def frozen_shows(doc: dict) -> list[dict]:
-    """LIVE SHOW SHAPE list for a CLOSED month, straight from its records — NO
-    provider call. A record carries what the MONTH decided (which seasons it
-    announced, completed or gave up on, and the counts a verdict was reached
+    """A month's records as shows, straight from its document — NO provider call
+    and nothing laid on. A record carries what the MONTH decided (which seasons
+    it announced, completed or gave up on, and the counts a verdict was reached
     on) and no copy of a season's air dates, cadence or airing flags: those are
     facts about the show, the title store's in every standing (see
-    SEASON_FACTS), and a show here has none until a reader lays them on."""
+    SEASON_FACTS), and the month's payload lays them on as it draws
+    (live.month_facts)."""
     return [dict(rec) for rec in doc.get("shows") or []]
 
 
 # ---------------------------------------------------------------------------
 # month records — what a month announced, and what it settled
 # ---------------------------------------------------------------------------
+
+async def held_premiere_seasons() -> list[store_panel.SeasonWanted]:
+    """Every season any month of any viewer holds as a PREMIERE, once each, as
+    the title store names it — newest month first — for the heartbeat to have
+    described (app/metadata/refresh.py's `queue_owed_seasons`).
+
+    THE TRACKER SAYS WHAT IT HOLDS; THE TITLE STORE DECIDES WHAT IS OWED. A
+    premiere's facts are drawn from the store in every standing, and a season
+    gets there when something reads it — so a month nobody opens would draw its
+    premieres as not known for good. Which of these seasons a service still owes
+    a description of is the store's walk, not a rule of the tracker's.
+
+    ONE AGGREGATED READ ON A WORKER THREAD, the seasons and the SeasonWanted
+    built from them there too: a row a step wins the interpreter lock back at
+    every step, and every viewer's every month is read. A season held by two
+    viewers, or on two months, is one season, its ids each column's any stated
+    value (a record's ids are its title's, so they agree where both state one).
+    """
+    id_columns = list(ID_COLUMNS)
+    picked = ", ".join(f"MAX({column}) AS {column}" for column in id_columns)
+    row = ", ".join(("media", "match_source", "match_id", "season", *id_columns))
+    kinds = sorted(str(kind) for kind in PREMIERE_KINDS)
+    sql = (f"SELECT json_group_array(json_array({row})) FROM ("
+           f"SELECT media, match_source, match_id, season, {picked} "
+           "FROM distrakt_month_records "
+           f"WHERE kind IN ({', '.join('?' * len(kinds))}) AND media = ? AND season IS NOT NULL "
+           "GROUP BY media, match_source, match_id, season ORDER BY MAX(month) DESC)")
+
+    def _read(conn) -> list[store_panel.SeasonWanted]:
+        (found,) = conn.execute(sql, (*kinds, str(Media.SHOW))).fetchone()
+        out = []
+        for media, match_source, match_id, season, *ids in json.loads(found):
+            out.append(store_panel.SeasonWanted(
+                item_key(media, match_source, match_id), str(media),
+                collect_ids({ID_COLUMNS[column]: value
+                             for column, value in zip(id_columns, ids)}),
+                int(season)))
+        return out
+
+    return await db.run(_read)
+
 
 async def month_records(user_id: int, month: str,
                         kinds: Iterable[RecordKind | str] | None = None) -> list[dict]:

@@ -741,6 +741,38 @@ class RecordIdentityTests(unittest.TestCase):
         self.assertEqual((rec["match_source"], rec["match_id"]), ("tmdb", "7"))
 
 
+class HeldPremiereSeasonsTests(DistraktTestCase):
+    """What the heartbeat hands the title store to have described: every season
+    any viewer's month holds as a premiere, once."""
+
+    async def test_it_names_premieres_alone_across_viewers_once_each(self):
+        other = await make_user("second")
+        now, earlier = month_back(0), month_back(2)
+        # Two viewers and two months holding one season; its ids, one each.
+        await distrakt.add_month_record(self.user_id, earlier, a_record(
+            900, season=2, kind=distrakt.RecordKind.SEASON_PREMIERE))
+        await distrakt.add_month_record(other, now, a_record(
+            900, season=2, kind=distrakt.RecordKind.SEASON_PREMIERE,
+            ids={"tmdb": 900, "trakt": 77}))
+        await distrakt.add_month_record(other, now, a_record(901))
+        # Not premieres: a verdict and a season on a viewer's own list.
+        await distrakt.add_month_record(self.user_id, now, a_record(
+            902, kind=distrakt.RecordKind.COMPLETED, watched=8, total=8))
+        await distrakt.add_user_record(self.user_id, a_record(
+            903, kind=distrakt.RecordKind.KEEPUP))
+
+        held = await store.held_premiere_seasons()
+
+        self.assertEqual(sorted((item.title_key, item.season) for item in held),
+                         [("show:tmdb:900", 2), ("show:tmdb:901", 1)])
+        season_two, = [item for item in held if item.title_key == "show:tmdb:900"]
+        self.assertEqual(season_two.media, "show")
+        self.assertEqual(season_two.ids, {"tmdb": 900, "trakt": 77})
+
+    async def test_a_tracker_holding_nothing_names_nothing(self):
+        self.assertEqual(await store.held_premiere_seasons(), [])
+
+
 class StoredIdentityTests(DistraktTestCase):
     def setUp(self):
         self.month = month_back(0)
