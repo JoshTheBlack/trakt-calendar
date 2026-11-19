@@ -68,12 +68,17 @@ Play = providers.HistoryPlay
 
 
 class Written(NamedTuple):
-    """What a write did: plays inserted, rewritten and removed, and how many of
-    them it marked fresh."""
+    """What a write did: plays inserted, rewritten and removed, how many of them
+    it marked fresh — and the play ids of exactly the plays it INSERTED
+    (`inserted_ids`), in the order given, never one that was already stored. A
+    mark's Undo takes back what its press added and nothing it found there: the
+    same mark pressed twice inserts nothing the second time, and so has nothing
+    to undo."""
     inserted: int = 0
     updated: int = 0
     removed: int = 0
     fresh: int = 0
+    inserted_ids: tuple[str, ...] = ()
 
     def __add__(self, other: "Written") -> "Written":  # type: ignore[override]
         return Written(*(mine + theirs for mine, theirs in zip(self, other)))
@@ -339,7 +344,7 @@ def _apply(conn: db.Connection, planned: _Planned, *, user_id: int, source: str)
         conn.execute(_UPDATE_SQL, {"rows": json.dumps(planned.updates)})
     planned.registration.apply(conn)
     return Written(len(planned.inserts), len(planned.updates), len(planned.removes),
-                   planned.fresh)
+                   planned.fresh, tuple(str(row[0]) for row in planned.inserts))
 
 
 async def _write_turn(user_id: int, source: str, plays: list[Play], *, news: bool,
@@ -489,22 +494,87 @@ class NotHeldHere(ValueError):
     from its service, which no removal here could make stick."""
 
 
-async def remove_held(user_id: int, source: str, title_key: str, watched_at: int) -> int:
-    """Delete the plays `source` holds of one title at one instant, and say how
-    many went — the viewer taking back a play they made here.
-
-    ONLY A SOURCE THE APP HOLDS ALONE (`readable_back` false: the app's own
-    plays, `providers.LOCAL_HISTORY`). A service's play is that service's record
-    and its next pass would read it straight back, so asking to remove one is
-    refused (NotHeldHere) rather than quietly undone later. ONE STATEMENT in the
-    writer's turn, by the viewer, the source, the title and the instant — so a row
-    re-filed meanwhile by a re-key is still the title's, and nothing of another
-    viewer's or another source's can be named."""
+def _refuse_unless_held(source: str) -> None:
+    """Refuse a removal of `source`'s plays unless the app holds them ALONE
+    (`readable_back` false: the app's own plays, `providers.LOCAL_HISTORY`). A
+    service's play is that service's record and its next pass would read it
+    straight back, so asking to remove one is refused (NotHeldHere) rather than
+    quietly undone later."""
     if providers.history_source(source).declared.readable_back:
         raise NotHeldHere(f"{source}'s plays are read back from {source}")
-    result = await db.execute(
-        "DELETE FROM watch_plays WHERE user_id = ? AND source = ? AND title_key = ? "
-        "AND watched_at = ?", (int(user_id), str(source), str(title_key), int(watched_at)))
+
+
+# One of the app's own plays, by everything that names it. `IS` because a
+# film's season and number are NULL, and a film named is a film's play only.
+_REMOVE_DATED_SQL = ("DELETE FROM watch_plays WHERE user_id = ? AND source = ? "
+                     "AND title_key = ? AND season IS ? AND number IS ? AND watched_at = ?")
+_REMOVE_UNDATED_SQL = ("DELETE FROM watch_plays WHERE user_id = ? AND source = ? "
+                       "AND title_key = ? AND season IS ? AND number IS ? "
+                       "AND watched_at IS NULL AND play_id = ?")
+
+
+async def remove_held(user_id: int, source: str, title_key: str, watched_at: int | None, *,
+                      season: int | None = None, number: int | None = None,
+                      play_id: str | None = None) -> int:
+    """Delete ONE play `source` holds — the viewer taking back a play they made
+    here — and say how many went (0 where it had gone already).
+
+    WHAT NAMES IT: the viewer, the source, the title, the episode (`season` and
+    `number`; neither, for a film) and the instant. Two episodes watched in one
+    go share an instant — a catch-up stamps every episode with one — so the
+    episode is part of the name, and a film's call (no episode) names a film's
+    play only. A play with NO DATE has no instant to be named by: `watched_at`
+    None, and its `play_id` names it — a source spells one undated play per
+    episode, so the id is the play (refused without one, never read as "every
+    undated play of the title").
+
+    ONLY A SOURCE THE APP HOLDS ALONE (`_refuse_unless_held`). ONE STATEMENT in
+    the writer's turn, by everything above — so a row re-filed meanwhile by a
+    re-key is still the title's, and nothing of another viewer's, another
+    source's or another episode's can be named."""
+    _refuse_unless_held(source)
+    named = (int(user_id), str(source), str(title_key),
+             None if season is None else int(season), None if number is None else int(number))
+    if watched_at is None:
+        if not play_id:
+            raise ValueError("a play with no date is named by its play id")
+        result = await db.execute(_REMOVE_UNDATED_SQL, (*named, str(play_id)))
+    else:
+        result = await db.execute(_REMOVE_DATED_SQL, (*named, int(watched_at)))
+    return int(result.rowcount or 0)
+
+
+# A season's plays of one source, for one viewer: the (user_id, title_key,
+# season) index's three columns, then the source.
+_SEASON_WHERE = "WHERE user_id = ? AND title_key = ? AND season = ? AND source = ?"
+
+
+async def count_held_season(user_id: int, source: str, title_key: str, season: int) -> int:
+    """How many plays `source` holds of one season of a title for `user_id` —
+    the number a removal of them all asks the viewer to confirm, and what the
+    confirming press checks is still true (app/auth/second_press.py)."""
+    _refuse_unless_held(source)
+
+    def read(conn: db.Connection) -> int:
+        (found,) = conn.execute(f"SELECT COUNT(*) FROM watch_plays {_SEASON_WHERE}", (
+            int(user_id), str(title_key), int(season), str(source))).fetchone()
+        return int(found)
+    return await db.run(read)
+
+
+async def remove_held_season(user_id: int, source: str, title_key: str, season: int) -> int:
+    """Delete every play `source` holds of one season of a title for `user_id`,
+    and say how many went — the viewer clearing their own marks of a season.
+
+    ONLY A SOURCE THE APP HOLDS ALONE (`_refuse_unless_held`), so a service's
+    plays of the same season are never touched. ONE STATEMENT, however many: a
+    season is at most a few dozen plays a viewing, never a history, so it needs
+    no turns (`forget` takes a whole source in turns). Who may call it is the
+    caller's question — a removal of history is the viewer's own act, confirmed
+    with the count `count_held_season` read."""
+    _refuse_unless_held(source)
+    result = await db.execute(f"DELETE FROM watch_plays {_SEASON_WHERE}", (
+        int(user_id), str(title_key), int(season), str(source)))
     return int(result.rowcount or 0)
 
 
@@ -646,6 +716,101 @@ def clear_fresh(conn: db.Connection, rowids: Iterable[int]) -> None:
     wanted = sorted({int(rowid) for rowid in rowids})
     if wanted:
         conn.execute(_CLEAR_FRESH_SQL, (json.dumps(wanted),))
+
+
+# ---------------------------------------------------------------------------
+# a viewer's recent viewings, newest first, a page at a time
+# ---------------------------------------------------------------------------
+
+class Recent(NamedTuple):
+    """One dated play as the recent-viewings list draws it. Its REFERENCE is
+    (`source`, `play_id`) — the table's own unique key for the viewer — and
+    never the row's rowid: watch_plays has no INTEGER PRIMARY KEY, so VACUUM
+    renumbers its rowids, and a pass's `replace_titles` deletes and re-inserts a
+    title's plays under new ones. A choice posted as a rowid could come back
+    naming another play, or nobody's; a play id names the same play for as long
+    as it exists (`viewed`)."""
+    source: str
+    play_id: str
+    media: str
+    title_key: str
+    season: int | None
+    number: int | None
+    watched_at: int
+
+
+class Cursor(NamedTuple):
+    """Where the next page starts: just older than the last play drawn. The
+    rowid is a TIE-BREAK between plays of one instant and nothing more — a
+    cursor lives for one scroll, and its worst case, a pass re-inserting plays
+    mid-scroll under new rowids, is a viewing drawn twice in the list, never a
+    wrong write, since a choice is posted by reference."""
+    watched_at: int
+    rowid: int
+
+
+class RecentPage(NamedTuple):
+    """One page of `recent`: its plays, newest first, and the cursor of the
+    page after it (None: this is the oldest)."""
+    plays: list[Recent]
+    after: Cursor | None
+
+
+# THE SHAPE A (user_id, watched_at) INDEX SERVES WITH NO SORT: equality on the
+# viewer, a range on the instant — the index's entries end with the rowid, so the
+# cursor's (watched_at, rowid) and the order are both the index's own — and the
+# sources filtered row by row. Without the index it is the same answer, the
+# planner sorting one viewer's plays instead (MEASURED on a copy of dev, 45,779
+# dated plays: about 10 ms a page). A page fetches one row more than it draws, to
+# know whether another follows.
+_RECENT_SQL = (
+    "SELECT rowid, source, play_id, media, title_key, season, number, watched_at "
+    "FROM watch_plays WHERE user_id = :user "
+    "AND source IN (SELECT value FROM json_each(:sources)) AND watched_at IS NOT NULL{after} "
+    "ORDER BY watched_at DESC, rowid DESC LIMIT :limit")
+_RECENT_FIRST_SQL = _RECENT_SQL.format(after="")
+_RECENT_AFTER_SQL = _RECENT_SQL.format(after=" AND (watched_at, rowid) < (:at, :rowid)")
+
+
+def recent(conn: db.Connection, user_id: int, sources: Iterable[str], *,
+           after: Cursor | None, limit: int) -> RecentPage:
+    """`user_id`'s DATED plays of `sources`, newest first, `limit` at a time —
+    the first page with `after` None, each later one from the page before's
+    cursor. ONE STATEMENT a page, keyset-paged — never an offset, which reads
+    every play it skips and shifts by one whenever a play arrives above it: a
+    play added while the viewer scrolls lands where its instant puts it, above
+    the cursor or in a page still to come, so no page repeats a play or skips
+    one. A play with no date has no place in an order by time and is not
+    listed. Inside the caller's read (db.run)."""
+    wanted = sorted({str(source) for source in sources})
+    if not wanted or limit <= 0:
+        return RecentPage([], None)
+    params: dict[str, Any] = {"user": int(user_id), "sources": json.dumps(wanted),
+                              "limit": int(limit) + 1}
+    sql = _RECENT_FIRST_SQL
+    if after is not None:
+        sql = _RECENT_AFTER_SQL
+        params.update(at=int(after.watched_at), rowid=int(after.rowid))
+    rows = [tuple(row) for row in conn.execute(sql, params).fetchall()]
+    drawn = rows[:limit]
+    last = drawn[-1] if len(rows) > limit else None
+    return RecentPage([Recent(*row[1:]) for row in drawn],
+                      None if last is None else Cursor(int(last[7]), int(last[0])))
+
+
+_VIEWED_SQL = ("SELECT source, play_id, media, title_key, season, number, watched_at "
+               "FROM watch_plays WHERE user_id = ? AND source = ? AND play_id = ? "
+               "AND watched_at IS NOT NULL")
+
+
+def viewed(conn: db.Connection, user_id: int, source: str, play_id: str) -> Recent | None:
+    """The dated play `(source, play_id)` names FOR `user_id` — what a choice
+    from `recent` posted, read back — or None: gone since it was drawn, undated,
+    or ANOTHER VIEWER'S. The viewer is part of the key, so a reference copied
+    from someone else's list names nothing here; a caller answers None by asking
+    again, never by guessing which play was meant."""
+    row = conn.execute(_VIEWED_SQL, (int(user_id), str(source), str(play_id))).fetchone()
+    return None if row is None else Recent(*tuple(row))
 
 
 _SOURCE_READ_SQL = ("SELECT json_group_array(json_object('play_id', play_id, 'media', media, "

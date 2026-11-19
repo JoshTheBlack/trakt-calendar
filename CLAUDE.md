@@ -711,10 +711,21 @@ own id for the title (`own_id`, NULL for a source with none), and the date
 (NULL is "day unknown": `plays.known_date` is the ONE place a source's placeholder
 becomes no date, by what the source declares). `upsert` and `replace_titles` (a
 title's plays for one source made exactly these, by own id) are the writes; a
-sweep, a mark and a scrobble are callers. The one delete a viewer makes of a
-single play is `remove_held` — the details panel's ✕, by title and instant —
-and it refuses any source whose plays are read back from its service
-(`readable_back`): only the app's own may be taken back here. Both register every title through
+sweep, a mark and a scrobble are callers; a write's result names the play ids it
+INSERTED (`Written.inserted_ids`), never one already stored, so an Undo takes back
+what its press added and nothing it found. A viewer takes back the app's own plays
+by two deletes, each one statement: ONE PLAY (`remove_held`) named by the title,
+the episode and the instant — two episodes a catch-up stamped with one instant are
+two plays, and a film's call names a film's play only — or, undated, by its play
+id; and A SEASON (`remove_held_season`, with `count_held_season` the number the
+two-press question confirms). Both refuse any source whose plays are read back
+from its service (`readable_back`): only the app's own may be taken back here.
+THE RECENT VIEWINGS (`plays.recent`) are a viewer's DATED plays of the sources
+handed in, newest first, keyset-paged on (watched_at, rowid) in one statement the
+(user_id, watched_at) index serves with no sort; each play is referenced by
+(source, play_id), its unique key, and read back by `plays.viewed`, which names
+nothing of another viewer's — never by rowid, which VACUUM and a title's
+`replace_titles` renumber, so the rowid is only the cursor's tie-break. Both writes register every title through
 `metadata.plan_registering` — a play the service named by its own id files where
 the store files that ENTRY (`Registering.entry`, the listing rule: shared ids
 naming another title taught to neither) and its entry is filed in `service_ids`
