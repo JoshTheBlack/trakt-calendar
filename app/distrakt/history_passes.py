@@ -23,7 +23,9 @@ FIRST pass finishes, the tracker reads that source from the tables the plays
 replace. The plays' own writer relies on this: it decides what to write OUTSIDE
 the writer queue and takes no turn when nothing would change
 (app/metadata/plays.py's `_write_turn`), which is sound only while nothing else
-writes the same viewer's plays from the same source in between.
+writes the same viewer's plays from the same source in between. The writes no
+pass makes — the app's own plays, marked, undone and deleted here — hold the
+same rule through a writer lock of their own (`writing`).
 
 AT MOST HOURLY, AND NEVER WITHOUT A VISIT (the owner's cadence, and Simkl's rule
 that no client polls on a timer nobody's visit started). `watch_sweeps.passed_at`
@@ -381,6 +383,9 @@ class _State:
         self.forgetting: set[tuple[int, str]] = set()
         # Each viewer's long reads, running or lately ended (`Progress`).
         self.progress: dict[tuple[int, str], Progress] = {}
+        # The writes of a (viewer, source) that no pass makes, one at a time
+        # (`writing`) — present only while one holds or waits.
+        self.writers: dict[tuple[int, str], _Writer] = {}
 
     def prune(self, now: float) -> None:
         for key in [key for key, at in self.failed.items() if at + RETRY_SECONDS <= now]:
@@ -466,17 +471,61 @@ async def stop(user_id: int, source: str) -> None:
                 source, running.mode, user_id)
 
 
+class _Writer:
+    """One (viewer, source)'s writer lock, and how many hold it or wait for it."""
+
+    def __init__(self) -> None:
+        self.lock = asyncio.Lock()
+        self.users = 0
+
+
+@contextlib.asynccontextmanager
+async def writing(user_id: int, source: str) -> AsyncIterator[None]:
+    """Hold `user_id`'s `source` for one write of its plays that no pass makes —
+    a mark, an undo, a play's ✕, a season's marks wiped, a forget — so each runs
+    alone: a second waits for the first to have written.
+
+    WHY THERE MUST BE ONE. The plays' writer decides what to write OUTSIDE the
+    writer queue and takes no turn at all when nothing would change
+    (app/metadata/plays.py's `_write_turn`), which is sound only while one
+    writer at a time writes a viewer's plays from one source — a pass has that
+    from `_running`, and the app's own plays have no pass. A mark also READS
+    before it writes (is there a play of this episode within the hour?), and
+    two marks pressed together would each read the other absent and both write.
+    Held in the event loop, like every pass's own: one process writes.
+
+    BOUNDED: an entry exists only while somebody holds or waits for it, and goes
+    as the last one lets go — a process runs for weeks, and a lock per viewer
+    and source that ever wrote would be held for all of them."""
+    state = _state()
+    key = (user_id, source)
+    writer = state.writers.get(key)
+    if writer is None:
+        writer = state.writers[key] = _Writer()
+    writer.users += 1
+    try:
+        async with writer.lock:
+            yield
+    finally:
+        writer.users -= 1
+        if not writer.users and state.writers.get(key) is writer:
+            del state.writers[key]
+
+
 @contextlib.asynccontextmanager
 async def forgetting(user_id: int, source: str) -> AsyncIterator[None]:
     """Hold `user_id`'s `source` for a delete of its history: any pass running is
     stopped first, and none starts — no page's, no Refresh's, no title re-read —
-    until the block is done. In process, like every pass's own lock."""
+    until the block is done, and its writer is held (`writing`), so no mark or
+    undo of the app's own plays writes while they are being deleted. In process,
+    like every pass's own lock."""
     state = _state()
     key = (user_id, source)
     state.forgetting.add(key)
     try:
         await stop(user_id, source)
-        yield
+        async with writing(user_id, source):
+            yield
     finally:
         state.forgetting.discard(key)
         state.failed.pop(key, None)

@@ -789,7 +789,10 @@ pass made whatever the hour; news, and it moves no clock. ONE PASS AT
 A TIME PER (viewer, source) (`_running`), the title re-read included — the plays
 writer's no-turn-when-unchanged shortcut decides outside the writer queue and
 relies on it; a second visit joins a NEWS pass and never waits for a FIRST or
-WHOLE one. A LIBRARY READ IS WHERE REMOVAL MARKS LEARN WHAT A LIBRARY HOLDS
+WHOLE one. THE WRITES NO PASS MAKES — the app's own plays marked, undone, a
+play's ✕, a forget — hold the same rule through ONE per-(viewer, source) writer
+lock (`history_passes.writing`, held in process only while somebody holds or
+waits for it; `forgetting` takes it too). A LIBRARY READ IS WHERE REMOVAL MARKS LEARN WHAT A LIBRARY HOLDS
 (`HistorySink.listed` into app/distrakt/removals.py): titles a delta names clear
 their mark, and the ids-only listing of the whole library also marks. A PASS SPENDS AT
 MOST HALF A PERSON'S TRAKT READS (`trakt/history.py`'s pass pacer, half of

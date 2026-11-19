@@ -3406,7 +3406,10 @@ async def api_distrakt_remove_play(request: Request):
     at = watch_history.watched_at_epoch(str(data.get("at") or ""))
     if key.media != Media.MOVIE or at is None:
         return details_panel.gap(request, "That play is no longer here.")
-    removed = await stored_plays.remove_held(user_id, providers.LOCAL_HISTORY, str(key), at)
+    # Held like every write of the app's own plays (history_passes.writing).
+    async with history_passes.writing(user_id, providers.LOCAL_HISTORY):
+        removed = await stored_plays.remove_held(user_id, providers.LOCAL_HISTORY, str(key),
+                                                 at)
     logger.info("tracker: user %s removed %d play(s) of %s at %s by hand", user_id, removed,
                 key, at)
     known = await title_identity.known(str(key))
