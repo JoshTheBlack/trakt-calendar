@@ -5,8 +5,8 @@ THE PLAYS ARE STORED ELSEWHERE AND KEPT CURRENT ELSEWHERE. Every play a source
 reports is a row of `watch_plays` (app/metadata/plays.py), and a source's rows
 are kept current by its own pass, started by the viewer's visits and at most
 hourly (app/distrakt/history_passes.py). This module reads them — it makes no
-call to any service and writes no play a service reported. Its one write of a
-play is the app's own: a film the viewer says they watched (`record_film`).
+call to any service and writes no play. The app's own plays — an episode or a
+film the viewer marks watched here — are written by app/distrakt/marks.py.
 
 THE STATE IS ONE SHAPE FOR EVERY READER, built per request for the titles the
 caller names (`load_state`), never stored:
@@ -84,7 +84,6 @@ from __future__ import annotations
 
 import json
 import logging
-import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import date, datetime, timedelta, timezone
 from typing import NamedTuple
@@ -93,8 +92,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from . import arrival, counts, film_snapshots, history_passes, naming, store
 from .store import ID_COLUMNS, record_key
 from .. import db, providers
-from ..metadata import (descriptions, identity as title_identity, labels,
-                        plays as stored_plays)
+from ..metadata import identity as title_identity, labels, plays as stored_plays
 from ..perftrace import span
 from ..providers.base import ItemKey, Media, collect_ids, parse_item_key
 from ..sources import prefs as source_prefs
@@ -1560,45 +1558,9 @@ async def refresh_title(settings, user_id: int, record: dict) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
-# the app's own plays: films the viewer adds by hand
+# a film taken off a month — the app's own plays are marked through
+# app/distrakt/marks.py
 # ---------------------------------------------------------------------------
-
-def _hand_play_id(key: str, watched_at: int) -> str:
-    """A hand-added play's id: a name-based UUID of the film's key and the
-    instant, so one film on one instant is one play however often it is added
-    (`record_film`)."""
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"distrakt-hand-play:{key}@{int(watched_at)}"))
-
-
-async def record_film(user_id: int, key: str, ids: Mapping, watched_at: int, *,
-                      title: str = "", year=None) -> None:
-    """A film the viewer says they watched at `watched_at` (epoch seconds UTC),
-    stored as a play of the app's OWN history — which no service holds, so it is
-    never filed as one: a film added here and filed as Trakt's would be counted
-    by Trakt's rules and vanish the moment Trakt's history was read again.
-
-    THE PLAY'S ID IS THE FILM AND ITS INSTANT (`_hand_play_id`), so the same
-    film added on two days is two viewings, and added again on the same day —
-    taken off a month and put back, or a second press — is the same play rather
-    than a second line of the panel's list. Every hand add is filed at noon of its
-    day, so two adds on one day were always one viewing by SAME_VIEWING_SECONDS;
-    a fresh id each time only drew it twice. A backup restored twice is still one
-    play (the id is the play).
-    The title is registered through the store's one way in, like every writer of
-    plays, and the words the add found it by (`title`, `year`) SEED the store
-    where no service states them yet (descriptions.seed_words) — a month's films
-    are drawn in the store's words, and a film nobody has described would
-    otherwise draw nameless until it is. It is NEWS for nothing: the tracker
-    raises no question about a film."""
-    ids = collect_ids(ids or {})
-    play = stored_plays.Play(_hand_play_id(key, watched_at), "movie", int(watched_at),
-                             ids=ids, title_key=str(key))
-    await stored_plays.upsert(user_id, providers.LOCAL_HISTORY, [play], news=False)
-    if title or year not in (None, ""):
-        now = db.now()
-        await db.transaction(lambda conn: descriptions.seed_words(
-            conn, "movie", ids, title=title, year=year, now=now))
-
 
 async def hide_film(user_id: int, key: str, month: str) -> None:
     """Take a film off an open month's films: every play of it in that month up

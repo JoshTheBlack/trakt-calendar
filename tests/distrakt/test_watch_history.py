@@ -30,7 +30,7 @@ from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from app import db, providers
-from app.distrakt import watch_history as wh
+from app.distrakt import marks, watch_history as wh
 from app.providers.base import parse_item_key
 from tests.support import (mark_swept, migrated_db, store_film_play, store_watches)
 
@@ -391,10 +391,15 @@ class FreshPlaysRaiseTheirQuestionsOnceTests(WatchStateTestCase):
         self.assertEqual((await wh.fresh_plays(self.user_id, [])).rowids, [])
 
 
+async def _add_film(user_id: int, key: str, ids: dict, at: str):
+    """A film added by hand, as the tracker's add-a-film files it."""
+    return await marks.mark(user_id, marks.Film(key, ids), marks.At(wh.watched_at_epoch(at)),
+                            settings=None)
+
+
 class TheAppsOwnFilmsTests(WatchStateTestCase):
     async def test_a_film_added_by_hand_is_the_apps_own_play(self):
-        await wh.record_film(self.user_id, MOVIE(603), {"tmdb": 603},
-                             wh.watched_at_epoch("2026-07-04T12:00:00Z"))
+        await _add_film(self.user_id, MOVIE(603), {"tmdb": 603}, "2026-07-04T12:00:00Z")
         rows = await db.fetch_all("SELECT source, own_id, fresh FROM watch_plays "
                                   "WHERE user_id = ?", (self.user_id,))
         self.assertEqual([tuple(row) for row in rows], [(providers.LOCAL_HISTORY, None, 0)])
@@ -403,8 +408,7 @@ class TheAppsOwnFilmsTests(WatchStateTestCase):
 
     async def test_adding_the_same_film_on_two_days_is_two_viewings(self):
         for day in ("2026-07-04", "2026-07-05"):
-            await wh.record_film(self.user_id, MOVIE(603), {"tmdb": 603},
-                                 wh.watched_at_epoch(f"{day}T12:00:00Z"))
+            await _add_film(self.user_id, MOVIE(603), {"tmdb": 603}, f"{day}T12:00:00Z")
         self.assertEqual(await db.fetch_value(
             "SELECT COUNT(*) FROM watch_plays WHERE user_id = ?", (self.user_id,)), 2)
 
@@ -412,15 +416,13 @@ class TheAppsOwnFilmsTests(WatchStateTestCase):
         """Taken off a month and put back, or pressed twice: one play, not a
         second line in the panel's list."""
         for _ in range(2):
-            await wh.record_film(self.user_id, MOVIE(603), {"tmdb": 603},
-                                 wh.watched_at_epoch("2026-07-04T12:00:00Z"))
+            await _add_film(self.user_id, MOVIE(603), {"tmdb": 603}, "2026-07-04T12:00:00Z")
         self.assertEqual(await db.fetch_value(
             "SELECT COUNT(*) FROM watch_plays WHERE user_id = ?", (self.user_id,)), 1)
 
     async def test_hiding_a_film_deletes_no_play_of_any_source(self):
         await store_film_play(self.user_id, MOVIE(603), "2026-07-04T20:00:00Z")
-        await wh.record_film(self.user_id, MOVIE(603), {"tmdb": 603},
-                             wh.watched_at_epoch("2026-07-05T12:00:00Z"))
+        await _add_film(self.user_id, MOVIE(603), {"tmdb": 603}, "2026-07-05T12:00:00Z")
         await wh.hide_film(self.user_id, MOVIE(603), "2026-07")
         self.assertEqual(await wh.films_in_month(self.user_id, "2026-07", UTC), [])
         self.assertEqual(await db.fetch_value(

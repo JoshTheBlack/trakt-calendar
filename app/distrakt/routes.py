@@ -32,7 +32,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 from . import (arrival, backfill, counts, discord_fmt, episode_progress, film_snapshots,
                history_forgetting,
-               history_passes, lifecycle, live, post_memo, prefs, rollover, slug_repair, tracker_settings,
+               history_passes, lifecycle, live, marks, post_memo, prefs, rollover, slug_repair, tracker_settings,
                unsettled, watch_history, watchlist_writes)
 # The data layer is reached through this package's own public surface, the same
 # names an outside caller uses, rather than through the six modules those names
@@ -3266,12 +3266,14 @@ async def api_distrakt_add_movie(request: Request):
         # The film named no shared id, so there is no identity to file the play
         # under — see app/providers/base.py's MATCH_SOURCES.
         return _month_refusal(request, "That film has no id the tracker can file it under.")
-    # A PLAY OF THE APP'S OWN HISTORY, never a service's (watch_history.record_film
-    # says why). Midday UTC of the day chosen, so the day reads the same in every
-    # zone a viewer can be in.
-    noon = datetime(watched_on.year, watched_on.month, watched_on.day, 12, tzinfo=timezone.utc)
-    await watch_history.record_film(user_id, film_key, ids, int(noon.timestamp()),
-                                    title=pick.title, year=pick.year)
+    # A PLAY OF THE APP'S OWN HISTORY, never a service's — a film filed as
+    # Trakt's would be counted by Trakt's rules and vanish the moment Trakt's
+    # history was read again — made as every mark is (marks.mark), on the day
+    # chosen (marks.day_instant says how a day becomes an instant). Added again
+    # for the same day it is the same play, refused as already marked: the add
+    # still answers, and a film taken off the month comes back below.
+    await marks.mark(user_id, marks.Film(film_key, ids), marks.On(watched_on),
+                     settings=settings, title=pick.title, year=pick.year)
     filed = distrakt_store.month_key(watched_on.year, watched_on.month)
     # A FILM TAKEN OFF THAT MONTH AND ADDED BACK BY HAND IS BACK: the viewer has
     # just said it was watched then, which is the opposite of the removal.
@@ -3385,7 +3387,7 @@ async def api_distrakt_remove_play(request: Request):
     THE APP'S OWN PLAYS ONLY (metadata.plays.remove_held refuses any other): a
     service's play is that service's record, read back on its next pass, so it is
     corrected there. THE PLAY IS NAMED BY ITS FILM AND ITS INSTANT, which is how a
-    hand-added play is named (watch_history.record_film), and the delete is the
+    hand-added play is named (marks.play_id), and the delete is the
     viewer's own rows alone, so a hand-spelled request can remove nothing but
     this viewer's own hand-added play.
 

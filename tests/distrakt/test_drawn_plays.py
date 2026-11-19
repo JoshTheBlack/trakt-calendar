@@ -22,7 +22,7 @@ from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from app.config import Settings
-from app.distrakt import episode_progress, watch_history as wh
+from app.distrakt import episode_progress, marks, watch_history as wh
 from app.metadata import plays as stored_plays
 from app.providers.base import ItemKey, entry_play_id
 from app.providers.simkl import transport as simkl_transport
@@ -365,8 +365,8 @@ class TakingBackAPlayMadeHereTests(_DetailsRouteTestCase):
         super().setUp()
         asyncio.run(_plays(self.user_id, "trakt", FILM_KEY,
                            [("f1", None, None, "2013-11-21T01:17:00Z")], own="41"))
-        asyncio.run(wh.record_film(self.user_id, FILM_KEY, {"tmdb": 555},
-                                   _epoch("2026-02-01T12:00:00Z")))
+        asyncio.run(marks.mark(self.user_id, marks.Film(FILM_KEY, {"tmdb": 555}),
+                               marks.At(_epoch("2026-02-01T12:00:00Z")), settings=None))
 
     def _panel(self) -> str:
         with patch.object(trakt_transport, "shared_client",

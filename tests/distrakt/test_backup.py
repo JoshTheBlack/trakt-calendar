@@ -27,7 +27,7 @@ from fastapi.testclient import TestClient
 from app import auth, clock, db, distrakt, metadata
 from app.calendar import share_highlights
 from app.providers.base import ItemKey
-from app.distrakt import backup
+from app.distrakt import backup, marks
 from app.distrakt import store as tracker_store
 from app.distrakt import watch_history as wh
 from app.metadata import plays as stored_plays
@@ -72,8 +72,8 @@ async def _seed_dataset(user_id: int, *, tag: str) -> None:
     # and the app's own — a film added by hand — which it carries; with a hide on
     # an open month.
     await store_watches(user_id, "show:tmdb:555", {1: [1, 2, 3, 4]}, ids={"trakt": 101})
-    await wh.record_film(user_id, "movie:tmdb:9", {"tmdb": 9},
-                         wh.watched_at_epoch("2026-07-04T12:00:00Z"))
+    await marks.mark(user_id, marks.Film("movie:tmdb:9", {"tmdb": 9}),
+                     marks.At(wh.watched_at_epoch("2026-07-04T12:00:00Z")), settings=None)
     await wh.hide_film(user_id, "movie:tmdb:9", "2026-08")
 
 class ExportTestCase(unittest.IsolatedAsyncioTestCase):

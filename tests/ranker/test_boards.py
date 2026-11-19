@@ -1198,12 +1198,13 @@ class TrackerImportTests(RankerTestCase):
         """Read from the stored plays: a service's, another service's, and one
         the viewer added by hand — and one taken off a month is still a film they
         watched."""
-        from app.distrakt import watch_history
+        from app.distrakt import marks, watch_history
         self.movie(77, "2026-03-04T00:00:00.000Z", tmdb=550)
         asyncio.run(store_film_play(self.user_id, "movie:tmdb:551", "2026-03-05T00:00:00Z",
                                     "simkl", ids={"simkl": 9}, title="Simkl's", year=2026))
-        asyncio.run(watch_history.record_film(self.user_id, "movie:tmdb:552", {"tmdb": 552},
-                                              1_772_000_000, title="By Hand", year=2026))
+        asyncio.run(marks.mark(self.user_id, marks.Film("movie:tmdb:552", {"tmdb": 552}),
+                               marks.At(1_772_000_000), settings=None, title="By Hand",
+                               year=2026))
         asyncio.run(watch_history.hide_film(self.user_id, "movie:tmdb:550", "2026-03"))
         with patched(trakt_detail, "fetch_movie_summary", async_result(None)):
             refs = self.finished(Media.MOVIE)

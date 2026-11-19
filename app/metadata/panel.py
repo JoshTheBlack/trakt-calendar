@@ -291,10 +291,52 @@ def _summary_of(item: SeasonWanted, days: list, today: date) -> dict:
 
 class _Answered(NamedTuple):
     """Where the walk ended for one season: the days of the shape that answers
-    for it, or the service it is still owed by — or neither, where nobody can
-    describe it."""
+    for it and the service whose shape that is, or the service it is still owed
+    by — or neither, where nobody can describe it."""
     days: list | None
     owed: detail_source.Answerer | None = None
+    source: str | None = None
+
+
+def film_released(conn: db.Connection, settings, ids: Mapping[str, Any], *,
+                  order: Sequence[str] | None) -> str | None:
+    """When a film was released, as the service that describes it states it
+    (`detail_source.choose`, in `order` — the service its panel is drawn from),
+    FROM THE STORE ALONE; None where that service's description is not held or
+    states no date — NOT KNOWN."""
+    chosen = detail_source.choose(settings, ids, order)
+    if chosen is None:
+        return None
+    described = descriptions.read(conn, str(chosen.source), str(Media.MOVIE),
+                                  chosen.source_id, None, ids=ids)
+    return (described or {}).get("first_aired") or None
+
+
+def episode_air_times(conn: db.Connection, settings, wanted: Sequence[SeasonWanted], *,
+                      order: Sequence[str] | None) -> list[dict[int, str] | None]:
+    """{episode number: when it aired, as its service states it} for each season
+    of `wanted`, FROM THE STORE ALONE — what marking an episode "on its air date"
+    files it at.
+
+    THE SERVICE IS THE ONE THE WALK SAYS ANSWERS FOR THE SEASON (`_answering`,
+    the walk a card's line and a tracker row's summary make), in `order` — so the
+    day an episode is marked on is the day the panel the viewer pressed in says
+    it aired. Its days come from that service's EPISODE rows, not the season's
+    shape: a shape is a count and the days known, and does not say which episode
+    an undated day is. None where the walk ends owed or nowhere — NOT KNOWN; an
+    episode the answering service has not described, or dates nothing for, is
+    left out."""
+    out: list[dict[int, str] | None] = []
+    for item, found in _walked(conn, settings, wanted, order):
+        if found.source is None:
+            out.append(None)
+            continue
+        column = groups.column(tables.EPISODES, found.source, "first_aired", "e")
+        out.append({int(row["number"]): str(row["aired"]) for row in conn.execute(
+            f"SELECT e.number, {column} AS aired FROM {tables.EPISODES} e "
+            "WHERE e.title_key = ? AND e.season = ? AND e.number IS NOT NULL "
+            f"AND {column} <> ''", (item.title_key, int(item.season)))})
+    return out
 
 
 def _walked(conn: db.Connection, settings, wanted: Sequence[SeasonWanted],
@@ -330,14 +372,14 @@ def _answering(settings, ids, held: Mapping[str, list],
     if first is None:
         return _Answered(None, None if chosen.stored_only else chosen)
     if _holds(first):
-        return _Answered(first)
+        return _Answered(first, source=str(chosen.source))
     for other in detail_source.later_for_season(settings, ids, chosen, order):
         found = held.get(str(other.source))
         if found is None:
             return _Answered(None, other)
         if _holds(found):
-            return _Answered(found)
-    return _Answered(first)
+            return _Answered(found, source=str(other.source))
+    return _Answered(first, source=str(chosen.source))
 
 
 def _holds(days: list) -> bool:

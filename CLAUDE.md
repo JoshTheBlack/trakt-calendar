@@ -873,9 +873,21 @@ keyed as the tracker files their titles, and `lifecycle.reconcile_history`
 writes the questions they raise and clears them IN ONE TRANSACTION
 (`settle=`; `store.open_prompts_in`), so a failure before it commits raises them
 again — and raising one again changes nothing (an open question keeps its play, a
-refusal covers what it answered, an answered one is placed). A FILM ADDED BY HAND
-IS THE APP'S OWN PLAY (`record_film`, named by the film and its instant so a re-add on the same day is
-the same play, its words seeding the store);
+refusal covers what it answered, an answered one is placed). EVERY MARK OF THE
+APP'S OWN HISTORY TAKES ONE PATH, `app/distrakt/marks.py`'s `mark` — an episode,
+a catch-up, a film, the tracker's "add a film" (a film is its film case): the
+play is named by the thing and its instant (`play_id`; a film's spelling is the
+one every hand-added film was stored with, an episode adds `:S{s}E{n}`, an
+undated play is `@unknown`), "when" resolved per item by ONE pure rule
+(`instants`: now, a moment, a DAY — noon UTC, `day_instant`, the one rule for a
+day the viewer named — between two of the viewer's dated plays named by
+(source, play_id), or each episode's own air time as the service the season
+walk answers with states it, `panel.episode_air_times`), anything still ahead
+refused; within SAME_VIEWING_SECONDS of another of the app's own plays of the
+same thing is refused "Already marked" (a service's play nearby is another log),
+read and written inside `history_passes.writing`; an episode's mark is news, a
+film's is not, and a film's words seed the store. Where a mark could instead be
+sent to a linked service is decided there and nowhere else.
 TAKING ONE OFF A MONTH DELETES NO PLAY OF ANY SOURCE: an open month hides the
 plays up to now (`distrakt_month_film_hides.covered_until`, `hide_film`) and a
 later play in the month shows it again; a frozen month edits its own list. A
