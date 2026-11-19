@@ -21,11 +21,14 @@ from unittest import mock
 from zoneinfo import ZoneInfo
 
 from app import db, providers
-from app.metadata import descriptions, refresh
+from app.config import Settings
+from app.metadata import descriptions, panel, refresh
 from app.providers.base import SeasonsAnswer, SourceUnavailable
 from app.providers.tmdb import transport as tmdb_transport
 from tests.metadata.test_panel import _answer
-from tests.support import DatabaseTestCase, put_title, title_groups
+from tests.metadata.test_season_lines import TMDB_TOKEN
+from tests.support import (DatabaseTestCase, put_title, statements_per_transaction,
+                           title_groups)
 
 # In the past, because a drain files what it is answered on the real clock.
 T0 = 1_700_000_000
@@ -375,6 +378,113 @@ class ASparseListingIsDescribedTests(_RefreshTestCase):
         are described; Trakt's arrive complete; Simkl's are completed by its own
         drain."""
         self.assertEqual(set(refresh._listing_sources()), {"tmdb"})
+
+
+class AHeldSeasonIsDescribedByWhoOwesItTests(_RefreshTestCase):
+    """Handed a list of seasons a caller holds, the heartbeat queues for each
+    the service its walk is still owed by (panel.season_summaries' `owed`) —
+    nothing for a season some service already answers for, nothing twice,
+    inside the heartbeat's minute — backing off and giving up on failures, and
+    handing a season a service holds none of on to the next."""
+
+    # The walk's own predicate decides who would answer, so it reads real
+    # settings in which TMDB and Trakt can be asked; the ports asked are the
+    # test's (`_RefreshTestCase`).
+    SETTINGS = Settings(trakt_client_id="cid", tmdb_api_key=TMDB_TOKEN)
+
+    async def _listed(self, tmdb_id: int, *seasons: int, ids=None) -> str:
+        """TMDB's season list of a show — each season's count, no shape."""
+        await db.transaction(lambda conn: descriptions.write_season_list(
+            conn, "tmdb", "show", tmdb_id,
+            [{"season": season, "episode_count": 5} for season in seasons],
+            now=T0, ids=ids or {"tmdb": tmdb_id}))
+        return await db.fetch_value(
+            "SELECT title_key FROM titles WHERE tmdb_id IS NOT NULL "
+            "AND json_extract(tmdb_ids_json, '$.tmdb') = ?", (tmdb_id,))
+
+    async def _shaped(self, source: str, own_id: int, season: int, days: list[str],
+                      ids) -> None:
+        from app.providers import season as season_rules
+        summary = {"season": season, **season_rules.derive_season(
+            [date.fromisoformat(day) for day in days], TODAY)}
+        await db.transaction(lambda conn: descriptions.write_season_summary(
+            conn, source, "show", own_id, summary, ids=ids, now=T0))
+
+    async def _queue_owed(self, *wanted, at: int = T0 + 30) -> int:
+        return await refresh.queue_owed_seasons(self.SETTINGS, list(wanted), today=TODAY, now=at)
+
+    @staticmethod
+    def _held(key: str, season: int, ids) -> panel.SeasonWanted:
+        return panel.SeasonWanted(key, "show", ids, season)
+
+    async def test_a_season_listed_and_never_described_is_queued_for_its_describer(self):
+        key = await self._listed(900, 2, 3)
+        await self._shaped("tmdb", 900, 3, ["2026-10-01"], {"tmdb": 900})
+        self.assertEqual(await self._queue_owed(self._held(key, 2, {"tmdb": 900}),
+                                                self._held(key, 3, {"tmdb": 900})), 1)
+        self.assertEqual([row[:4] + row[5:] for row in await _queue()],
+                         [("tmdb", "show", "900", 2, refresh.REASON_OWED_SEASON)])
+
+    async def test_a_season_some_service_answers_for_is_owed_nothing(self):
+        key = await self._listed(900, 2)
+        await self._shaped("tmdb", 900, 2, ["2026-10-01", "2026-10-08"], {"tmdb": 900})
+        self.assertEqual(await self._queue_owed(self._held(key, 2, {"tmdb": 900})), 0)
+
+    async def test_a_season_already_waiting_is_not_queued_twice(self):
+        key = await self._listed(900, 2)
+        held = self._held(key, 2, {"tmdb": 900})
+        self.assertEqual(await self._queue_owed(held, held), 1)
+        self.assertEqual(await self._queue_owed(held, at=T0 + 90), 0)
+        self.assertEqual(len(await _queue()), 1)
+
+    async def test_it_keeps_within_the_heartbeats_minute(self):
+        """It shares the room the sparse listings and the cards keep waiting."""
+        await _listed(1, at=T0)
+        with mock.patch.dict(refresh.PER_MINUTE, {"tmdb": 3}):
+            self.assertEqual(await refresh.queue_listed(self.SETTINGS, now=T0 + 30), 1)
+            held = [self._held(await self._listed(900 + n, 1), 1, {"tmdb": 900 + n})
+                    for n in range(3)]
+            self.assertEqual(await self._queue_owed(*held), 2)
+            self.assertEqual(await self._queue_owed(*held, at=T0 + 90), 0)
+        self.assertEqual(sorted(row[5] for row in await _queue()),
+                         ["listed", "owed season", "owed season"])
+
+    async def test_a_season_that_fails_backs_off_and_is_given_up_on(self):
+        key = await self._listed(900, 2)
+        held = self._held(key, 2, {"tmdb": 900})
+        self.ports["tmdb"] = _Port("tmdb", fails=True)
+        now = T0 + 30
+        for attempt in range(refresh.OWED_SEASON_GIVE_UP_AFTER):
+            self.assertEqual(await self._queue_owed(held, at=now), 1, attempt)
+            await refresh.drain(self.SETTINGS, now=now)
+            self.assertEqual(await self._queue_owed(held, at=now + 60), 0,
+                             "a season that failed was asked about again at once")
+            now += 2 * DAY
+        self.assertEqual(await self._queue_owed(held, at=now), 0)
+
+    async def test_an_empty_answer_hands_the_season_to_the_next_service(self):
+        ids = {"tmdb": 900, "trakt": 77}
+        key = await self._listed(900, 2, ids=ids)
+
+        async def _holds_none(settings, media, source_id, season, *, cache_only=False,
+                              fresh=False):
+            return _answer("tmdb", source_id, season, episodes=False)
+        self.ports["tmdb"].fetch_details = _holds_none
+        held = self._held(key, 2, ids)
+        self.assertEqual(await self._queue_owed(held), 1)
+        await refresh.drain(self.SETTINGS, now=T0 + 40)
+        self.assertEqual(await self._queue_owed(held, at=T0 + 100), 1)
+        self.assertEqual([row[:4] for row in await _queue()], [("trakt", "show", "77", 2)])
+
+    async def test_its_write_is_a_fixed_number_of_statements(self):
+        async def _counted(first: int, count: int) -> list[int]:
+            held = [self._held(await self._listed(n, 1), 1, {"tmdb": n})
+                    for n in range(first, first + count)]
+            with statements_per_transaction() as counted:
+                self.assertEqual(await self._queue_owed(*held), count)
+            return counted
+
+        self.assertEqual(await _counted(1, 10), await _counted(100, 100))
 
 
 async def _aired(source: str, own_id: int, tmdb_id: int, day: date, *,
