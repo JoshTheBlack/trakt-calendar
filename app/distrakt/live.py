@@ -727,8 +727,15 @@ def source_order() -> tuple[str, ...]:
     on a path that knows whose page it is receives that instead, so this answers
     only where there is genuinely nobody to ask: a shared surface, a pre-warm, a
     default before a preference exists.
+
+    EVERY HISTORY SOURCE IS IN IT, the app's own history last
+    (providers.history_sources): a row's counts can come from what the viewer
+    marked here, and an order that left it out made a row's sentence about where
+    its counts were read from drop it — "read from Trakt" over a count only the
+    viewer's own marks made.
     """
-    return tuple(str(source) for source in providers.registered())
+    services = [str(source) for source in providers.registered()]
+    return (*services, *(name for name in providers.history_sources() if name not in services))
 
 
 def unreadable_detail_sources(shows) -> list[str]:
@@ -761,9 +768,15 @@ def unreadable_detail_sources(shows) -> list[str]:
 
 def source_labels() -> dict[str, str]:
     """What to call each source on screen, read off the providers themselves so a
-    badge can never spell a service differently from the rest of the app."""
-    return {str(source): provider.label
-            for source, provider in providers.registered().items()}
+    badge can never spell a service differently from the rest of the app — and
+    every HISTORY source by the label its history goes by
+    (providers.history_sources), which names the app's own history too: a row's
+    counts are read from it as from a service, and a sentence naming where they
+    came from must not spell it as its stored name."""
+    labels = {str(source): provider.label
+              for source, provider in providers.registered().items()}
+    labels.update({name: source.label for name, source in providers.history_sources().items()})
+    return labels
 
 
 def _apply_counts(show: dict, rec: dict, watched: dict[str, int], settings,

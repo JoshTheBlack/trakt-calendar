@@ -564,8 +564,15 @@ def _untracked(show: Mapping, tracked_by: Sequence[str] | None) -> bool:
     it — but a row that silently stays at zero reads as "not watched yet". The
     answer is read off the row's own ids, so a later lookup that finds the title
     (arrival.ask_for_missing_ids, once a day) clears the mark with no step of its
-    own."""
+    own.
+
+    A HISTORY READ FROM NOWHERE LISTS EVERY TITLE: the app's own history (no
+    remote pass — what the viewer marks here) files a play under the title's
+    own key, never a service's id, so where it counts nothing is untracked."""
     if tracked_by is None:
+        return False
+    if any(not providers.history_source(source).declared.has_remote_pass
+           for source in tracked_by):
         return False
     ids = show.get("ids") or {}
     return not any(ids.get(str(source)) not in (None, "") for source in tracked_by)
@@ -763,9 +770,12 @@ async def _stale_month_payload(user_id: int, month_key: str, emojis: dict, defau
     shows = _rows_for(shape, standing, trackers)
     # EVERY SERVICE THE TRACKER READS IS NAMED, because this page is only drawn
     # when none of them answered — naming Trakt alone told a Simkl account the
-    # wrong thing.
+    # wrong thing. A SERVICE, NOT THE APP'S OWN HISTORY: what the viewer marked
+    # here is read from this app's own storage and cannot go quiet, so only a
+    # source read from somewhere (`has_remote_pass`) can be the one that did.
     labels = live.source_labels()
-    named = [labels.get(source, source) for source in trackers]
+    named = [labels.get(source, source) for source in trackers
+             if providers.history_source(source).declared.has_remote_pass]
     services = live.and_list(named) or "The services this tracker reads"
     notice = (
         f"{services} {'is' if len(named) == 1 else 'are'} rate-limiting us right now — "
@@ -3960,14 +3970,17 @@ async def _backfill_refusal(user_id: int, settings, month_key: str) -> str:
 
     A MONTH THAT IS OVER, because everything a backfill writes is a season
     finished inside the month, onto a month marked closed — and neither can be
-    said of a month still running. AND A SERVICE TO HAVE READ THE HISTORY FROM,
-    asked of `tracker_ports` — the linked services a history is read from, less a
-    changed account nothing may be read from until the viewer answers whether its
-    history replaces the old one — so the dialog and the press refuse alike."""
+    said of a month still running. AND A HISTORY THAT COUNTS FOR THE ACCOUNT,
+    asked of `history_sources` — the linked services a history is read from (less
+    a changed account nothing may be read from until the viewer answers whether
+    its history replaces the old one), and the app's own history wherever it
+    counts, which for an account with no service linked is always: what such a
+    viewer marked watched is the history a backfill files from. The dialog and
+    the press refuse alike."""
     if distrakt_store.month_standing(month_key) is not distrakt_store.MonthStanding.PAST:
         return "Backfill fills in a month that is over."
-    if not await watch_history.tracker_ports(settings, user_id):
-        return "No service here can be asked for a watch history."
+    if not await watch_history.history_sources(settings, user_id):
+        return "No watch history here counts for this tracker yet."
     return ""
 
 

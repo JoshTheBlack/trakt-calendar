@@ -918,7 +918,7 @@ class BackfillRouteTests(unittest.TestCase):
             "UPDATE linked_identities SET provider_user_id = 'someone-else' WHERE user_id = ?",
             (self.user_id,)))
         html = self.client.get("/distrakt/fragments/backfill?year=2026&month=2").text
-        self.assertIn("No service here can be asked for a watch history.", html)
+        self.assertIn("No watch history here counts for this tracker yet.", html)
 
 
 if __name__ == "__main__":

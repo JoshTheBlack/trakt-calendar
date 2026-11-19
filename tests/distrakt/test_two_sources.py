@@ -727,14 +727,18 @@ class SourceNamesTests(unittest.TestCase):
     spell a service differently from the rest of the app."""
 
     def test_the_labels_are_the_registrys_own(self):
+        """And the app's own history by the name it goes by, never "local"."""
+        from app import chrome
         self.assertEqual(live.source_labels(),
-                         {"tmdb": "TMDB", "trakt": "Trakt", "simkl": "Simkl"})
+                         {"tmdb": "TMDB", "trakt": "Trakt", "simkl": "Simkl",
+                          "local": chrome.PRODUCT_NAME})
 
     def test_the_order_is_the_declared_one(self):
         """TMDB first — it names a row's total wherever it answered one — and the
         two tracker services after it in the order every existing instance
-        already reads them."""
-        self.assertEqual(live.source_order(), ("tmdb", "trakt", "simkl"))
+        already reads them; the app's own history last, since a row's counts can
+        come from it too."""
+        self.assertEqual(live.source_order(), ("tmdb", "trakt", "simkl", "local"))
 
 
 if __name__ == "__main__":  # pragma: no cover

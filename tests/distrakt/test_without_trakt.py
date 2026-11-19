@@ -770,7 +770,7 @@ class SimklOnlyAccountReachesItsOwnTrackerTests(AppTestCase):
         service this account has linked, and it has one."""
         resp = self.client.get("/distrakt/fragments/backfill?year=2020&month=1")
         self.assertEqual(resp.status_code, 200, resp.text[:200])
-        self.assertNotIn("No service here can be asked", resp.text)
+        self.assertNotIn("No watch history here counts", resp.text)
         self.assertIn("Nothing to add", resp.text)
 
     def test_saying_yes_to_an_unknown_episode_is_not_refused(self):
@@ -785,7 +785,7 @@ class SimklOnlyAccountReachesItsOwnTrackerTests(AppTestCase):
         self.link_identity(empty, "simkl", 4343, "")
         self.sign_in_as(empty)
         resp = self.client.get("/distrakt/fragments/backfill?year=2020&month=1")
-        self.assertIn("No service here can be asked", self.refusal(resp))
+        self.assertIn("No watch history here counts", self.refusal(resp))
 
 
 class ASimklOnlyRosterRowOpensItsModalTests(AppTestCase):
