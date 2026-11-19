@@ -222,6 +222,16 @@ class WhatTheViewerWatchedTests(_BoardPanelTestCase):
                            ("e2", 1, 2, "2026-08-03T20:00:00Z")])
         self.assertEqual(DetailsPanel(self.get(self.panel_url(key))[0]).watched, [1, 2])
 
+    def test_an_episode_marked_here_draws_its_tick(self):
+        """The app's own history is no service; its tick must not fail the pane."""
+        from app import providers
+        from tests.distrakt.test_drawn_plays import _plays
+        key = self.add(ids={"trakt": 7, "tmdb": 1})
+        asyncio.run(_plays(self.user_id, providers.LOCAL_HISTORY, key,
+                           [("mine", 1, 2, "2026-08-03T20:00:00Z")], own=None))
+        panel = DetailsPanel(self.get(self.panel_url(key))[0])
+        self.assertEqual(panel.by_source, {providers.LOCAL_HISTORY: [2]})
+
     def test_an_account_without_the_tracker_is_drawn_none(self):
         key = self.add("555", media="movie", ids={"trakt": 41, "tmdb": 555})
         self._played(key, [("f1", None, None, "2019-05-01T20:00:00Z")])

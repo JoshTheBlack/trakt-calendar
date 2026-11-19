@@ -38,14 +38,21 @@
     stays a column, and is drawn as a dash that says it was never asked — a
     hollow tick there read as "not recorded", which is a claim about a service
     nobody had put the question to. -#}
+{#- A TICK NAMES ITS SOURCE BY `t.label`, the history source's own name, never
+    by asking the services' table (`src.label`): the app's own history — what the
+    viewer marked here — is no service, has no page to open and no picture, and
+    asking that table about it failed the whole pane. So its tick draws no mark,
+    beside the services' marked ticks, and links nowhere; its tooltip says whose
+    it is. -#}
 {%- macro tick(t, single) -%}
 {%- set glyph = ('✓' if t.seen else '○') if t.asked else '–' -%}
-{%- set body %}{% if not single %}{{ src.mark(t.source, 'ep-mark') }}{% endif %}{{ glyph }}{% endset -%}
+{%- set body %}{% if not single and t.service %}{{ src.mark(t.source, 'ep-mark') }}{% endif %}{{ glyph }}{% endset -%}
 {%- set css = 'ep-check svc-' ~ t.source ~ ('' if t.seen else ' unseen') ~ ('' if t.asked else ' unasked') -%}
 {%- if t.asked -%}
-{%- set label = src.label(t.source) ~ (' recorded this' if t.seen else ' has not recorded this') ~ ' — open on ' ~ src.label(t.source) -%}
+{%- set label = t.label ~ (' recorded this' if t.seen else ' has not recorded this')
+    ~ (' — open on ' ~ t.label if t.url else '') -%}
 {%- else -%}
-{%- set label = src.label(t.source) ~ ' was not asked: this title is not linked to ' ~ src.label(t.source) ~ ' here' -%}
+{%- set label = t.label ~ ' was not asked: this title is not linked to ' ~ t.label ~ ' here' -%}
 {%- endif -%}
 {% if t.url %}<a class="{{ css }}" href="{{ t.url }}" target="_blank" rel="noopener"
    title="{{ label }}">{{ body }}</a>{% else %}<span class="{{ css }}" title="{{ label }}">{{ body }}</span>{% endif %}
@@ -114,7 +121,7 @@
    caption, and captioning it everywhere would put a service's name on every row
    of a one-service account's list. #}
 {% if progress and progress.counts %}<div class="ep-source-note">
-    {%- for c in progress.counts %}{{ src.label(c.source) }} recorded {{ c.count }}
+    {%- for c in progress.counts %}{{ c.label }} recorded {{ c.count }}
     {%- if not loop.last %} · {% endif %}{% endfor -%}
 </div>{% endif %}
 {% if d.episodes %}

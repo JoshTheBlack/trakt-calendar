@@ -44,9 +44,16 @@ class EachTickLinksWhereItsServiceSaysTests(unittest.TestCase):
 
     def test_a_service_registered_later_is_asked_too(self):
         third = mock.Mock(episode_url=mock.Mock(return_value="https://mercury.example/e"))
-        real = providers.get
+        real, real_history = providers.get, providers.history_source
+        # A third service that keeps a history: registered, and declared as a
+        # history read from it (a remote pass), as a service's port declares one.
+        declared = providers.HistorySource(
+            "mercury", "Mercury", real_history("trakt").declared)
         with mock.patch.object(providers, "get",
-                               lambda name: third if name == "mercury" else real(name)):
+                               lambda name: third if name == "mercury" else real(name)), \
+                mock.patch.object(providers, "history_source",
+                                  lambda name: declared if name == "mercury"
+                                  else real_history(name)):
             tick, = _progress(["mercury"], ids={"mercury": "9"}).ticks(3)
         self.assertEqual(tick.url, "https://mercury.example/e")
         third.episode_url.assert_called_once_with({"mercury": "9", "mercury_slug": ""}, 2, 3)

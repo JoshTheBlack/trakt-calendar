@@ -1192,6 +1192,22 @@ class TheOwnersTicksAndNothingMoreTests(_ShareDetailsTestCase):
         for day in self.PLAYED_ON:
             self.assertNotIn(day, panel.html)
 
+    def test_an_episode_marked_here_ticks_like_any_other(self):
+        """The app's own history is no service: its tick links nowhere and wears
+        no service's mark, and drawing it must not fail the pane."""
+        from app import providers
+        from app.metadata import plays as stored_plays
+        asyncio.run(stored_plays.upsert(self.user_id, providers.LOCAL_HISTORY, [
+            stored_plays.Play("mine-2-5", "show", 1784649600, ids={"tmdb": "789"},
+                              season=2, number=5, title_key="show:tmdb:789")], news=False))
+        self._seed_detail_cache()
+        with self._no_network():
+            panel = self._panel("media=show&trakt=123&season=2")
+        self.assertEqual(panel.watched, [5])
+        self.assertEqual(panel.by_source[providers.LOCAL_HISTORY], [5])
+        self.assertNotIn(f'<a class="ep-check svc-{providers.LOCAL_HISTORY}', panel.html)
+        self.assertFalse(panel.draws_plays)
+
     def test_the_switch_off_draws_no_tick_at_all(self):
         self._seed_detail_cache()
         asyncio.run(auth.update_user_prefs(self.user_id, share_watch_history=False))

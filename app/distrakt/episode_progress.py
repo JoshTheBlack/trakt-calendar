@@ -50,17 +50,27 @@ class Tick(NamedTuple):
     keeps one column per service down every row, but drawn as NOT ASKED rather
     than as a hollow "not recorded": the two used to look identical, and the
     second is a claim about the service that had never been put to it.
+
+    `label` IS THE HISTORY SOURCE'S OWN NAME (providers.history_source) and
+    `service` whether it is a SERVICE — read from somewhere, with a page to open
+    and a picture to draw (`has_remote_pass`). The app's own history is neither:
+    it is no registered service, so a template asking the services' table for its
+    name or its mark would fail the whole pane.
     """
     source: str
     seen: bool
     url: str
     asked: bool = True
+    label: str = ""
+    service: bool = True
 
 
 class SourceCount(NamedTuple):
-    """How many episodes of the season one service recorded."""
+    """How many episodes of the season one history source recorded, and what
+    that source is called (providers.history_source)."""
     source: str
     count: int
+    label: str = ""
 
 
 class Viewing(NamedTuple):
@@ -168,6 +178,11 @@ class SeasonProgress:
         # "this account has no Simkl". See `_services_for` for the fallbacks
         # behind it.
         self._services = _services_for(services, by_source, source_ids)
+        # EACH SOURCE'S NAME, AND WHICH ARE SERVICES — read once, from the one
+        # table of history sources, which raises for a name nothing declares.
+        found = {name: providers.history_source(name) for name in self._services}
+        self._labels = {name: source.label for name, source in found.items()}
+        self._remote = {name for name, source in found.items() if source.declared.has_remote_pass}
         self._by_source = {name: {_as_number(n) for n in numbers}
                            for name, numbers in by_source.items()}
         self._ids = {name: str(source_ids.get(name) or "") for name in self._services}
@@ -199,7 +214,7 @@ class SeasonProgress:
         services agree."""
         if not self._disagree:
             return ()
-        return tuple(SourceCount(name, len(self._by_source.get(name, ())))
+        return tuple(SourceCount(name, len(self._by_source.get(name, ())), self._labels[name])
                      for name in self._services)
 
     def watched(self, number) -> bool:
@@ -248,26 +263,31 @@ class SeasonProgress:
     def ticks(self, number) -> tuple[Tick, ...]:
         n = _as_number(number)
         return tuple(Tick(name, n in self._by_source.get(name, ()), self._url_for(name, n),
-                          self._asked(name))
+                          self._asked(name), self._labels[name], name in self._remote)
                      for name in self._services)
 
     def _asked(self, name: str) -> bool:
-        """Whether this service could be asked about this title: it has an id for
+        """Whether this source could be asked about this title: it has an id for
         it — the same test `checked_by` makes — or it recorded something of the
         season anyway, which it could only have done by being asked. A library
         read matches titles on the shared identity rather than on an id, so the
-        second half is not hypothetical."""
-        return bool(self._ids[name]) or bool(self._by_source.get(name))
+        second half is not hypothetical. A history held HERE (the app's own,
+        filed under the title's own key) knows every title."""
+        return (name not in self._remote or bool(self._ids[name])
+                or bool(self._by_source.get(name)))
 
     def _url_for(self, name: str, number: int) -> str:
         """Where this service's tick goes: the service's own answer
-        (`Provider.episode_url`), from its own id and slug alone.
+        (`Provider.episode_url`), from its own id and slug alone — and nowhere
+        for a history held here, which has no page anywhere to open.
 
         ASKED OF THE REGISTRY, NEVER BY NAME. This used to know two services'
         addresses and send every other service's tick nowhere; a name the
         registry does not know now raises rather than quietly drawing a tick
         that cannot be followed — every name here came from the tracker's own
         sources, so an unknown one is a bug to see, not a case to tolerate."""
+        if name not in self._remote:
+            return ""
         ids = {name: self._ids[name], f"{name}_slug": self._slugs[name]}
         return providers.get(name).episode_url(ids, self._season, number)
 
@@ -297,7 +317,12 @@ def _services_for(services: Sequence[str], by_source: Mapping[str, Sequence[int]
     surface where the link is the entire point.
     """
     if services:
-        return tuple(services)
+        # AND BEHIND THEM, ANY SOURCE THAT RECORDED SOMETHING OF THE SEASON
+        # without counting for the account — a service unlinked whose plays are
+        # still stored. Its episodes are in the row's watched mark (the union),
+        # so a filled row with no tick saying whose it is would be a claim with
+        # nobody behind it; its tick says who.
+        return (*services, *(name for name in sorted(by_source) if name not in services))
     if by_source:
         return tuple(sorted(by_source))
     trackers = providers.tracker_sources()
