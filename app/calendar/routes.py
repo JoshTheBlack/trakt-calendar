@@ -1002,13 +1002,13 @@ async def calendar_page(request: Request):
         # is_admin, calendar_available, ranker_available, version, build
         # for the shared header.
         **chrome.page_context(user),
-        # The same two conditions the tracker's own access level enforces, asked
-        # here so the easter egg knows whether it has anywhere to send this
-        # person. Resolved from the session rather than probed over HTTP: an
-        # endpoint answering "may I?" is itself a disclosure that there is
-        # something to be allowed into. Note this gates the REVEAL, not the menu
-        # item — see _nav.html.
-        "distrakt_available": bool(user and user.distrakt_approved and user.has_tracker_identity),
+        # The condition the tracker's own access level enforces — its grant
+        # alone, no linked service — asked here so the easter egg knows whether
+        # it has anywhere to send this person. Resolved from the session rather
+        # than probed over HTTP: an endpoint answering "may I?" is itself a
+        # disclosure that there is something to be allowed into. Note this gates
+        # the REVEAL, not the menu item — see _nav.html.
+        "distrakt_available": bool(user and user.distrakt_approved),
     }
     # Jinja renders eagerly when the response is built, so this span is the cost of
     # turning the shell's cards into HTML — bounded by the inline day count rather
@@ -3036,8 +3036,7 @@ async def _view_answer(request: Request, user, endpoint, year: int, month: int,
         "view": view,
         # The same answer the page renders it from, so the reveal cannot
         # appear or vanish as a side effect of changing a card style.
-        "distrakt_available": bool(
-            user and user.distrakt_approved and user.has_tracker_identity),
+        "distrakt_available": bool(user and user.distrakt_approved),
         "chips": [],
     }
     if chips:

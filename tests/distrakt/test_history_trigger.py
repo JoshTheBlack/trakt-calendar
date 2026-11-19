@@ -4,7 +4,8 @@ their history passes.
 WHAT HOLDS: a whole page answered for a signed-in viewer with tracker access
 starts a check (history_passes.start_due) — a boosted navigation included — and
 nothing else does: an htmx fragment, an API answer, a refused or missing page,
-a viewer without the tracker, and a request nobody signed in. When the check
+a viewer without the tracker, one with the tracker and no linked service to
+read, and a request nobody signed in. When the check
 starts — after the answer has gone — is tests/kernel/test_after_response.py's.
 
 No network: the check itself is replaced by a recorder.
@@ -77,6 +78,14 @@ class APageLoadStartsTheViewersPassesTests(AppTestCase):
         self.link_identity(other, "trakt", 4343, access_token="token")
         self.sign_in_as(other)
         self.assertEqual(self.client.get("/me").status_code, 200)
+        self.assertEqual(self.started, [])
+
+    def test_a_tracker_viewer_with_no_linked_service_starts_nothing(self):
+        """Their tracker opens — its gate is the grant alone — but a pass reads a
+        linked service, and they have none for one to read."""
+        unlinked = self.make_user("marks-only", calendar_approved=True, distrakt_approved=True)
+        self.sign_in_as(unlinked)
+        self.assertEqual(self.client.get("/distrakt").status_code, 200)
         self.assertEqual(self.started, [])
 
     def test_a_viewer_whose_tracker_access_was_withdrawn_starts_nothing_and_keeps_plays(self):

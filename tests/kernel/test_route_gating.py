@@ -263,29 +263,30 @@ class ApprovalTests(GatingTestCase):
         self.assertEqual(self.client.post("/admin/encryption/opt-out", json={}).status_code, 403)
         self.assertEqual(self.client.get("/distrakt").status_code, 403)
 
-    def test_distrakt_needs_a_linked_trakt_identity_as_well_as_approval(self):
-        """distrakt reads the requesting user's own watch history through their
-        own Trakt token, so approval without a link has nothing to read.
+    def test_distrakt_is_the_grant_alone(self):
+        """No linked service is asked for: what a viewer marks watched here is a
+        history of its own, so an approved account that linked nothing has a
+        tracker. Linking one changes nothing about getting in.
 
         Probed through the tracker's cheapest read — one sentence about a date,
         no database and no network — because what is under test is the level it
         is declared at, which every tracker route shares."""
         user_id = self._make_user("tracker", calendar_approved=True, distrakt_approved=True)
         self.sign_in_as(user_id)
-        resp = self.client.get(TRACKER_PROBE)
-        self.assertEqual(resp.status_code, 403)
-        self.assertEqual(resp.json()["reason"], "trakt_link_required")
+        self.assertEqual(self.client.get(TRACKER_PROBE).status_code, 200)
 
         asyncio.run(db.run(lambda conn: auth.insert_linked_identity(
             conn, user_id=user_id, provider="trakt", provider_user_id=99)))
         self.assertEqual(self.client.get(TRACKER_PROBE).status_code, 200)
 
-    def test_a_plex_link_does_not_satisfy_the_trakt_requirement(self):
-        user_id = self._make_user("plexonly", distrakt_approved=True)
+    def test_no_link_stands_in_for_the_grant(self):
+        user_id = self._make_user("plexonly", calendar_approved=True)
         asyncio.run(db.run(lambda conn: auth.insert_linked_identity(
-            conn, user_id=user_id, provider="plex", provider_user_id=7)))
+            conn, user_id=user_id, provider="trakt", provider_user_id=7)))
         self.sign_in_as(user_id)
-        self.assertEqual(self.client.get(TRACKER_PROBE).status_code, 403)
+        resp = self.client.get(TRACKER_PROBE)
+        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(resp.json()["reason"], "distrakt_not_approved")
 
     def test_admin_reaches_the_admin_routes(self):
         self.sign_in_as(self.admin_id)

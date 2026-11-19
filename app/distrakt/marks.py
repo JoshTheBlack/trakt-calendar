@@ -62,7 +62,7 @@ from enum import Enum
 from typing import Any, NamedTuple
 
 from . import history_passes, watch_history
-from .. import clock, db, providers
+from .. import auth, clock, db, providers
 from ..metadata import descriptions
 from ..metadata import identity as title_identity
 from ..metadata import panel as metadata_panel
@@ -162,6 +162,36 @@ NO_AIR_DATE = "No air date is known for it."
 NOT_AIRED = "It hasn't aired yet."
 VIEWING_GONE = "That viewing has changed — pick again."
 OUT_OF_ORDER = "Those two viewings are not in order — pick again."
+
+
+# ---------------------------------------------------------------------------
+# who is offered a mark
+# ---------------------------------------------------------------------------
+
+async def offered(user_id: int) -> bool:
+    """Whether `user_id` is offered a mark — THE ONE ANSWER, asked by every
+    surface that draws a mark control and by every route that makes one.
+
+    THE TRACKER GRANT, AND NO LINKED SERVICE THAT KEEPS A WATCH HISTORY
+    (auth.tracker_access). The grant because a mark is a tracker play, and one
+    made by an account with no tracker would never be drawn anywhere it could be
+    seen. No such service because a viewer who has one records their viewing
+    there, and a mark here beside it would be a second log of the same viewing
+    that no counting rule adds up (each source is read on its own): a Trakt
+    viewer marking an episode here would read one short at Trakt for good. So:
+      - a service linked to ANOTHER account than its history was read from,
+        waiting on the Replace question, is linked: no marks;
+      - a service UNLINKED whose plays are still stored is not: marks are
+        offered, and its old plays stay readable beside them until forgotten;
+      - TMDB keeps no history and is no tracker source, so a TMDB link alone
+        offers marks;
+      - a link whose stored credential cannot be read is still linked — what is
+        offered never flips because a key went wrong.
+    TAKING BACK one's own marks is NOT asked this: a viewer who links a service
+    after marking keeps the marks as a second source and may always remove
+    them, which is how they tidy up after linking."""
+    access = await auth.tracker_access(user_id)
+    return access.granted and not access.has_tracker_identity
 
 
 # ---------------------------------------------------------------------------

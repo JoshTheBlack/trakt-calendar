@@ -314,14 +314,14 @@ class SignInOutcomeTests(TraktOAuthTestCase):
 
 class LinkOutcomeTests(TraktOAuthTestCase):
 
-    def test_linking_makes_distrakt_reachable_for_an_approved_user(self):
-        """The Trakt half of the distrakt gate has never had a flow that
-        satisfies it until now. Probed through a tracker read that asks no
-        service, so the answer is the gate's."""
+    def test_an_approved_user_reaches_distrakt_before_and_after_linking(self):
+        """The tracker's gate is its grant alone, so linking adds a history to
+        read and is never what lets the viewer in. Probed through a tracker read
+        that asks no service, so the answer is the gate's."""
         probe = "/distrakt/fragments/search-stored"
         user = self.make_user("watcher", calendar_approved=True, distrakt_approved=True)
         self.sign_in_as(user)
-        self.assertEqual(self.client.get(probe).status_code, 403)
+        self.assertEqual(self.client.get(probe).status_code, 200)
         self.callback(self.start("/auth/trakt/link"))
         self.assertEqual(self.client.get(probe).status_code, 200)
 

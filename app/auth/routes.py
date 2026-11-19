@@ -746,8 +746,9 @@ async def _account_context(request: Request, session_id: str, **notes) -> dict:
         "account_tabs": ACCOUNT_TABS,
         # This page gates the tracker's menu item server-side rather than leaving
         # it to CSS — it must not mention the tracker at all to an account without
-        # the grant. Same two conditions the tracker's own access level enforces.
-        "distrakt_available": bool(user and user.distrakt_approved and user.has_tracker_identity),
+        # the grant. The same condition the tracker's own access level enforces:
+        # the grant alone.
+        "distrakt_available": bool(user and user.distrakt_approved),
         "user": user,
         "linked": linked,
         "needs_reconnect": needs_reconnect,

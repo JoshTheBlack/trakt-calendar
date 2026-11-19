@@ -1129,30 +1129,30 @@ class AccountPageDisclosureTests(RegressionTestCase):
         self.login("tracker")
         self.assertIn("distrakt", self.me().lower())
 
-    def test_a_tracker_user_with_nothing_linked_is_told_what_to_connect(self):
-        """The exact dead end: approved for the tracker, nothing that can read a
-        watch history linked, so every tracker route refuses and nothing says why.
+    def test_a_tracker_user_with_nothing_linked_is_told_what_linking_adds(self):
+        """Approved for the tracker with nothing that keeps a watch history
+        linked: the tracker works — it keeps what they mark there — and the card
+        says linking is optional and what it adds, rather than calling the
+        tracker unfinished.
 
         THE SERVICES ARE NAMED FROM THE REGISTRY, so the sentence stays true as
-        sources are added. It named Trakt alone while Trakt was the only service
-        that could answer, and that sentence became wrong the moment a second one
-        could: it told somebody signed in with the other service to go and link a
-        service they may have chosen against.
+        sources are added: naming one alone would point somebody signed in with
+        the other at a service they may have chosen against.
         """
         self.make_user("tracker", distrakt_approved=True)
         self.login("tracker")
         body = self.me()
-        self.assertIn("to finish setting up distrakt", body)
+        self.assertIn("Linking is optional", body)
         self.assertIn("Trakt or Simkl", body)
+        self.assertNotIn("finish setting up distrakt", body)
 
     def test_the_notice_is_gone_once_any_of_them_is_linked(self):
-        """It asks for A service, not for a particular one — so linking either
-        answers it. Without this the page would go on demanding a link somebody
-        has already made, from a service that is already answering."""
+        """It speaks of A service, not of a particular one — so linking either
+        answers it."""
         user_id = self.make_user("tracker", distrakt_approved=True)
         self.link_identity(user_id, "simkl", 901, "simkl-token")
         self.login("tracker")
-        self.assertNotIn("to finish setting up distrakt", self.me())
+        self.assertNotIn("Linking is optional", self.me())
 
     def test_administrator_is_not_advertised_to_non_admins(self):
         self.make_user("plain")
@@ -1212,16 +1212,13 @@ class DeviceAuthAdoptsTheTokenTests(RegressionTestCase):
         self.assertEqual([r["provider"] for r in rows], ["trakt"])
         self.assertEqual(rows[0]["provider_user_id"], "424242")
 
-    def test_the_linked_account_unblocks_the_tracker(self):
-        """has_trakt_identity is the half of the distrakt gate that was missing."""
-        # As a browser asks for it: the refusal is a redirect to /me for a
-        # navigation, which is exactly the symptom — the tracker bouncing to the
-        # account page with no explanation.
+    def test_the_tracker_opens_before_and_after_the_link(self):
+        """The tracker's gate is its grant alone, so linking adds a history to
+        read and is never what opens it — the page is there on both sides."""
         browser = {"accept": "text/html"}
         asyncio.run(auth.set_distrakt_approved(self.user_id, True))
         self.login("boss")  # a fresh session, so the flag is re-read
-        resp = self.client.get("/distrakt", headers=browser, follow_redirects=False)
-        self.assertEqual((resp.status_code, resp.headers["location"]), (303, "/me"))
+        self.assertEqual(self.client.get("/distrakt", headers=browser).status_code, 200)
         self.poll()
         self.login("boss")
         self.assertEqual(self.client.get("/distrakt", headers=browser).status_code, 200)

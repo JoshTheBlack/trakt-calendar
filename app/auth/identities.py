@@ -12,7 +12,7 @@ from typing import NamedTuple
 from .. import db, secrets_box
 from ..config import Settings, load_settings
 from ..media import user_images
-from . import encryption_flow, invites, prefs, revocation, unlink_consequences, users
+from . import encryption_flow, invites, prefs, revocation, sessions, unlink_consequences, users
 
 
 def insert_linked_identity(
@@ -184,6 +184,30 @@ def ways_in(conn: db.Connection, user_id: int) -> WaysIn:
 async def account_ways_in(user_id: int) -> WaysIn:
     """`ways_in` on a connection of its own, for a page drawing what it offers."""
     return await db.run(lambda conn: ways_in(conn, user_id))
+
+
+class TrackerAccess(NamedTuple):
+    """What a STORED account holds of the tracker: its grant, and whether it has
+    linked a service that keeps a watch history (sessions.holds_tracker_identity).
+    The session's CurrentUser answers the same two for a request; this answers
+    them for a user id — a details panel or a removal names a viewer, not a
+    session."""
+    granted: bool
+    has_tracker_identity: bool
+
+
+async def tracker_access(user_id: int) -> TrackerAccess:
+    """`user_id`'s tracker grant and tracker identity, in one read. An account
+    that does not exist holds neither."""
+    row = await db.fetch_one(
+        "SELECT u.distrakt_approved AS granted, "
+        "       (SELECT group_concat(li.provider) FROM linked_identities li "
+        "         WHERE li.user_id = u.id) AS linked "
+        "  FROM users u WHERE u.id = ?", (user_id,))
+    if row is None:
+        return TrackerAccess(False, False)
+    linked = [name for name in str(row["linked"] or "").split(",") if name]
+    return TrackerAccess(bool(row["granted"]), sessions.holds_tracker_identity(linked))
 
 
 async def find_identity(provider: str, provider_user_id: str | int):

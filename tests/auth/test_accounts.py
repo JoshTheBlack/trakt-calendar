@@ -437,24 +437,23 @@ class DependencyTests(AuthTestCase):
         with self.assertRaises(auth.AuthError):
             await auth.require_admin(request)
 
-    async def test_distrakt_level_requires_approval_and_a_trakt_link(self):
+    async def test_distrakt_level_is_the_grant_alone(self):
+        """No linked service is asked for: an approved account that linked
+        nothing keeps a tracker of what it marks watched there."""
         user_id = await self.make_user(calendar_approved=True)
         session_id = await auth.create_session(user_id)
+        await db.transaction(lambda conn: auth.insert_linked_identity(
+            conn, user_id=user_id, provider="trakt", provider_user_id=1))
         request = fake_request(cookies={auth.COOKIE_NAME_SECURE: session_id})
         with self.assertRaises(auth.AuthError) as ctx:
             await auth.require_distrakt(request)
         self.assertEqual(ctx.exception.reason, "distrakt_not_approved")
 
-        await db.execute("UPDATE users SET distrakt_approved = 1 WHERE id = ?", (user_id,))
-        with self.assertRaises(auth.AuthError) as ctx:
-            await auth.require_distrakt(fake_request(
-                cookies={auth.COOKIE_NAME_SECURE: session_id}))
-        self.assertEqual(ctx.exception.reason, "trakt_link_required")
-
-        await db.transaction(lambda conn: auth.insert_linked_identity(
-            conn, user_id=user_id, provider="trakt", provider_user_id=1))
+        unlinked = await self.make_user(username="unlinked", calendar_approved=True,
+                                        distrakt_approved=True)
+        unlinked_session = await auth.create_session(unlinked)
         self.assertIsNotNone(await auth.require_distrakt(fake_request(
-            cookies={auth.COOKIE_NAME_SECURE: session_id})))
+            cookies={auth.COOKIE_NAME_SECURE: unlinked_session})))
 
     async def test_admin_level(self):
         request = await self._request_for(is_admin=True)

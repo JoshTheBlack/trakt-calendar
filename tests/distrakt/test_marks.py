@@ -96,6 +96,69 @@ class TheWhenRuleTests(unittest.TestCase):
                          {marks.VIEWING_GONE})
 
 
+class WhoIsOfferedAMarkTests(DistraktTestCase):
+    """`offered`: the tracker grant, and no linked service that keeps a watch
+    history — each way an account can stand, by its stored rows."""
+
+    async def link(self, provider: str, *, token: str | None = "t", user_id=None) -> None:
+        from app import auth
+        await db.transaction(lambda conn: auth.insert_linked_identity(
+            conn, user_id=user_id or self.user_id, provider=provider,
+            provider_user_id=f"{provider}-{user_id or self.user_id}", access_token=token))
+
+    async def test_the_grant_and_nothing_linked_is_offered(self):
+        self.assertTrue(await marks.offered(self.user_id))
+
+    async def test_no_grant_is_not_offered(self):
+        await db.execute("UPDATE users SET distrakt_approved = 0 WHERE id = ?", (self.user_id,))
+        self.assertFalse(await marks.offered(self.user_id))
+
+    async def test_an_account_that_does_not_exist_is_not_offered(self):
+        self.assertFalse(await marks.offered(self.user_id + 999))
+
+    async def test_a_linked_service_that_keeps_a_history_is_not_offered(self):
+        for provider in ("trakt", "simkl"):
+            with self.subTest(provider=provider):
+                user_id = await make_user(f"linked-{provider}")
+                await self.link(provider, user_id=user_id)
+                self.assertFalse(await marks.offered(user_id))
+
+    async def test_a_link_whose_credential_cannot_be_read_still_counts(self):
+        """An identity row, not a usable token: what is offered never flips
+        because a key went wrong."""
+        await self.link("trakt", token=None)
+        self.assertFalse(await marks.offered(self.user_id))
+
+    async def test_a_withheld_link_still_counts(self):
+        """A service linked to another account than its history was read from —
+        waiting on the Replace question — is linked: the viewer has a service."""
+        from app.distrakt import history_passes
+        await self.link("trakt")
+        with mock.patch.object(history_passes, "withheld",
+                               mock.AsyncMock(return_value=frozenset({"trakt"}))):
+            self.assertFalse(await marks.offered(self.user_id))
+
+    async def test_an_unlinked_service_whose_plays_are_still_stored_does_not_count(self):
+        await store_watches(self.user_id, SHOW, {1: [1, 2]}, "trakt", ids={"trakt": 700})
+        self.assertTrue(await marks.offered(self.user_id))
+
+    async def test_tmdb_and_plex_keep_no_history_and_do_not_count(self):
+        await self.link("tmdb")
+        await self.link("plex")
+        self.assertTrue(await marks.offered(self.user_id))
+
+    async def test_linking_after_marking_takes_the_offer_away_and_keeps_the_marks(self):
+        """The marks stay, a second source beside the service's history; what
+        goes is the offer to make more."""
+        await marks.mark(self.user_id, marks.Episodes(SHOW, 1, (1,), {"tmdb": 700}),
+                         marks.UNKNOWN, settings=SETTINGS)
+        await self.link("simkl")
+        self.assertFalse(await marks.offered(self.user_id))
+        self.assertEqual(len(await db.fetch_all(
+            "SELECT 1 FROM watch_plays WHERE user_id = ? AND source = ?",
+            (self.user_id, LOCAL))), 1)
+
+
 class MarkTestCase(DistraktTestCase):
     async def asyncSetUp(self):
         await super().asyncSetUp()
