@@ -359,7 +359,8 @@ class DepartureTests(WatchlistTestCase):
         key = distrakt.record_key(a_record(1))
         if departure is ww.Departure.ABANDON:
             record = await distrakt.find_user_record(self.user_id, key, season)
-            await lifecycle.give_up(self.user_id, record, month=month_back(0))
+            await lifecycle.give_up(self.user_id, record, month=month_back(0),
+                                    abandoned_form="`Gone S01`")
         else:
             await distrakt.remove_user_record(self.user_id, key, season)
         await self.finish([pending])
@@ -553,7 +554,8 @@ class DepartureTests(WatchlistTestCase):
             pending = ww.expect(self.user_id, keys[n - 1], ww.Departure.ABANDON)
             record = await distrakt.find_user_record(
                 self.user_id, distrakt.record_key(a_record(n)), 1)
-            await lifecycle.give_up(self.user_id, record, month=month_back(0))
+            await lifecycle.give_up(self.user_id, record, month=month_back(0),
+                                    abandoned_form="`Gone S01`")
             await ww.after_request(self.user_id, [pending])
             if n == 1:
                 # The first pass is at the service before the next departure.

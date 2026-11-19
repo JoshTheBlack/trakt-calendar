@@ -23,7 +23,7 @@ from ..metadata import descriptions
 from ..metadata import labels as title_labels
 from ..metadata import plays as stored_plays
 from ..providers.base import Media, collect_ids, item_key, parse_item_key, resolve_key
-from . import store
+from . import discord_fmt, store
 from .store import IDENTITY_COLUMNS, MONTH_RECORD_COLUMNS, USER_RECORD_COLUMNS
 
 logger = logging.getLogger(__name__)
@@ -37,9 +37,15 @@ logger = logging.getLogger(__name__)
 # reported it — see MIGRATION_22. 6 stopped carrying those caches (the watch
 # state, per-season progress and film watches — what the stored plays replaced;
 # a service's plays are read from the service again) and carries the plays only
-# this app holds (`plays`) and the films an open month hides instead. Version 1
-# to 5 documents still restore; see _upgrade_legacy for what that takes and what
-# it cannot carry across — a version-5 document's caches are dropped as caches.
+# this app holds (`plays`) and the films an open month hides instead; and neither
+# a month record nor a list record carries a copy of its season's facts
+# (store.SEASON_FACTS — cadence, premiere, finale and the airing flags), which
+# are the title store's. Version 1 to 5 documents still restore; see
+# _upgrade_legacy for what that takes and what it cannot carry across — a
+# version-5 document's caches are dropped as caches. A document of ANY version
+# that carries the season facts on its records — every one before 6, and a 6
+# taken before records stopped keeping them — restores with them dropped
+# (`_restorable_records`).
 EXPORT_SCHEMA = 6
 SUPPORTED_EXPORT_SCHEMAS = (1, 2, 3, 4, 5, 6)
 
@@ -212,10 +218,8 @@ def _rekey_roster(doc: dict) -> list[dict]:
 def _premiered_in(row: dict) -> bool:
     """Whether a legacy row's "M/D" premiere date falls in the month it sits on.
 
-    Read here rather than through discord_fmt so this stays a pure document
-    transform with no feature module behind it; the format is two integers either
-    side of a slash and a row that does not carry one simply did not premiere in
-    a month anybody can name.
+    The format is two integers either side of a slash, and a row that does not
+    carry one simply did not premiere in a month anybody can name.
     """
     premiere = str(row.get("premiere") or "")
     month = str(row.get("month") or "")
@@ -268,9 +272,13 @@ def _split_roster(rows: list[dict], stamp: int) -> tuple[list[dict], list[dict]]
         # `created_at` is new in this shape. A legacy row never recorded when it
         # was written, so it is stamped with the moment the backup was TAKEN
         # rather than the moment of the restore: that is the closest thing the
-        # document knows to when the row existed.
+        # document knows to when the row existed. The row's season facts DECIDE
+        # here — whether it premiered in its month, which list it is on, its
+        # abandoned line — and are not carried onto a record, which keeps none
+        # (store.SEASON_FACTS).
         shared = {"created_at": stamp,
-                  **{k: v for k, v in row.items() if k not in {"bucket", "abandoned"}}}
+                  **{k: v for k, v in row.items()
+                     if k not in {"bucket", "abandoned", *store.SEASON_FACTS}}}
         if _premiered_in(row):
             # A premiere record carries no viewer progress: it is a snapshot of
             # the show as it premiered, which is what makes it safe to keep.
@@ -278,7 +286,7 @@ def _split_roster(rows: list[dict], stamp: int) -> tuple[list[dict], list[dict]]
                                   "kind": str(store.premiere_kind(row.get("season")))})
         kind = _settled_kind(row)
         if kind:
-            month_records.append({**shared, "kind": kind})
+            month_records.append(_with_abandoned_form({**shared, "kind": kind}, row))
         elif season_key not in settled_seasons:
             # Giving up on a season in March is a statement about the season, so a
             # copy of it left on February must not put it back on the list.
@@ -288,13 +296,53 @@ def _split_roster(rows: list[dict], stamp: int) -> tuple[list[dict], list[dict]]
     user_records = [
         {"created_at": stamp}
         | {k: v for k, v in row.items() if k not in {"bucket", "abandoned", "month",
-                                                     "abandoned_form"}}
+                                                     "abandoned_form", *store.SEASON_FACTS}}
         | {"kind": str(store.RecordKind.CATCHUP if row.get("finished_airing")
                        or row.get("cadence") == "b" else store.RecordKind.KEEPUP),
            "came_back": 0}
         for row in listed.values()
     ]
     return month_records, user_records
+
+
+# The two tables whose rows carried a season's facts before records stopped
+# keeping them.
+_SEASONAL_TABLES = ("distrakt_month_records", "distrakt_user_seasons")
+
+
+def _with_abandoned_form(record: dict, old: dict) -> dict:
+    """`record`, an abandoned one given the line its month draws it with where it
+    has none — worked out from `old`, the document's own row, by the rule the
+    abandon itself follows (discord_fmt.freeze_form).
+
+    THE LINE IS FROZEN BECAUSE NOTHING CAN DRAW IT AGAIN. It reads whether the
+    season had started airing and its cadence, and a record keeps neither
+    (store.SEASON_FACTS) — so a file whose abandoned row never had its line
+    written down (one taken before the line existed) is the last place those
+    facts are, and the line is made from them here, before they are dropped.
+    """
+    if record.get("kind") != store.RecordKind.ABANDONED or record.get("abandoned_form"):
+        return record
+    return {**record, "abandoned_form": discord_fmt.freeze_form(old)}
+
+
+def _restorable_records(table: str, rows: list) -> list:
+    """A document's month records or list records as this schema stores them:
+    an abandoned record's line made where it has none (`_with_abandoned_form`),
+    then the season's facts DROPPED (store.SEASON_FACTS).
+
+    DROPPED BY NAME, NOT LEFT TO FALL OUT. The insert names only the columns a
+    record has, so the keys would be skipped anyway — but that is the branch for
+    a column the document does not mention, the opposite case, and a document
+    that names a field the record no longer keeps is a statement this restore
+    ignores on purpose: a copy of what a season looked like when the backup was
+    taken, which the title store now answers for. A row that is not an object is
+    left for the insert to refuse, in its own words."""
+    if table not in _SEASONAL_TABLES:
+        return rows
+    return [{k: v for k, v in _with_abandoned_form(row, row).items()
+             if k not in store.SEASON_FACTS} if isinstance(row, dict) else row
+            for row in rows]
 
 
 def _split_legacy_roster(doc: dict, upgraded: dict) -> None:
@@ -365,7 +413,7 @@ async def restore_user_data(user_id: int, doc: dict) -> None:
         rows = doc.get(table)
         if not isinstance(rows, list):
             raise RestoreError(f"{table} must be a list")
-        payload[table] = rows
+        payload[table] = _restorable_records(table, rows)
     if "share_highlights" in payload:
         payload["share_highlights"] = _restored_highlights(payload["share_highlights"])
     plays = _restored_plays(doc.get(_PLAYS))

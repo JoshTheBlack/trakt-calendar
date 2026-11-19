@@ -153,10 +153,9 @@ async def freeze_month(user_id: int, doc: dict, settings) -> dict:
     holds the counts it settled on, written at the moment the verdict was reached,
     and re-deriving them here from today's history would let a rewatch months
     later rewrite what a month recorded. A PREMIERE record carries no viewer
-    progress at all, so the only thing a lookup can tell us about it is the
-    catalogue half: how many episodes the season turned out to have, and when it
-    started and ended. That much is corrected, here and afterwards, because it is
-    a statement about the show rather than about the viewer.
+    progress at all, so the only thing a lookup can tell us about it is how many
+    episodes the season turned out to have, which is corrected here. When it
+    started and ended is not the record's to keep (store.SEASON_FACTS).
     """
     from . import watch_history
     records = doc.get("shows") or []
@@ -182,7 +181,7 @@ async def freeze_month(user_id: int, doc: dict, settings) -> dict:
             live = by_key.get(live_key(rec))
             if live is None:
                 continue
-            rec.update({field: live[field] for field in lifecycle.CATALOGUE_FIELDS})
+            rec["total"] = live["total"]
     # Snapshot the movies watched during this month so the frozen second notice
     # keeps its **Movies** section offline forever.
     doc["movies"] = watch_history.movies_in_range(

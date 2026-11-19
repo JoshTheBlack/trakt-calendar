@@ -892,7 +892,11 @@ page 3.5–4 s after it opened. A
 BACKUP (schema 6) carries the plays only this app holds (each source's
 `readable_back`) as a section restored by upsert — twice adds nothing — and the
 hides with the month rows; a service's plays are never in it and a restore leaves
-them alone.
+them alone. NOR DOES A RECORD IN IT CARRY A COPY OF ITS SEASON'S FACTS — cadence,
+premiere, finale, the airing flags (`store.SEASON_FACTS`): a record keeps none,
+and a document of any version that does restores with them dropped, an abandon
+whose line was never written down given it first from the file's own row
+(`backup._restorable_records`).
 
 **Deleting a stored history is only ever the viewer's own act, pressed twice;
 unlinking stops every call and deletes nothing unless asked.** Three ways in, one

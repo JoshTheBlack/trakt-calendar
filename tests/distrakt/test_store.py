@@ -245,7 +245,7 @@ class MonthRecordTests(DistraktTestCase):
         self.assertEqual((rec["match_source"], rec["match_id"]), ("tmdb", "900"))
         self.assertEqual(rec["key"], "show:tmdb:900")
         self.assertEqual(rec["ids"]["trakt"], 12345)
-        self.assertEqual((rec["season"], rec["total"], rec["cadence"]), (2, 8, "Sun"))
+        self.assertEqual((rec["season"], rec["total"]), (2, 8))
         # `bucket` is derived from the kind, never stored beside it.
         self.assertEqual(rec["kind"], "season_premiere")
         self.assertEqual(rec["bucket"], "returning")
@@ -329,9 +329,38 @@ class MonthRecordTests(DistraktTestCase):
         self.assertEqual(await distrakt.list_months(self.user_id),
                          [month_back(3), month_back(1), month_back(0)])
 
+    async def test_a_record_keeps_no_copy_of_its_seasons_facts(self):
+        """A season's cadence, dates and airing flags are the title store's, and
+        a record handed them stores none: neither table's write names them, so
+        the columns keep their defaults, and neither read hands them back."""
+        facts = {"cadence": "Sun", "premiere": "7/12", "finale": "8/23",
+                 "started_airing": True, "finished_airing": True}
+        await distrakt.add_month_record(self.user_id, self.month, a_record(
+            900, kind=distrakt.RecordKind.SEASON_PREMIERE, season=2, **facts))
+        await distrakt.add_user_record(self.user_id, a_record(
+            901, kind=distrakt.RecordKind.CATCHUP, **facts))
+        # An update of each, carrying them again, writes none of them either.
+        await distrakt.add_month_record(self.user_id, self.month, a_record(
+            900, kind=distrakt.RecordKind.SEASON_PREMIERE, season=2, total=9, **facts))
+        await distrakt.add_user_record(self.user_id, a_record(
+            901, kind=distrakt.RecordKind.CATCHUP, watched=1, **facts))
+        for table in ("distrakt_month_records", "distrakt_user_seasons"):
+            with self.subTest(table=table):
+                row = await db.fetch_one(
+                    f"SELECT cadence, premiere, finale, started_airing, finished_airing "
+                    f"FROM {table} WHERE user_id = ?", (self.user_id,))
+                self.assertEqual(tuple(row), (None, None, None, 0, 0))
+        rec, = (await distrakt.load_month(self.user_id, self.month))["shows"]
+        listed, = await distrakt.user_records(self.user_id)
+        for field in facts:
+            self.assertNotIn(field, rec, field)
+            self.assertNotIn(field, listed, field)
+        for columns in (store.MONTH_RECORD_COLUMNS, store.USER_RECORD_COLUMNS):
+            self.assertFalse(set(facts) & set(columns))
+
     async def test_a_frozen_month_survives_a_round_trip(self):
         """A frozen month renders offline from these fields alone, so they have to
-        come back exactly as written — including the airing flags and the
+        come back exactly as written — the counts it settled on and the
         month-level movies snapshot."""
         month = month_back(2)
         doc = distrakt.new_month_doc(month)
@@ -350,12 +379,11 @@ class MonthRecordTests(DistraktTestCase):
         self.assertTrue(back["closed"])
         self.assertEqual(back["movies"], doc["movies"])
         rec, = back["shows"]
-        self.assertTrue(rec["started_airing"])
-        self.assertTrue(rec["finished_airing"])
+        self.assertEqual((rec["watched"], rec["total"]), (8, 8))
         self.assertEqual(rec["bucket"], "completed")
         self.assertEqual(rec["ids"], {"trakt": 7, "tmdb": 42, "trakt_slug": "s"})
         # frozen_shows reads them straight back with no Trakt call.
-        self.assertTrue(distrakt.frozen_shows(back)[0]["started_airing"])
+        self.assertEqual(distrakt.frozen_shows(back), back["shows"])
 
     async def test_a_refused_save_does_not_empty_the_month_first(self):
         """The records are validated before the transaction opens, so a doc with
@@ -403,16 +431,16 @@ class UserRecordTests(DistraktTestCase):
                          {"watched": 3})
 
     async def test_a_bool_matches_the_0_or_1_it_is_stored_as(self):
-        """Otherwise every record would differ on every airing flag for ever, and
-        the check would save nothing at all."""
+        """Otherwise every record would differ on every flag for ever, and the
+        check would save nothing at all."""
         await distrakt.add_user_record(self.user_id, a_record(
-            8, kind=distrakt.RecordKind.CATCHUP, finished_airing=True))
+            8, kind=distrakt.RecordKind.CATCHUP, came_back=True))
         row = await db.fetch_one(
             "SELECT * FROM distrakt_user_seasons WHERE user_id = ? AND match_id = '8'",
             (self.user_id,))
-        self.assertEqual(store._differences(row, {"finished_airing": True}), {})
-        self.assertEqual(store._differences(row, {"finished_airing": False}),
-                         {"finished_airing": False})
+        self.assertEqual(store._differences(row, {"came_back": True}), {})
+        self.assertEqual(store._differences(row, {"came_back": False}),
+                         {"came_back": False})
 
     async def test_a_real_change_still_lands(self):
         await distrakt.add_user_record(self.user_id, a_record(

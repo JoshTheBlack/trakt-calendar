@@ -337,7 +337,6 @@ async def _file_finished(user_id, month_key: str, record: dict, detail) -> dict:
     total = int((detail or {}).get("total") or 0)
     return await distrakt_store.add_month_record(user_id, month_key, {
         **record,
-        **{field: (detail or {}).get(field) for field in lifecycle.CATALOGUE_FIELDS},
         "kind": distrakt_store.RecordKind.COMPLETED,
         "watched": total,
         "total": total,
@@ -369,13 +368,6 @@ async def _record_past(user_id, month_key: str, show: dict, detail, settings) ->
     makes a wrong one wrong for ever: it renders as a part-watched season on a
     month nothing will ever revisit, and reaches the ranker import as a wrong
     episode count.
-
-    THE AIR-DATE FLAGS ARE STATED RATHER THAN READ. Every other record takes them
-    from the lookup, which is right while a season is still being kept up with;
-    here the viewer has said one was finished in a month that has ended, so it had
-    started and had finished — and a lookup that happens to disagree (a service
-    still listing an unaired episode, a catalogue since reshaped) would render
-    their own statement back to them as a season that never began.
     """
     total = int((detail or {}).get("total") or 0)
     if not total:
@@ -387,11 +379,6 @@ async def _record_past(user_id, month_key: str, show: dict, detail, settings) ->
             "kind": distrakt_store.RecordKind.COMPLETED,
             "watched": total,
             "total": total,
-            "cadence": (detail or {}).get("cadence"),
-            "premiere": (detail or {}).get("premiere"),
-            "finale": (detail or {}).get("finale"),
-            "started_airing": True,
-            "finished_airing": True,
         })
     except distrakt_store.UnkeyableRecord as exc:
         return str(exc)
@@ -3673,10 +3660,13 @@ async def api_distrakt_add(request: Request):
         if already_finished:
             await _file_finished(user_id, month_key, show, detail)
         elif detail and not detail.get("started_airing"):
+            # A PREMIERE, BY THE SEASON'S OWN ANSWER — which is read here and not
+            # filed: the record keeps the episode total and no copy of the
+            # season's dates (store.SEASON_FACTS).
             await distrakt_store.add_month_record(user_id, month_key, {
                 **show,
                 "kind": distrakt_store.premiere_kind(show["season"]),
-                **{field: detail.get(field) for field in lifecycle.CATALOGUE_FIELDS},
+                "total": detail.get("total"),
             })
         else:
             await lifecycle.follow(user_id, {**show, **detail, "season": show["season"]})

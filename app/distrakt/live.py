@@ -20,11 +20,11 @@ from .store import Bucket, record_key
 
 logger = logging.getLogger(__name__)
 
-# The fields a stored record carries a LAST-KNOWN copy of, and that a live pass
-# normally replaces. Named once because the degraded path below falls back to
-# exactly this set — a list that drifted would render a mix of live and stale
-# numbers with nothing saying which was which.
-_LIVE_FIELDS = ("total", "cadence", "premiere", "finale", "started_airing", "finished_airing")
+# The fields a season's answer lays onto a row for this pass: what the page
+# draws and the list's transitions decide by. A stored record keeps none of
+# them but `total` (store.SEASON_FACTS) — they are facts about the show, and
+# the answer is where they come from.
+_LIVE_FIELDS =("total", "cadence", "premiere", "finale", "started_airing", "finished_airing")
 
 
 def live_key(rec: dict) -> tuple[str, int]:

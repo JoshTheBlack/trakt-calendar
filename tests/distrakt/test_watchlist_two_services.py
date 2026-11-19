@@ -149,7 +149,8 @@ class TwoServicesTestCase(DistraktTestCase):
         key = distrakt.record_key(a_record(1))
         if departure is ww.Departure.ABANDON:
             record = await distrakt.find_user_record(self.user_id, key, 1)
-            await lifecycle.give_up(self.user_id, record, month=month_back(0))
+            await lifecycle.give_up(self.user_id, record, month=month_back(0),
+                                    abandoned_form="`Gone S01`")
         else:
             await distrakt.remove_user_record(self.user_id, key, 1)
         with patch.object(ww, "nudge", lambda user_id: None):

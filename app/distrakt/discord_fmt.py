@@ -20,10 +20,13 @@ LIVE SHOW SHAPE (one dict per show+season, the input `bucket_of` and the line
 renderers below read):
   title (str), season (int), network (str),
   abandoned (bool), abandoned_form (str | None),
-  watched (int, "x"), total (int, "y"),
+  watched (int, "x"), total (int, "y")
+— the record's — and, laid on by whoever read the season's answer (a stored
+record keeps no copy of them; store.SEASON_FACTS):
   cadence ("b" | "Sun".."Sat" | None),
   premiere (str "M/D" | None), finale (str "M/D" | None),
   started_airing (bool), finished_airing (bool).
+A field not laid on reads as unknown: no date, no cadence, not started.
 
 Exact literal formats below are verified against a hand-provided sample of a
 real month's posts, since Discord markdown spacing/punctuation is easy to get

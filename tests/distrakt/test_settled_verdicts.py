@@ -522,7 +522,9 @@ class AnsweringTheQuestionTests(AppTestCase):
                              headers={"Origin": ORIGIN})
         listed, = self._listed()
         self.assertEqual(listed["total"], TOTAL)
-        self.assertTrue(listed["finished_airing"])
+        # The lookup says the season has finished airing, which is what files it
+        # as one to catch up on; the row keeps no copy of the flag itself.
+        self.assertEqual(listed["kind"], distrakt_store.RecordKind.CATCHUP)
 
     def test_dismiss_keeps_the_verdict_exactly_as_it_was(self):
         resp = self.client.post("/api/distrakt/unknown-dismiss",

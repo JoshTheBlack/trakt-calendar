@@ -325,7 +325,8 @@ class TheViewerGivesUpTests(LifecycleTestCase):
         refusing there would make the control do nothing on exactly the rows it is
         most often pressed on."""
         record = await lifecycle.give_up(
-            self.user_id, _show(2, started=False, total=0), month=self.this_month)
+            self.user_id, _show(2, started=False, total=0), month=self.this_month,
+            abandoned_form="`Show 2 S01 (0/0)`")
 
         self.assertEqual(record["kind"], store.RecordKind.ABANDONED)
         self.assertEqual(await self.month_kinds(self.this_month),
@@ -336,7 +337,8 @@ class TheViewerGivesUpTests(LifecycleTestCase):
         month, not a duplicate."""
         await store.add_month_record(self.user_id, self.this_month, _show(
             3, kind=store.RecordKind.SERIES_PREMIERE))
-        await lifecycle.give_up(self.user_id, _show(3), month=self.this_month)
+        await lifecycle.give_up(self.user_id, _show(3), month=self.this_month,
+                                abandoned_form="`Show 3 S01 (0/8)`")
 
         kinds = sorted(r["kind"] for r in
                        await store.month_records(self.user_id, self.this_month))
@@ -346,13 +348,15 @@ class TheViewerGivesUpTests(LifecycleTestCase):
     async def test_taking_it_back_migrates_it_and_the_month_row_does_not_survive(self):
         await lifecycle.follow(self.user_id, _show(4, watched=2, finished=True))
         await lifecycle.give_up(self.user_id, _show(4, watched=2, finished=True),
-                                month=self.this_month)
+                                month=self.this_month, abandoned_form="`Show 4 S01 (2/8)`")
 
         restored = await lifecycle.take_back(self.user_id, _key(4), 1,
                                              month=self.this_month)
 
-        self.assertEqual(restored["kind"], store.RecordKind.CATCHUP,
-                         "the air dates decide which list it comes back onto")
+        # BACK ON THE LIST, as the waiting kind: the abandoned record keeps no
+        # copy of the season's air dates, and the next load's season answer is
+        # what moves a listed row between keepup and catchup (lifecycle.follow).
+        self.assertEqual(restored["kind"], store.RecordKind.KEEPUP)
         self.assertEqual(await self.month_kinds(self.this_month), {},
                          "the month went on recording a verdict just withdrawn")
 

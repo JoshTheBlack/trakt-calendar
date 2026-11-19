@@ -329,9 +329,9 @@ class RolloverTests(RolloverTestCase):
         self.assertEqual(by_id[101]["kind"], distrakt.RecordKind.SERIES_PREMIERE)
         self.assertEqual(by_id[102]["kind"], distrakt.RecordKind.COMPLETED)
         self.assertEqual(by_id[103]["kind"], distrakt.RecordKind.ABANDONED)
-        # The freeze corrects the catalogue half of a premiere record, so the
-        # frozen month renders its announcement offline afterwards.
-        self.assertTrue(by_id[101]["started_airing"])
+        # The freeze files no season facts onto a premiere record: its dates and
+        # airing flags are the title store's (store.SEASON_FACTS).
+        self.assertNotIn("started_airing", by_id[101])
 
         # The new month holds nothing the closing month had — nor anything of its
         # own yet: its premieres wait for Import.

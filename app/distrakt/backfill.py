@@ -322,9 +322,7 @@ def _completed_record(described: dict, total: int) -> dict:
 
     watched == total by construction, for the same reason, and a settled record's
     counts are never recomputed — so writing anything else would render as a
-    part-watched season forever. The airing flags are stated for the same reason
-    they are on a hand-filled past month: it finished, so it had started and
-    ended, whatever a lookup made later says.
+    part-watched season forever.
     """
     return {
         **described,
@@ -332,8 +330,6 @@ def _completed_record(described: dict, total: int) -> dict:
         "abandoned_form": None,
         "watched": total,
         "total": total,
-        "started_airing": True,
-        "finished_airing": True,
         "added_by": distrakt.ADDED_BY_HISTORY,
     }
 

@@ -79,13 +79,6 @@ from .store import RecordKind
 from .. import db
 from ..providers.base import ItemKey, parse_item_key
 
-# What a season lookup may correct on a PREMIERE record. `watched` is deliberately
-# not among them: a premiere record carries no viewer progress — it is a snapshot
-# of the show as it premiered — and that is exactly what makes correcting the rest
-# of it safe to do on every load, for ever, including on a month that has frozen.
-CATALOGUE_FIELDS = ("total", "cadence", "premiere", "finale",
-                    "started_airing", "finished_airing")
-
 # How a reopening asks what a season looks like now: given the stored record and
 # the season number, whatever the provider currently says about it — the same
 # fields a season lookup reports — or an empty mapping when it could not say.
@@ -257,14 +250,11 @@ async def follow(user_id: int, show: dict) -> dict:
 
 
 async def correct_premiere(user_id: int, month: str, show: Mapping) -> dict:
-    """Write back what a season lookup now says about a premiere record.
+    """Write back the episode total a season lookup now gives a premiere record.
 
-    Only CATALOGUE_FIELDS, and never `watched`: see that tuple. The fields it does
-    write are the ones the first notice renders — the episode total and the
-    premiere/finale dates — and a provider revising them after the fact is
-    ordinary. A month that has frozen still takes these, because the notice is a
-    statement about the show and not about the viewer, and a wrong episode count
-    announced for ever is worse than a month that is not quite immutable.
+    The total alone, and never `watched`: a premiere record carries no viewer
+    progress. Its season's dates, cadence and airing flags are not the record's
+    to keep (store.SEASON_FACTS) — the title store holds them.
     """
     return await store.add_month_record(user_id, month, {
         "kind": show["kind"],
@@ -272,7 +262,7 @@ async def correct_premiere(user_id: int, month: str, show: Mapping) -> dict:
         "match_source": show["match_source"],
         "match_id": show["match_id"],
         "season": int(show["season"]),
-        **{field: show[field] for field in CATALOGUE_FIELDS if field in show},
+        **({"total": show["total"]} if "total" in show else {}),
     })
 
 
@@ -306,12 +296,17 @@ async def finish(user_id: int, key: ItemKey, season: int, *, month: str,
 
 
 async def give_up(user_id: int, show: dict, *, month: str,
-                  abandoned_form: str | None = None) -> dict:
+                  abandoned_form: str) -> dict:
     """The viewer gave up on the season, so it leaves their list and
     becomes `month`'s abandoned record. Returns the record written.
 
     `month` IS THE CLOCK'S CURRENT MONTH, whichever month is on screen — see this
     module's header for why this one and not the viewed month.
+
+    `abandoned_form` IS REQUIRED: the line the month draws the abandon with
+    (discord_fmt.freeze_form), frozen now because it reads the season's airing
+    facts, which the record does not keep — written later, there would be
+    nothing left to draw it from.
 
     A season that is not on the viewer's list is still given up on, and the record
     is written outright rather than migrated: a premiere nobody ever started
