@@ -239,6 +239,25 @@ class TheDrainTests(_RefreshTestCase):
         (row,) = await title_groups()
         self.assertEqual((row["fail_count"], row["failed_at"]), (1, T0 + DAY))
 
+    async def test_a_season_the_service_has_no_group_of_still_backs_off(self):
+        """A failed refresh of a season the service has never listed is carried
+        by a bare group of that season, so the next view leaves it alone for the
+        backoff rather than queueing it again at once."""
+        await _describe("tmdb", "5", at=T0)
+        self.ports["tmdb"] = _Port("tmdb", fails=True)
+        failed_at = T0 + DAY
+        await self.view(refresh.Wanted("show", {"tmdb": 5}, 3), at=failed_at)
+        self.assertIn(("tmdb", "show", "5", 3), [row[:4] for row in await _queue()])
+        await refresh.drain(SETTINGS, now=failed_at)
+        (bare,) = await db.fetch_all(
+            "SELECT tmdb_fetched_at, tmdb_failed_at, tmdb_fail_count, tmdb_episode_count "
+            "FROM seasons WHERE season = 3")
+        self.assertEqual(tuple(bare), (failed_at, failed_at, 1, None))
+        self.assertEqual(await self.view(refresh.Wanted("show", {"tmdb": 5}, 3),
+                                         at=failed_at + 60), 0)
+        self.assertEqual(await self.view(refresh.Wanted("show", {"tmdb": 5}, 3),
+                                         at=failed_at + 2 * 60 * 60), 1)
+
     async def test_a_service_that_says_slow_down_keeps_its_rows_queued_unmarked(self):
         """A 429 is not the title's failure: no backoff is recorded (five would
         give a sparse listing up), the entry stays queued, and the rest of that
