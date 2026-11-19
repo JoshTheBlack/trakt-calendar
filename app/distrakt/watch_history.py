@@ -91,7 +91,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import arrival, counts, film_snapshots, history_passes, naming, store
 from .store import ID_COLUMNS, record_key
-from .. import db, providers
+from .. import auth, db, providers
 from ..metadata import identity as title_identity, labels, plays as stored_plays
 from ..perftrace import span
 from ..providers.base import ItemKey, Media, collect_ids, parse_item_key
@@ -1441,18 +1441,34 @@ async def tracker_ports(settings, user_id: int) -> list:
 
 
 async def history_sources(settings, user_id: int) -> list[str]:
-    """The history sources whose plays count for this account's tracker, most
-    trusted first: every service it has linked that reads one person's viewing
-    (`tracker_ports`, in the viewer's order), then the app's own plays where it
-    holds any of a SHOW — what a season's counts are asked of, and what a row
-    says was read. The app's own history holds only films a viewer added by hand
-    today; named beside every season, it would read as a service that knows none
-    of them."""
+    """The history sources whose plays count for this account's tracker, MOST
+    TRUSTED FIRST — what a season's counts are asked of, what a row says was
+    read, and the order the primary count is picked in (counts.primary_count):
+    every service it has linked that reads one person's viewing
+    (`tracker_ports`), and the app's own history (providers.LOCAL_HISTORY) where
+    it counts.
+
+    THE APP'S OWN HISTORY COUNTS where it holds a play of a SHOW, or where the
+    account holds the tracker and has linked no service that keeps a history —
+    it is then the account's whole record, marked here, and a tracker with a
+    roster and no source would answer "Not configured". Otherwise it is left
+    out: an account whose app-own plays are films alone (a film added by hand)
+    would have it named beside every season, reading as a service that knows
+    none of them — and an account WITHOUT THE TRACKER (whose calendar panels
+    read this too) has no record here to name at all, and would be shown the
+    hidden tracker's name on a tick.
+
+    THE WHOLE LIST FOLLOWS THE VIEWER'S TRACKER ORDER, which may name the app's
+    own history (`prefs.tracker_order`): with a service linked and marks made
+    before it, which of the two decides a season is the viewer's to say."""
+    prefs = await source_prefs.load(user_id)
     names = [str(source) for source, _port in await tracker_ports(settings, user_id)]
     local = providers.LOCAL_HISTORY
-    if await db.run(lambda conn: stored_plays.holds(conn, user_id, local, "show")):
+    access = await auth.tracker_access(user_id)
+    if ((access.granted and not access.has_tracker_identity)
+            or await db.run(lambda conn: stored_plays.holds(conn, user_id, local, "show"))):
         names.append(local)
-    return names
+    return prefs.tracker_order(names)
 
 
 # ---------------------------------------------------------------------------

@@ -113,22 +113,87 @@ class TwoSourceTestCase(unittest.IsolatedAsyncioTestCase):
 
 
 class WhoIsAskedTests(TwoSourceTestCase):
+    """Which sources count, as the ACCOUNT's links say. The settings object says
+    which services carry a usable credential; the identity rows say what the
+    account has linked at all — the two agree in the app
+    (auth.viewer.settings_for_user builds the one from the other), and each test
+    states both."""
+
+    async def _link(self, *services: str) -> None:
+        from app import auth
+        for number, service in enumerate(services, start=1):
+            await db.transaction(lambda conn, service=service, number=number:
+                                 auth.insert_linked_identity(
+                                     conn, user_id=self.user_id, provider=service,
+                                     provider_user_id=900 + number, access_token="t"))
+
     async def test_one_linked_service_is_asked_and_the_other_is_not(self):
+        await self._link("trakt")
         self.assertEqual(await wh.history_sources(TRAKT_ONLY, self.user_id), ["trakt"])
 
     async def test_both_are_asked_when_both_are_linked_in_the_declared_order(self):
         """Trakt first, and the order is load-bearing: the first service with an
         answer is the account's primary, whose number a frozen month and the
         announcement post carry when there is room for only one."""
+        await self._link("trakt", "simkl")
         self.assertEqual(await wh.history_sources(BOTH, self.user_id), ["trakt", "simkl"])
 
     async def test_the_apps_own_plays_count_once_it_holds_a_shows(self):
         """The app's own history is counted beside the services only where it
         holds a play of a show — named beside every season while it holds only
         films, it would read as a service that knows none of them."""
+        await self._link("trakt")
+        self.assertEqual(await wh.history_sources(TRAKT_ONLY, self.user_id), ["trakt"])
         await store_watches(self.user_id, KEY(9), {1: [1]}, "local")
         self.assertEqual(await wh.history_sources(TRAKT_ONLY, self.user_id),
                          ["trakt", "local"])
+
+    async def test_an_account_with_no_linked_service_counts_the_apps_own_history(self):
+        """With nothing linked that keeps a history, what the viewer marks here IS
+        their record — counted before they have marked anything, so a roster
+        draws rather than answering "Not configured"."""
+        nothing = SimpleNamespace(trakt_configured=False, simkl_configured=False,
+                                  tmdb_account_configured=False, **_CATALOGUE)
+        self.assertEqual(await wh.history_sources(nothing, self.user_id), ["local"])
+
+    async def test_a_withheld_link_is_still_a_link(self):
+        """A service linked to another account than its history was read from is
+        asked nothing until the Replace question is answered — and the account
+        still HAS a service, so the app's own history is not drawn in its place."""
+        await self._link("trakt")
+        with patch.object(history_passes, "withheld",
+                          AsyncMock(return_value=frozenset({"trakt"}))):
+            self.assertEqual(await wh.history_sources(TRAKT_ONLY, self.user_id), [])
+
+    async def test_the_viewers_tracker_order_may_put_the_apps_own_history_first(self):
+        """Marks made before a service was linked are a second source, and which
+        of the two decides a season is the viewer's to say."""
+        from app.sources import prefs as source_prefs
+        await self._link("trakt")
+        await store_watches(self.user_id, KEY(9), {1: [1]}, "local")
+        await source_prefs.save(source_prefs.SourcePrefs(
+            user_id=self.user_id, tracker_priority=["local", "trakt"]))
+        self.assertEqual(await wh.history_sources(TRAKT_ONLY, self.user_id),
+                         ["local", "trakt"])
+
+    async def test_the_stated_order_decides_the_primary_count(self):
+        """The order is not decoration: the first source in it with a number for
+        a season is the one the row's count, the bucket rule and a frozen month
+        act on (counts.primary_count)."""
+        from app.sources import prefs as source_prefs
+        await self._link("trakt")
+        await store_watches(self.user_id, KEY(9), {1: [1, 2, 3]}, "local")
+        await store_watches(self.user_id, KEY(9), {1: [1]}, "trakt", ids={"trakt": 9})
+        await mark_swept(self.user_id, "trakt")
+        for stated, primary in ((["trakt", "local"], 1), (["local", "trakt"], 3)):
+            with self.subTest(stated=stated):
+                await source_prefs.save(source_prefs.SourcePrefs(
+                    user_id=self.user_id, tracker_priority=stated))
+                order = await wh.history_sources(TRAKT_ONLY, self.user_id)
+                with patch.object(history_passes, "ensure_current", AsyncMock(return_value=[])):
+                    state = await wh.current_state(TRAKT_ONLY, self.user_id, [_record(9)])
+                per_source = wh.watched_map(state)[(KEY(9), 1)]
+                self.assertEqual(counts.primary_count(per_source, order, 8), primary)
 
 
 class AgreementTests(TwoSourceTestCase):

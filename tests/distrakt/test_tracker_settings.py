@@ -416,6 +416,25 @@ class StatingWhichTrackerDecidesTests(_SettingsCase):
         self.assertIn("There is no such list.", resp.text)
         self.assertEqual(self.stored().metadata_order, [])
 
+    def test_the_apps_own_history_is_offered_wherever_it_counts(self):
+        """Marks made here are a source of their own beside a linked service, so
+        the list offers them — by the name the app's own history goes by — and a
+        press may put them first."""
+        from app import chrome, providers
+        local = providers.LOCAL_HISTORY
+        panel = asyncio.run(tracker_settings.load(self.user_id, self.make_settings()))
+        self.assertNotIn(local, [e["source"] for e in panel.orders["tracker_order"]])
+
+        asyncio.run(store_watches(self.user_id, "show:tmdb:9", {1: [1]}, local))
+        panel = asyncio.run(tracker_settings.load(self.user_id, self.make_settings()))
+        entries = panel.orders["tracker_order"]
+        self.assertEqual([e["source"] for e in entries], ["trakt", "simkl", local])
+        self.assertEqual(entries[-1]["label"], chrome.PRODUCT_NAME)
+
+        self.assertEqual(self.move("tracker_order", local, "up").status_code, 200)
+        self.assertEqual(self.move("tracker_order", local, "up").status_code, 200)
+        self.assertEqual(self.stored().tracker_priority, [local, "trakt", "simkl"])
+
     def test_tmdb_is_never_a_tracker(self):
         """It keeps no watch history: it is a catalogue, so it is offered in the
         totals order and never in the list of trackers that decide."""

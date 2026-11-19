@@ -235,6 +235,19 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
             await prefs.save(replace(await prefs.load(self.user_id),
                                      tracker_priority=["trakt", "letterboxd"]))
 
+    async def test_an_order_may_name_the_apps_own_history(self):
+        """What a viewer marks watched here counts for their tracker beside a
+        service's history, so the order may put it anywhere — and an unknown name
+        beside it is still refused."""
+        from app import providers
+        local = providers.LOCAL_HISTORY
+        await prefs.save(replace(await prefs.load(self.user_id),
+                                 tracker_priority=[local, "trakt"]))
+        self.assertEqual((await prefs.load(self.user_id)).tracker_priority, [local, "trakt"])
+        with self.assertRaises(ValueError):
+            await prefs.save(replace(await prefs.load(self.user_id),
+                                     tracker_priority=[local, "letterboxd"]))
+
     async def test_an_order_naming_a_service_twice_is_refused(self):
         with self.assertRaises(ValueError):
             await prefs.save(replace(await prefs.load(self.user_id),

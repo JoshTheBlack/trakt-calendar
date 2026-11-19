@@ -328,7 +328,8 @@ class SourcePrefs:
         some from either alone — without a rule per row.
 
         `sources` IS ALREADY THE SET THAT ANSWERS FOR THIS ACCOUNT — the linked,
-        admitted, credentialled ones (watch_history.tracker_sources) — so a
+        admitted, credentialled ones, and the app's own history where it counts
+        (watch_history.history_sources) — so a
         service named here but not linked is simply absent from `names` and
         cannot decide anything. THAT IS THE WHOLE FIX for a service deciding from
         a number it left behind when its link lapsed: unlinking removes it from
@@ -423,9 +424,9 @@ def _service_names(value, column: str, allowed, *, ordered: bool) -> list[str]:
 
     `allowed` IS THE QUESTION THE COLUMN ASKS, and the columns ask different
     ones. A metadata order may name any service that describes titles; a tracker
-    order or a retired list may name only a service that keeps a watch history
-    (providers.tracker_sources), because nothing else has a count to lead with
-    or to retire. Validating both against every service let a tracker list store
+    order or a retired list may name only a source that keeps a watch history
+    (providers.tracker_sources, and the app's own history), because nothing else
+    has a count to lead with or to retire. Validating both against every service let a tracker list store
     a catalogue that keeps no history — a preference nothing could act on.
 
     `ordered` is whether the list's order is the statement. An order naming one
@@ -524,8 +525,11 @@ async def save(prefs: SourcePrefs) -> SourcePrefs:
     movie_calendar_source = _selection(prefs.movie_calendar_source, "movie_calendar_source")
     # Each list against the services ITS question can name — see
     # `_service_names`, which is also why the two tracker lists ask the registry
-    # rather than the whole Source enum.
-    trackers = providers.tracker_sources()
+    # rather than the whole Source enum. THE APP'S OWN HISTORY may be named
+    # beside the services: what a viewer marks watched here counts for their
+    # tracker like a service's history, so which of the two decides a season is
+    # theirs to say (watch_history.history_sources).
+    trackers = providers.tracker_sources() | {providers.LOCAL_HISTORY}
     metadata_order = _service_names(prefs.metadata_order, "metadata_order",
                                     SOURCE_NAMES, ordered=True)
     tracker_priority = _service_names(prefs.tracker_priority, "tracker_order",
