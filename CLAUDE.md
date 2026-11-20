@@ -733,12 +733,16 @@ title's plays for one source made exactly these, by own id) are the writes; a
 sweep, a mark and a scrobble are callers; a write's result names the play ids it
 INSERTED (`Written.inserted_ids`), never one already stored, so an Undo takes back
 what its press added and nothing it found. A viewer takes back the app's own plays
-by two deletes, each one statement: ONE PLAY (`remove_held`) named by the title,
-the episode and the instant — two episodes a catch-up stamped with one instant are
-two plays, and a film's call names a film's play only — or, undated, by its play
-id; and A SEASON (`remove_held_season`, with `count_held_season` the number the
-two-press question confirms). Both refuse any source whose plays are read back
-from its service (`readable_back`): only the app's own may be taken back here.
+by three deletes, each a fixed count of statements: ONE PLAY (`remove_held`) named
+by the title, the episode and the instant — two episodes a catch-up stamped with
+one instant are two plays, and a film's call names a film's play only — or,
+undated, by its play id (the one the app spells for an undated play of that thing,
+`marks.play_id`, worked out by the route rather than sent); THE PLAYS ONE PRESS
+INSERTED (`remove_held_ids`, an Undo: the ids that write returned, and what each was
+a play of, read and deleted in one transaction); and A SEASON
+(`remove_held_season`, with `count_held_season` the number the two-press question
+confirms). All refuse any source whose plays are read back from its service
+(`readable_back`): only the app's own may be taken back here.
 THE RECENT VIEWINGS (`plays.recent`) are a viewer's DATED plays of the sources
 handed in, newest first, keyset-paged on (watched_at, rowid) in one statement the
 (user_id, watched_at) index serves with no sort; each play is referenced by
@@ -929,6 +933,25 @@ primary count against the verdict's total, the floor applied) goes back onto the
 list by the store's move (`store.migrate_to_user`, without `came_back`: nothing
 came back), a closed month is never touched, and an open question whose episode
 holds no play of any source is closed — the answer says what it did.
+THE CONTROLS ARE ONE BUTTON AND ONE "WHEN?" (`templates/_mark_when.html`'s
+`control`, its own popover filled `click once` with `_mark_when_popup.html`): a
+details panel's mark per episode and its catch-up — the episodes up to the one
+pressed that NO source holds (`routes._caught_up`) — a film's mark, and a tracker
+row's "watched the next one" (`episode_progress.next_episode`: the lowest episode of
+the row's total that no source in the load's state holds, offered on the listed
+buckets of the month under way). Every route asks `marks.offered`; none takes an id
+from the page — the key is followed to the title the store files it under now
+(`identity.known`) and the ids, episodes and air dates are the store's. Each answer
+lands where the control is: a panel's block (`_details_episodes.html`, a film's
+`_film_plays.html`) drawn again with what the press did and its Undo inside it,
+because a modal panel leaves the page's toasts out of reach, plus `_and_the_month`;
+a row's month with the message and its Undo as a toast. THE UNDO IS ONE SIGNED
+TOKEN (`app/distrakt/mark_undo.py`: the viewer, when, and the inserted play ids as
+16-byte UUIDs, a day, a body-sized limit — a press inserting more than it carries
+gets none and is told to remove the season's marks instead). The ✕ and the season's
+"Remove my marks" (two presses on one route, `second_press`, re-asked where the
+count moved) are drawn wherever the app's own history holds a play — offered marks
+or not.
 TAKING ONE OFF A MONTH DELETES NO PLAY OF ANY SOURCE: an open month hides the
 plays up to now (`distrakt_month_film_hides.covered_until`, `hide_film`) and a
 later play in the month shows it again; a frozen month edits its own list. A
@@ -1461,7 +1484,18 @@ heading where the describer has one: out of band into the shell's `#detailsTitle
 through the image proxy (`base.LOGO_PARAMS`, `output=png` — TMDB serves some logos
 as SVG, which the proxy rasterises, measured in Chromium and Firefox), alt the
 title; a title with none keeps the text heading the opening click wrote. Nothing
-of it is on a calendar card. ITS OUTBOUND BUTTONS AND A CARD'S ARE
+of it is on a calendar card. WHERE THE VIEWER IS OFFERED MARKS (the tracker's
+`marks.offered`, handed in as `progress.markable` — never on the share page, which
+builds ticks without plays), every surface's panel draws the same controls, because
+the episode half of a season pane is one template (`_details_episodes.html`) and a
+film's block one macro: a mark per episode and a catch-up, a film's mark, each
+asking "when?" — just now, on its air (or release) date, disabled where the store
+knows none, day unknown, a datetime-local moment read in the viewer's zone, or
+between two of their viewings paged ten at a time by `intersect once` — and the
+✕ and "Remove my marks" for the app's own plays. MEASURED in Chromium, Firefox and
+WebKit (WebKit not on Apple hardware): the popover anchors under its button and fits
+a 390 px window, every post is application/json, and the CSP logs nothing.
+ITS OUTBOUND BUTTONS AND A CARD'S ARE
 ONE WALK OVER THE REGISTRY (`detail_source.service_links`), over every id the store
 knows: a card draws in colour the services it was drawn from and greys (`.unlisted`)
 one that only knows the title; a panel draws them all. The browser's half is one delegated listener in
