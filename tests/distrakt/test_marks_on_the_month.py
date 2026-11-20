@@ -243,6 +243,27 @@ class TakingAMarkBackTests(_MarkedMonthCase):
         self.assert_nothing_asked(payload)
         self.assertEqual(self.row(payload)["watched"], 9)
 
+    def test_a_reopened_season_that_finished_airing_goes_back_to_catch_up(self):
+        """Listed under the kind the title store's facts say — every episode has
+        aired, so a pile to catch up on — not the waiting kind a record with no
+        facts would claim."""
+        # Described by every service the row names — each answer naming the
+        # title's tmdb id, so all are filed on one title — so whichever the walk
+        # chooses holds the season.
+        for source in (Source.TMDB, Source.TRAKT):
+            answer = _answer(str(source), 500, 1,
+                             episodes=[(n, f"2020-01-{n + 1:02d}") for n in range(1, 11)])
+            answer["ids"] = {str(source): 500, "tmdb": 500}
+            asyncio.run(descriptions.store(source, "show", "500", answer,
+                                           asked_season=1, tz=ZoneInfo("UTC")))
+        self.list_one()
+        self.payload()
+        self.mark_show(KEY, range(1, 11))
+        self.payload()
+        self.remove_one(KEY, 7)
+        (reopened,) = self.removed((KEY, 1)).reopened
+        self.assertEqual(reopened["kind"], Kind.CATCHUP)
+
     def test_a_completion_still_whole_without_the_play_stays(self):
         """Another counting source still holds every episode: whole is decided by
         the counting sources, not by the one a play was taken from."""

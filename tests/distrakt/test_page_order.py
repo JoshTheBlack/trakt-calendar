@@ -38,7 +38,8 @@ def _row(title: str, bucket=Bucket.CLEANUP, **extra) -> dict:
     return {"title": title, "season": 1, "bucket": str(bucket), "network": "Net",
             "watched": 1, "total": 6, "cadence": None, "premiere": None,
             "finale": None, "started_airing": True, "finished_airing": False,
-            **extra}
+            # Its facts laid on by the month's overlay, which stamps them known.
+            discord_fmt.SEASON_KNOWN: True, **extra}
 
 
 def _page_order(rows: list[dict]) -> list[str]:

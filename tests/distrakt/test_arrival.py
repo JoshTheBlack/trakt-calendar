@@ -24,7 +24,7 @@ from dataclasses import replace
 from unittest.mock import AsyncMock, patch
 
 from app.config import Settings
-from app.distrakt import arrival, backfill, calendar_import, rollover, store
+from app.distrakt import arrival, backfill, calendar_import, live, rollover, store
 from app.metadata import ids as id_rules
 from app.providers.base import ItemKey, Media, SourceUnavailable, TitleFacts
 from tests.distrakt.test_naming import a_calendar_record, store_calendar
@@ -38,8 +38,9 @@ from tests.distrakt.test_store import DistraktTestCase
 # is no longer enough to make find_by_shared_id askable.
 SETTINGS = Settings(trakt_client_id="cid", simkl_client_id="scid",
                    simkl_access_token="viewer-simkl-token")
+# A season lookup's answer, stamped known as live.season_detail stamps it.
 SEASON = {"total": 10, "cadence": "w", "premiere": "2026-01-05", "finale": "2026-03-09",
-          "started_airing": True, "finished_airing": True}
+          "started_airing": True, "finished_airing": True, "season_known": True}
 
 
 def a_filing(*, ids=None, season=1, title="Path Title", network="") -> dict:
@@ -426,9 +427,9 @@ CANON = {"title": "Canonical Title", "network": "Canonical Net"}
 # different way: one still to start (a premiere), one airing (kept up with) and
 # one over (caught up on).
 NOT_STARTED = {"total": 8, "cadence": "Mon", "premiere": "2026-12-07", "finale": None,
-               "started_airing": False, "finished_airing": False}
+               "started_airing": False, "finished_airing": False, "season_known": True}
 AIRING = {"total": 8, "cadence": "Mon", "premiere": "2026-09-07", "finale": "2026-10-26",
-          "started_airing": True, "finished_airing": False}
+          "started_airing": True, "finished_airing": False, "season_known": True}
 
 
 @contextmanager
@@ -550,6 +551,17 @@ class EveryRouteFilesTheDescriptionTests(_FilesTheDescription, _RosterAddCase):
         self.assertEqual(resp.status_code, 200, resp.text[:300])
         self.assert_filed_as_described(self._premiere())
         self.assertIsNone(self._row())
+
+    def test_a_season_nothing_knows_is_listed_and_files_no_premiere(self):
+        """A premiere record is the month's for good — a wrong one stays in its
+        first notice — so a lookup that is NOT KNOWN (no service could be asked)
+        lists the season instead, which a later load that knows corrects."""
+        not_known = {"season": 1, "total": 0, "air_dates": [], **live.NOT_KNOWN}
+        with _canonical(not_known):
+            resp = self._search_add(detail=not_known)
+        self.assertEqual(resp.status_code, 200, resp.text[:300])
+        self.assertIsNone(self._premiere())
+        self.assertIsNotNone(self._row())
 
     def test_the_prompt(self):
         with _canonical():

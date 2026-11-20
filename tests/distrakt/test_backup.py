@@ -623,11 +623,15 @@ class TheSeasonFactsAreNotBackedUpTests(ExportTestCase):
         started = self._older_six()
         unstarted = self._older_six()
         unstarted["distrakt_month_records"][1].update(started_airing=0, cadence="Mon")
+        # A five: the file's row states its flags with no marker beside them,
+        # and STATES them — a row read as not known would take the started line.
+        five = {**{k: v for k, v in unstarted.items() if k != "plays"}, "schema": 5}
         legacy = LegacyBackupTests._legacy_doc(self, schema=2)
         legacy["distrakt_shows"][0]["abandoned_form"] = None
         for name, doc, key, line in (
                 ("a six, started", started, "9002", "`Gone Show S01 (3/8)`"),
                 ("a six, not started", unstarted, "9002", "`Gone Show S01 (3/8, Mon)`"),
+                ("a five, not started", five, "9002", "`Gone Show S01 (3/8, Mon)`"),
                 ("a two's roster row", legacy, "9001", "`Old Show S02 (3/8)`")):
             with self.subTest(name):
                 await distrakt.restore_user_data(self.user_id, doc)

@@ -297,9 +297,7 @@ def _split_roster(rows: list[dict], stamp: int) -> tuple[list[dict], list[dict]]
         {"created_at": stamp}
         | {k: v for k, v in row.items() if k not in {"bucket", "abandoned", "month",
                                                      "abandoned_form", *store.SEASON_FACTS}}
-        | {"kind": str(store.RecordKind.CATCHUP if row.get("finished_airing")
-                       or row.get("cadence") == "b" else store.RecordKind.KEEPUP),
-           "came_back": 0}
+        | {"kind": str(_listed_kind_stated(_stated_facts(row))), "came_back": 0}
         for row in listed.values()
     ]
     return month_records, user_records
@@ -308,6 +306,29 @@ def _split_roster(rows: list[dict], stamp: int) -> tuple[list[dict], list[dict]]
 # The two tables whose rows carried a season's facts before records stopped
 # keeping them.
 _SEASONAL_TABLES = ("distrakt_month_records", "distrakt_user_seasons")
+
+
+def _stated_facts(row: dict) -> dict:
+    """A document's own row, its season facts read as KNOWN.
+
+    A FILE'S ROW IS A PRODUCER OF FACTS: written before records stopped keeping
+    a season's facts, it STATES whether the season had started and finished
+    airing and its cadence — what the season was when the backup was taken. A
+    show with no marker is NOT KNOWN (discord_fmt.season_known), so every read
+    of the file's flags reads them through this, or an abandoned season that
+    never started would be given the started line."""
+    return {**row, discord_fmt.SEASON_KNOWN: True}
+
+
+def _listed_kind_stated(row: dict) -> store.RecordKind:
+    """Which list a schema-3 row's season goes back on, from what the row
+    states: a season that finished airing, or dropped all at once, is a pile to
+    catch up on; anything else is kept up with — the rule migration 19 applies in
+    SQL to a live database, which a document must match."""
+    if discord_fmt.season_known(row) and (row.get("finished_airing")
+                                          or row.get("cadence") == "b"):
+        return store.RecordKind.CATCHUP
+    return store.RecordKind.KEEPUP
 
 
 def _with_abandoned_form(record: dict, old: dict) -> dict:
@@ -323,7 +344,7 @@ def _with_abandoned_form(record: dict, old: dict) -> dict:
     """
     if record.get("kind") != store.RecordKind.ABANDONED or record.get("abandoned_form"):
         return record
-    return {**record, "abandoned_form": discord_fmt.freeze_form(old)}
+    return {**record, "abandoned_form": discord_fmt.freeze_form(_stated_facts(old))}
 
 
 def _restorable_records(table: str, rows: list) -> list:

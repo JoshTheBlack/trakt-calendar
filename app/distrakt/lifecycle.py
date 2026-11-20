@@ -349,8 +349,26 @@ async def departed(user_id: int, key: ItemKey, season: int) -> None:
                                covered=covered or None)
 
 
+async def with_stored_facts(user_id: int, records: list[Mapping], *,
+                            settings) -> list[dict]:
+    """`records` with what the title store says about each one's season laid on
+    — its facts, stamped known — or NOT KNOWN where the store holds nothing
+    (live.month_facts with nothing answered: the walk a month draws its rows by,
+    in the viewer's totals order, asking nobody).
+
+    FOR A RECORD A PATH HANDS `listed_kind` OR `follow` STRAIGHT FROM STORAGE —
+    a completion withdrawn, an abandon taken back, a re-watch started. A stored
+    record keeps no season facts (store.SEASON_FACTS), so handed over raw it is
+    NOT KNOWN and keeps whatever kind it had; laid on what the store knows, a
+    season that finished airing goes back as a catch-up the moment it is
+    listed, rather than one load later."""
+    facts = await live.month_facts(settings, records, order=await live.totals_order(user_id))
+    return [{**record, **facts.get(live.live_key(record), live.NOT_KNOWN)}
+            for record in records]
+
+
 async def take_back(user_id: int, key: ItemKey, season: int, *,
-                    month: str) -> dict | None:
+                    month: str, settings) -> dict | None:
     """Un-abandon: `month`'s abandoned record migrates back onto the viewer's
     list, under whichever kind the air dates say. None if that month has no such
     record.
@@ -363,9 +381,10 @@ async def take_back(user_id: int, key: ItemKey, season: int, *,
         user_id, month, RecordKind.ABANDONED, key, season)
     if record is None:
         return None
+    (known,) = await with_stored_facts(user_id, [record], settings=settings)
     return await store.migrate_to_user(user_id, key, season, month=month,
                                        from_kind=RecordKind.ABANDONED,
-                                       kind=listed_kind(record))
+                                       kind=listed_kind(known))
 
 
 async def reopen(user_id: int, placement: Placement, *,
@@ -438,8 +457,8 @@ async def plays_removed(user_id: int, seasons: Iterable[tuple[ItemKey | str, int
     verdict recorded, the viewer's floor applied — so a season another counted
     service still holds whole stays finished. The move is the store's own
     (store.migrate_to_user, which `reopen` makes too): the month's verdict row
-    goes and the season is listed again, under whichever kind it was, the next
-    load correcting the kind from the season's facts. WITHOUT `came_back`: that
+    goes and the season is listed again, under the kind the store's facts for
+    the season say (`with_stored_facts`). WITHOUT `came_back`: that
     marker says a season turned out to have MORE episodes, and nothing came back
     here — the viewer's own record changed.
 
@@ -494,9 +513,13 @@ async def plays_removed(user_id: int, seasons: Iterable[tuple[ItemKey | str, int
                       in (watched.get((key, season)) or {}).items() if name in order}
         if not total or counts.primary_count(per_source, order, total) >= total:
             continue
+        # Listed under the kind the season's facts say — the store's, through the
+        # month's own walk — so a season that finished airing goes back as a
+        # catch-up now, not after the next load.
+        (known,) = await with_stored_facts(user_id, [record], settings=settings)
         moved = await store.migrate_to_user(
             user_id, parse_item_key(key), season, month=month,
-            from_kind=RecordKind.COMPLETED, kind=listed_kind(record))
+            from_kind=RecordKind.COMPLETED, kind=listed_kind(known))
         if moved is not None:
             reopened.append(moved)
 

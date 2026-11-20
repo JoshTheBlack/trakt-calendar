@@ -453,8 +453,11 @@ async def season_detail(settings, rec: dict, *, fresh: bool = False, order=None)
     ids = rec.get("ids") or {}
     season = int(rec["season"])
     media = Media(rec.get("media") or Media.SHOW)
+    # NOBODY COULD BE ASKED: the empty season's keys, every fact NOT KNOWN — its
+    # `started_airing` False would otherwise say "not started" about a season
+    # nothing was asked about.
     if detail_source(rec, settings, order) is None:
-        return season_rules.empty_season(season)
+        return {**season_rules.empty_season(season), **NOT_KNOWN}
 
     async def ask(answerer) -> dict:
         # By the row's own id for that service, as stored, rather than the
@@ -472,7 +475,11 @@ async def season_detail(settings, rec: dict, *, fresh: bool = False, order=None)
     answered, detail = await catalogue_answerer.for_season(
         settings, ids, catalogue_answerer.choose(settings, ids, order), ask,
         lambda summary: int((summary or {}).get("total") or 0) > 0, order)
-    return {**detail, "described_by": str(answered.source)}
+    # AN ANSWER IS KNOWN, AND SAYS SO HERE, where it is produced: every path that
+    # spreads a lookup onto a show (an add, an arrival, a reopen, the rollover)
+    # reads it through this function, and a show with no marker is NOT KNOWN
+    # (discord_fmt.season_known).
+    return {**detail, "described_by": str(answered.source), discord_fmt.SEASON_KNOWN: True}
 
 
 async def title_facts(settings, rec: dict, *, service: str | None = None) -> TitleFacts:

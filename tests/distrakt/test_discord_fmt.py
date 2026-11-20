@@ -41,6 +41,8 @@ def show(title, season, network="Net", watched=0, total=0, cadence=None,
         "premiere": premiere, "finale": finale,
         "started_airing": started, "finished_airing": finished,
         "abandoned": abandoned, "abandoned_form": abandoned_form,
+        # Built from an answer, so told it is known — as every producer tells it.
+        fmt.SEASON_KNOWN: True,
     }
     rec["bucket"] = str(fmt.bucket_of(rec, rec))
     return rec

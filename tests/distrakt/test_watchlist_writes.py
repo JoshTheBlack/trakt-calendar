@@ -440,8 +440,9 @@ class DepartureTests(WatchlistTestCase):
     async def test_taking_it_back_writes_it_again(self):
         await ww.run(self.user_id)
         await self.depart(ww.Departure.ABANDON)
+        from app.config import Settings
         await lifecycle.take_back(self.user_id, distrakt.record_key(a_record(1)), 1,
-                                  month=month_back(0))
+                                  month=month_back(0), settings=Settings())
         await ww.run(self.user_id)
         self.assertEqual(self.fake.held, {self.KEY: "plantowatch"})
         self.assertEqual(await self.states(), {self.KEY: ("written", "dropped")})

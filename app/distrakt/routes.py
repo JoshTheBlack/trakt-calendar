@@ -553,9 +553,10 @@ def _posts(inputs: discord_fmt.PostInputs, emojis: dict, default_emoji: str) -> 
     return {"post1": post1, "post2": post2, "post_inputs": inputs}
 
 
-def _untracked(show: Mapping, tracked_by: Sequence[str] | None) -> bool:
-    """Whether NO service this viewer's tracker reads lists the title — so no
-    viewing of it will ever be counted, and the row says so.
+def _untracked(show: Mapping, tracked_by: Sequence[str] | None,
+               marks_offered: bool = False) -> bool:
+    """Whether NO source this viewer's tracker reads can ever hold the title — so
+    no viewing of it will ever be counted, and the row says so.
 
     A TITLE CAN BE ADDED THAT NO TRACKING SERVICE LISTS: the search finds it in
     a catalogue that keeps no watch history (TMDB), and the lookups by shared id
@@ -566,16 +567,24 @@ def _untracked(show: Mapping, tracked_by: Sequence[str] | None) -> bool:
     (arrival.ask_for_missing_ids, once a day) clears the mark with no step of its
     own.
 
-    A HISTORY READ FROM NOWHERE LISTS EVERY TITLE: the app's own history (no
-    remote pass — what the viewer marks here) files a play under the title's
-    own key, never a service's id, so where it counts nothing is untracked."""
+    A HISTORY THE VIEWER CAN ADD TO HOLDS EVERY TITLE — decided by whether they
+    can add to it, never by its name. The app's own history files a play under
+    the title's own key, so it can hold any title; but only where the viewer is
+    offered marks (`marks_offered`, marks.offered, asked once a page). A viewer
+    with a linked service and leftover marks from before they linked it counts
+    those marks and can make no more, so for a title their service has no id
+    for, nothing can ever fill the row — and the row says so. Otherwise a row is
+    judged by the ids of the services that are read from."""
     if tracked_by is None:
         return False
-    if any(not providers.history_source(source).declared.has_remote_pass
-           for source in tracked_by):
+    services = [source for source in tracked_by
+                if providers.history_source(source).declared.has_remote_pass]
+    if marks_offered and len(services) < len(tracked_by):
+        return False
+    if not services:
         return False
     ids = show.get("ids") or {}
-    return not any(ids.get(str(source)) not in (None, "") for source in tracked_by)
+    return not any(ids.get(str(source)) not in (None, "") for source in services)
 
 
 def _with_season_facts(shape: lifecycle.MonthShape,
@@ -617,7 +626,8 @@ def _with_season_facts(shape: lifecycle.MonthShape,
 
 def _rows_for(shape: lifecycle.MonthShape,
               standing: distrakt_store.MonthStanding,
-              tracked_by: Sequence[str] | None = None) -> list[dict]:
+              tracked_by: Sequence[str] | None = None, *,
+              marks_offered: bool = False) -> list[dict]:
     """The rows the page's list draws from, in this month's standing — from a
     shape whose seasons' facts are already laid on (`_with_season_facts`).
 
@@ -625,6 +635,8 @@ def _rows_for(shape: lifecycle.MonthShape,
     reads (watch_history.history_sources), for a month still being kept; a row
     holding an id for none of them is marked `untracked` — see
     `_untracked`. None for a frozen month, which reads no service.
+    `marks_offered` is marks.offered's answer for the viewer, asked once for the
+    page and handed to every row.
 
     THREE COLLECTIONS, JOINED HERE AND NOWHERE EARLIER. What began in the month,
     what the month settled, and what the viewer has in hand are separate all the
@@ -699,7 +711,7 @@ def _rows_for(shape: lifecycle.MonthShape,
             row_count = counts.row_count(per_source, show.get("total"), live.source_order())
             show = {**show, "count_label": row_count.label, "count_split": row_count.split}
         rows.append({**show, "returned": bool(show.get("came_back")),
-                     "untracked": _untracked(show, tracked_by),
+                     "untracked": _untracked(show, tracked_by, marks_offered),
                      "counts": show.get("counts") or counts.counts_label(
                          per_source, show.get("total"), live.source_labels(),
                          live.source_order()),
@@ -767,7 +779,8 @@ async def _stale_month_payload(user_id: int, month_key: str, emojis: dict, defau
         lifecycle.shape_of(records, live.stored_shows(listed, settings, order=order, facts=facts)),
         facts)
     trackers = [str(source) for source in await watch_history.history_sources(settings, user_id)]
-    shows = _rows_for(shape, standing, trackers)
+    shows = _rows_for(shape, standing, trackers,
+                      marks_offered=await marks.offered(user_id))
     # EVERY SERVICE THE TRACKER READS IS NAMED, because this page is only drawn
     # when none of them answered — naming Trakt alone told a Simkl account the
     # wrong thing. A SERVICE, NOT THE APP'S OWN HISTORY: what the viewer marked
@@ -1272,7 +1285,8 @@ async def _live_month_payload(user_id: int, doc: dict, month_key: str, settings,
             settings, [*shape.premieres(), *shape.listed],
             order=await live.totals_order(user_id), answered=computed)
     shape = _with_season_facts(shape, facts)
-    shows = _rows_for(shape, standing, [str(source) for source in sources])
+    shows = _rows_for(shape, standing, [str(source) for source in sources],
+                      marks_offered=await marks.offered(user_id))
     if premieres and season_fresh:
         await distrakt_store.stamp_refreshed(user_id, month_key)
 
@@ -3757,10 +3771,15 @@ async def api_distrakt_add(request: Request):
         await distrakt_store.clear_prompt_dismissal(user_id, key, season)
         if already_finished:
             await _file_finished(user_id, month_key, show, detail)
-        elif detail and not detail.get("started_airing"):
+        elif discord_fmt.season_known(detail) and not detail.get("started_airing"):
             # A PREMIERE, BY THE SEASON'S OWN ANSWER — which is read here and not
             # filed: the record keeps the episode total and no copy of the
             # season's dates (store.SEASON_FACTS).
+            # ONLY ON AN ANSWER THAT SAYS SO. A premiere record is the month's for
+            # good — a wrong one stays in its first notice — while a listed row
+            # corrects itself: a season NOT KNOWN goes onto the list, and the next
+            # load that knows it has not started files it as the announcement
+            # (lifecycle.advance).
             await distrakt_store.add_month_record(user_id, month_key, {
                 **show,
                 "kind": distrakt_store.premiere_kind(show["season"]),
@@ -4112,9 +4131,11 @@ async def api_distrakt_abandon(request: Request):
         # Undone on whichever of the two months holds the record: the one it was
         # given up on in, which is normally today's, but a verdict reached in a
         # month now behind us is still the one being withdrawn.
-        rec = await lifecycle.take_back(user_id, key, season, month=acted_month)
+        rec = await lifecycle.take_back(user_id, key, season, month=acted_month,
+                                        settings=settings)
         if rec is None and viewed_month != acted_month:
-            rec = await lifecycle.take_back(user_id, key, season, month=viewed_month)
+            rec = await lifecycle.take_back(user_id, key, season, month=viewed_month,
+                                            settings=settings)
         if rec is None:
             return _month_refusal(request, "Show/season not found in that month")
 
@@ -4294,9 +4315,9 @@ async def api_distrakt_unknown_resume(request: Request):
     if placed is None or placed.month is None or \
             placed.record["kind"] != distrakt_store.RecordKind.ABANDONED:
         return _month_refusal(request, "That season isn't recorded as given up on.")
-    await lifecycle.take_back(user_id, key, season, month=placed.month)
-    await distrakt_store.close_prompt(user_id, key, season)
     settings = await viewer.settings_for_user(user_id)
+    await lifecycle.take_back(user_id, key, season, month=placed.month, settings=settings)
+    await distrakt_store.close_prompt(user_id, key, season)
     return await _month_answer(request, user_id, year, month, settings,
                                point_at=(key, season), message="Added back")
 
@@ -4518,7 +4539,10 @@ async def api_distrakt_rewatch_start(request: Request):
     if not floor:
         return _month_refusal(request, "That play doesn't say when it was watched.")
     await distrakt_store.clear_prompt_dismissal(user_id, key, season)
-    await lifecycle.follow(user_id, {**placed.record, "season": season, "watched": 0,
+    # The record straight from storage keeps no season facts; laid on the
+    # store's, the re-watch is listed under the kind the season's airing says.
+    (known,) = await lifecycle.with_stored_facts(user_id, [placed.record], settings=settings)
+    await lifecycle.follow(user_id, {**known, "season": season, "watched": 0,
                                      "abandoned_form": None})
     await distrakt_store.set_history_from(user_id, key, season, floor)
     await distrakt_store.close_prompt(user_id, key, season)

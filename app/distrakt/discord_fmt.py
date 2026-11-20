@@ -30,9 +30,11 @@ record keeps no copy of them; store.SEASON_FACTS):
 `season_known` False says NOTHING KNOWS THE SEASON — no answer this load and no
 shape in the title store — and then the four facts are None: NOT KNOWN, which is
 not "not started". A date reads "?/?" and no cadence is drawn, and no reader may
-decide anything from a flag it does not have (`season_known` below). A show the
-marker was never laid on is one built from an answer, and its facts are what
-that answer said.
+decide anything from a flag it does not have (`season_known` below). KNOWN IS
+SOMETHING A SHOW IS TOLD: the marker is True only where whatever produced the
+facts stamped it (live.season_detail, live.facts_of, live._merge_available, a
+backup file's own row), and a show the marker was never laid on — a stored
+record, a lookup that failed — is NOT KNOWN.
 
 Exact literal formats below are verified against a hand-provided sample of a
 real month's posts, since Discord markdown spacing/punctuation is easy to get
@@ -165,9 +167,14 @@ def season_known(show: dict) -> bool:
     ASKS THIS FIRST. A not-known season's flags are None, and None read as False
     says "has not started": a season the viewer is half-way through would be
     filed back as its month's announcement, or moved from catch-up to keep-up,
-    because a service was down for one load. A show built from an answer carries
-    no marker, and is known."""
-    return show.get(SEASON_KNOWN) is not False
+    because a service was down for one load.
+
+    A MISSING MARKER IS NOT KNOWN. A raw record — one no answer or overlay has
+    touched — carries no flags at all, and reading it as known made every
+    missing `started_airing` a "not started". So the marker is stamped where the
+    facts are PRODUCED, never assumed where they are read, and a producer that
+    forgets it files nothing wrongly: its show simply decides nothing."""
+    return show.get(SEASON_KNOWN) is True
 
 
 _LEADING_ARTICLES = ("the ", "a ", "an ")

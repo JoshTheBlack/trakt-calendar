@@ -71,7 +71,7 @@ from .. import db
 from ..metadata import descriptions
 from ..providers.base import collect_ids
 from ..providers.trakt import TraktError
-from . import counts, lifecycle, live, store, watch_history
+from . import counts, discord_fmt, lifecycle, live, store, watch_history
 from .store import ID_COLUMNS, RecordKind
 
 logger = logging.getLogger(__name__)
@@ -194,7 +194,10 @@ async def settle(user_id: int, settings) -> None:
             # An announcement the viewer cannot have started yet stands alone; see
             # this module's header for why every other row goes on the list, and
             # what disappeared when an announcement did not.
-            if announced and not detail.get("started_airing"):
+            # A season NOT KNOWN goes onto the list rather than standing alone:
+            # the list corrects itself once a load knows (lifecycle.advance).
+            if (announced and discord_fmt.season_known(detail)
+                    and not detail.get("started_airing")):
                 continue
             await lifecycle.follow(user_id, fresh)
             listed += 1
