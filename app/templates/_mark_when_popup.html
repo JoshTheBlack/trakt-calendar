@@ -1,0 +1,43 @@
+{% import '_mark_post.html' as mark with context %}
+{# "WHEN DID YOU WATCH IT?" — the one popup every mark asks (_mark_when.html's
+   control fetches it into its own popover; app/distrakt/routes.py's
+   distrakt_mark_when draws it). Each choice is a button posting itself, or the
+   form for a moment of the viewer's own; the server turns each into the instant
+   it files (app/distrakt/marks.py's `instants`), so nothing here works out a
+   date.
+
+   ON ITS AIR DATE IS DISABLED, NOT REFUSED LATER, where the store knows no date
+   for what is marked: a press that could only answer "no air date is known" is
+   not offered.
+
+   OTHER is a datetime-local field — a picker on a desktop, rollers on a phone —
+   prefilled with now in the viewer's own zone and capped at it (`max`); the
+   server reads it in that zone and refuses one still ahead whatever the browser
+   allowed.
+
+   BETWEEN VIEWINGS is the viewer's dated plays, newest first, ten at a time:
+   the first page is asked as the list comes into view (`intersect once`) and
+   each page ends in a row asking for the next the same way
+   (_mark_between.html), so a popup nobody scrolls costs one page.
+
+   Context: `target`, `on`, `month_query`, `heading`, `aired_label`,
+   `aired_known`, `now_local`, `between_url` — or `refusal`, a sentence and
+   nothing else. #}
+{%- if refusal %}
+<p class="mw-refusal">{{ refusal }}</p>
+{%- else %}
+<p class="mw-head">{{ heading }}</p>
+<button type="button" class="mw-choice" {{ mark.post(target, on, {'when': 'now'}) }}>Just now</button>
+<button type="button" class="mw-choice" {{ mark.post(target, on, {'when': 'aired'}) }}
+        {%- if not aired_known %} disabled title="No air date is known for it"{% endif %}>{{ aired_label }}</button>
+<button type="button" class="mw-choice" {{ mark.post(target, on, {'when': 'unknown'}) }}
+        title="Counts as watched, and finishes a season in no month">Day unknown</button>
+<form class="mw-other" {{ mark.post(target, on, {'when': 'at'}) }}>
+    <label>Other <input type="datetime-local" name="at" value="{{ now_local }}" max="{{ now_local }}" required></label>
+    <button type="submit" class="mw-save">Save</button>
+</form>
+<p class="mw-between-head">Between viewings</p>
+<ol class="mw-between">
+    <li class="mw-wait" hx-get="{{ between_url }}" hx-trigger="intersect once" hx-swap="outerHTML">…</li>
+</ol>
+{%- endif %}

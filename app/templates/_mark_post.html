@@ -1,0 +1,20 @@
+{% import '_distrakt_rows.html' as row with context %}
+{# WHERE A MARK'S ANSWER LANDS, spelled once for every choice in the "when?"
+   popup and the between-viewings list beside it: a json-enc post naming what is
+   marked (`target`, references only) and how (`vals`), answered into the block
+   the control sits in — a season's episode rows (`.ep-progress`) or a film's
+   (`.film-watched`) in any details panel — or, from a tracker row, as the month
+   every row control answers with (_distrakt_rows.html's `month_post`, which this
+   reads rather than restates). On a FORM the same attributes send its fields
+   beside these values (the "other" moment's datetime field). Context:
+   `month_query`, for a row. #}
+{% macro post(target, on, vals) -%}
+{%- set body = dict(target, on=on, **vals) -%}
+{%- if on == 'row' -%}
+{{ row.month_post('/api/distrakt/mark', body) }}
+{%- else -%}
+hx-post="/api/distrakt/mark" hx-json-enc hx-vals='{{ body | tojson }}'
+    hx-target="closest {{ '.ep-progress' if target.get('season') is not none else '.film-watched' }}"
+    hx-swap="outerHTML"
+{%- endif -%}
+{%- endmacro %}

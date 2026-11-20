@@ -24,7 +24,9 @@ compared in constant time.
 THE SPELLING is base64url with no padding, and ONE spelling: the default
 decoder skips characters outside its alphabet and accepts padding past the end,
 so one token would otherwise read the same under many. Text outside the alphabet
-or past `MAX_TEXT` is refused before anything is decoded, and what is decoded
+or past `MAX_TEXT` (or the longer limit a caller's layout needs, `opened`'s
+`max_text` — a token that travels in a request body rather than an address) is
+refused before anything is decoded, and what is decoded
 must spell back as exactly the text it came from: the last character of a token
 whose length is not a multiple of three bytes carries bits no byte uses, which
 the decoder ignores, so without that check one token opens under four
@@ -42,7 +44,7 @@ from . import secrets_box
 
 SIGNATURE_BYTES = 16
 MAX_TEXT = 1024
-_TEXT = re.compile(r"[A-Za-z0-9_-]{2,%d}" % MAX_TEXT)
+_TEXT = re.compile(r"[A-Za-z0-9_-]{2,}")
 
 # The key an instance with no ENCRYPTION_KEY signs with — see the module docstring.
 _PROCESS_KEY = secrets.token_bytes(32)
@@ -71,11 +73,12 @@ def seal(purpose: str, payload: bytes) -> str:
     return _spelled(payload + sign(purpose, payload))
 
 
-def opened(purpose: str, text: str) -> bytes | None:
+def opened(purpose: str, text: str, *, max_text: int = MAX_TEXT) -> bytes | None:
     """The payload `text` carries, when this instance sealed it for `purpose` —
-    None for anything else, malformed or forged alike."""
+    None for anything else, malformed or forged alike, or longer than
+    `max_text`."""
     raw = str(text or "")
-    if not _TEXT.fullmatch(raw):
+    if len(raw) > max_text or not _TEXT.fullmatch(raw):
         return None
     try:
         data = base64.b64decode(raw + "=" * (-len(raw) % 4), altchars=b"-_", validate=True)

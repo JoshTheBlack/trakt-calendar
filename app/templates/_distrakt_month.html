@@ -96,4 +96,15 @@
     _distrakt_import.html). -#}
 {{ imports.button(month_query, import_due, past=as_finished, oob=true) }}
 {% include '_distrakt_naming.html' %}
+{#- A ROW'S MARK SAYS WHAT IT DID WITH ITS UNDO IN THE LINE — a toast with
+    something to press, holding the one signed token that names the plays that
+    press inserted (app/distrakt/mark_undo.py); its answer is the month again. -#}
+{%- if undo_token is defined and undo_token %}
+<div id="toastHost" hx-swap-oob="beforeend">
+    {%- call toast.line(message, message_ok, offer=true) %} <button type="button" class="btn-ghost small"
+        {{ row.month_post('/api/distrakt/undo', {'token': undo_token, 'on': 'row'}) }}>Undo</button>
+    {%- endcall %}
+</div>
+{%- else %}
 {{ toast.flash(message, message_ok) }}
+{%- endif %}

@@ -2796,6 +2796,65 @@ a.ep-check:hover .ep-mark { opacity: 1; filter: none; }
 }
 .plays-menu .p-remove:hover, .plays-menu .p-remove:focus-visible { color: var(--crimson); background: rgba(255,255,255,0.08); }
 
+/* MARKING WATCHED HERE (templates/_mark_when.html): a quiet button beside an
+   episode, a film's count or a tracker row's actions, and the "when?" popover it
+   fills — placed by `anchor()` under its button like `.plays-menu`, with the
+   same two fallbacks, `position-anchor: auto` spelled out for the reason
+   `.ranker-menu` states. Wide enough for its datetime field and no wider than
+   the window less a gutter, so a phone draws it whole. */
+.mark-act {
+    flex: 0 0 auto; border: 0; cursor: pointer; border-radius: 999px; padding: 0 6px;
+    background: transparent; color: var(--text-faint); font: inherit; font-size: 0.74rem;
+}
+.mark-act:hover, .mark-act:focus-visible { color: var(--green); background: rgba(76,175,80,0.12); }
+.film-watched .mark-act { font-family: 'Inter', sans-serif; letter-spacing: normal; vertical-align: middle; margin-left: 6px; }
+.mark-when {
+    position: fixed; position-anchor: auto; inset: auto;
+    top: anchor(bottom); right: anchor(right); margin: 4px 0 0 0;
+    position-try-fallbacks: --plays-menu-above, --plays-menu-shove;
+    width: min(320px, calc(100vw - 16px)); max-height: min(70vh, 460px); overflow-y: auto;
+    padding: 8px; background: var(--bg-panel); border: 1px solid var(--card-border);
+    border-radius: 10px; box-shadow: 0 18px 40px rgba(0,0,0,0.6); color: var(--text);
+    font-family: 'Inter', sans-serif; font-size: 0.8rem; letter-spacing: normal; text-align: left;
+}
+.mark-when:popover-open { display: flex; flex-direction: column; gap: 4px; }
+.mark-when:empty::before { content: "…"; padding: 6px 10px; color: var(--text-faint); }
+.mark-when p { margin: 0; }
+.mark-when .mw-head { color: var(--text-dim); font-weight: 700; padding: 2px 4px 4px; }
+.mark-when .mw-refusal { color: var(--text-dim); padding: 4px; }
+.mark-when .mw-choice {
+    cursor: pointer; background: none; border: none; color: var(--text); text-align: left;
+    padding: 6px 8px; border-radius: 6px; font: inherit;
+}
+.mark-when .mw-choice:hover:not(:disabled) { background: rgba(255,255,255,0.08); }
+.mark-when .mw-choice:disabled { cursor: default; opacity: 0.45; }
+.mark-when .mw-other { display: flex; align-items: center; gap: 6px; padding: 4px 8px; }
+.mark-when .mw-other label { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
+.mark-when .mw-other input { flex: 1; min-width: 0; font: inherit; color: var(--text);
+    background: rgba(255,255,255,0.06); border: 1px solid var(--card-border); border-radius: 6px; padding: 3px 6px; }
+.mark-when .mw-save { cursor: pointer; font: inherit; border-radius: 6px; padding: 3px 10px;
+    border: 1px solid var(--card-border); background: rgba(255,255,255,0.06); color: var(--text); }
+.mark-when .mw-between-head { color: var(--text-dim); font-weight: 700; padding: 6px 4px 2px; }
+.mark-when .mw-between { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.mark-when .mw-play { display: flex; gap: 8px; padding: 3px 8px; color: var(--text-dim); }
+.mark-when .mw-play-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mark-when .mw-play .p-source { color: var(--text-faint); white-space: nowrap; }
+.mark-when .mw-gap .mw-choice { width: 100%; color: var(--text-faint); font-size: 0.74rem; padding: 2px 8px; }
+.mark-when .mw-gap .mw-choice:hover { color: var(--green); }
+.mark-when .mw-wait, .mark-when .mw-empty { padding: 4px 8px; color: var(--text-faint); }
+
+/* WHAT A PRESS DID, inside the block it changed (_details_episodes.html, a
+   film's block): a modal panel leaves the page's toasts out of reach, so the
+   sentence and its Undo are drawn where the press was. */
+.ep-notice { margin: 4px 0 8px; padding: 6px 10px; border-radius: 8px; font-size: 0.8rem;
+    background: rgba(76,175,80,0.08); color: var(--text); font-family: 'Inter', sans-serif; letter-spacing: normal; }
+.ep-notice.err { background: rgba(220,80,80,0.08); }
+.ep-undo, .ep-wipe { cursor: pointer; font: inherit; font-size: 0.74rem; border-radius: 999px; padding: 0 8px;
+    border: 1px solid var(--card-border); background: transparent; color: var(--text-dim); }
+.ep-undo:hover, .ep-wipe:hover { color: var(--text); background: rgba(255,255,255,0.08); }
+.details-section-title .ep-wipe { font-family: 'Inter', sans-serif; letter-spacing: normal; margin-left: 8px; vertical-align: middle; }
+.ep-wipe-said { font-family: 'Inter', sans-serif; letter-spacing: normal; font-size: 0.74rem; color: var(--text-faint); margin-left: 6px; }
+
 /* WHOSE TICKS THESE ARE, drawn only where the services disagree about the
    season. Quiet on purpose: nothing is wrong when two services hold different
    records of the same viewing, and styling the note as a warning would make an

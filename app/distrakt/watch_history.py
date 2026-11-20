@@ -1295,6 +1295,16 @@ def episodes_watched_since(state: dict, key, season: int, day: str,
                    if when and local_day(when, tz) >= day})
 
 
+def held_episodes(state: dict, key, season: int) -> set[int]:
+    """The episodes of one season that ANY source in the state holds a play of,
+    dated or not — the union a details panel ticks as watched. What a mark that
+    fills gaps leaves alone: a catch-up and a row's "next one" name only the
+    episodes this leaves out."""
+    entry = (state.get("shows") or {}).get(str(key)) or {}
+    slots = _seasons_by_source(entry).get(str(int(season))) or {}
+    return {int(number) for episodes in slots.values() for number in (episodes or {})}
+
+
 def latest_plays(state: dict, key, season: int) -> dict[int, int]:
     """{episode number: epoch seconds of its latest play, by any service} for one
     season, from the watch state. An episode with no dated play is left out."""

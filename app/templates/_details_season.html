@@ -24,39 +24,7 @@
    app/details_panel.py) and `progress` — this viewer's own record of the season
    (or, for a film, its plays), or nothing. Given none, the rows are the plain
    num/title/rating/date. #}
-{% import '_source_logo.html' as src with context %}
 {% import '_plays.html' as playlist %}
-
-{# ONE TICK. A link where the row carries an id for that service and plain text
-   where it does not, because a tick is what you press to go and correct the count
-   it disagrees with — pointing it somewhere unhelpful is worse than not linking.
-   The service's MARK is drawn only where there is more than one tick: a mark is
-   part of a control here (the rule _source_logo.html sets for drawing one at
-   all), and naming the only service there is would put a logo on every row of a
-   checklist with nothing to disambiguate. #}
-{#- A SERVICE THIS TITLE CANNOT BE LOOKED UP AT keeps its slot, so the column
-    stays a column, and is drawn as a dash that says it was never asked — a
-    hollow tick there read as "not recorded", which is a claim about a service
-    nobody had put the question to. -#}
-{#- A TICK NAMES ITS SOURCE BY `t.label`, the history source's own name, never
-    by asking the services' table (`src.label`): the app's own history — what the
-    viewer marked here — is no service, has no page to open and no picture, and
-    asking that table about it failed the whole pane. So its tick draws no mark,
-    beside the services' marked ticks, and links nowhere; its tooltip says whose
-    it is. -#}
-{%- macro tick(t, single) -%}
-{%- set glyph = ('✓' if t.seen else '○') if t.asked else '–' -%}
-{%- set body %}{% if not single and t.service %}{{ src.mark(t.source, 'ep-mark') }}{% endif %}{{ glyph }}{% endset -%}
-{%- set css = 'ep-check svc-' ~ t.source ~ ('' if t.seen else ' unseen') ~ ('' if t.asked else ' unasked') -%}
-{%- if t.asked -%}
-{%- set label = t.label ~ (' recorded this' if t.seen else ' has not recorded this')
-    ~ (' — open on ' ~ t.label if t.url else '') -%}
-{%- else -%}
-{%- set label = t.label ~ ' was not asked: this title is not linked to ' ~ t.label ~ ' here' -%}
-{%- endif -%}
-{% if t.url %}<a class="{{ css }}" href="{{ t.url }}" target="_blank" rel="noopener"
-   title="{{ label }}">{{ body }}</a>{% else %}<span class="{{ css }}" title="{{ label }}">{{ body }}</span>{% endif %}
-{%- endmacro -%}
 
 {# WHAT THIS SEASON IS ABOUT, where the source has something separate to say.
    NOTHING AT ALL OTHERWISE, rather than a fallback: the title's own description
@@ -109,44 +77,7 @@
 {% endif %}
 
 {# NOTHING BELOW HERE FOR A FILM, which has a description and a cast and no
-   seasons at all — the same partial serves it, minus the episode half. #}
-{% if media != 'movie' and season %}
-{#- THE NAME IS NOT REPEATED HERE. It heads the season's description above,
-    which is the first thing under the picker; saying it again three inches
-    lower tells a reader nothing they have not just read. -#}
-<div class="details-section-title">📺 Season {{ season }} Episodes
-    {%- if progress and progress.count %} <span class="ep-watched-count">{{ progress.count }} watched</span>{% endif %}</div>
-{# Only where the services disagree, which is the same rule a calendar card
-   follows for a field two of them filled in differently: agreement needs no
-   caption, and captioning it everywhere would put a service's name on every row
-   of a one-service account's list. #}
-{% if progress and progress.counts %}<div class="ep-source-note">
-    {%- for c in progress.counts %}{{ c.label }} recorded {{ c.count }}
-    {%- if not loop.last %} · {% endif %}{% endfor -%}
-</div>{% endif %}
-{% if d.episodes %}
-<div class="ep-list">
-    {%- for ep in d.episodes %}
-    <div class="ep-row{% if progress and progress.watched(ep.number) %} watched{% endif %}">
-        {%- if progress %}<span class="ep-checks">
-            {%- for t in progress.ticks(ep.number) %}{{ tick(t, progress.single) }}{% endfor -%}
-        </span>{% endif %}
-        <span class="ep-num">E{{ '%02d' | format(ep.number | int) }}</span>
-        <span class="ep-title">{{ ep.title }}
-            {%- if ep.mark_label %} <span class="ep-place">{{ ep.mark_label }}</span>{% endif %}</span>
-        {%- set played = progress.plays(ep.number) if progress else none %}
-        {%- if played %}{{ playlist.plays_menu(played, 'epPlays-' ~ season ~ '-' ~ loop.index) }}{% endif %}
-        {#- WHO WAS ASKED, on every row. The ticks beside it say who answered
-            yes; without this, "the other service does not have this episode" and
-            "the other service was never asked" look the same. -#}
-        {%- if progress and progress.checked_by %}<span class="ep-source">
-            {%- for name in progress.checked_by %}{{ src.label(name) }}
-            {%- if not loop.last %} · {% endif %}{% endfor -%}
-        </span>{% endif %}
-        {%- if ep.rating %}<span class="ep-rating">⭐ {{ ep.rating }}</span>{% endif %}
-        <span class="ep-date">{{ ep.air_display or 'TBA' }}</span>
-    </div>
-    {%- endfor %}
-</div>
-{% else %}<div class="d-empty">No episode list available for this season yet.</div>{% endif %}
-{% endif %}
+   seasons at all — the same partial serves it, minus the episode half. The
+   episode half is a template of its own (_details_episodes.html) because an
+   answer that changes the viewer's record of the season redraws it alone. #}
+{% if media != 'movie' and season %}{% include '_details_episodes.html' %}{% endif %}

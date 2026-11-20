@@ -25,14 +25,14 @@ import logging
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime, timedelta, timezone
 from typing import NamedTuple
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 from . import (arrival, backfill, counts, discord_fmt, episode_progress, film_snapshots,
                history_forgetting,
-               history_passes, lifecycle, live, marks, post_memo, prefs, rollover, slug_repair, tracker_settings,
+               history_passes, lifecycle, live, mark_undo, marks, post_memo, prefs, rollover, slug_repair, tracker_settings,
                unsettled, watch_history, watchlist_writes)
 # The data layer is reached through this package's own public surface, the same
 # names an outside caller uses, rather than through the six modules those names
@@ -44,6 +44,7 @@ from ..auth import AuthLevel, second_press, viewer
 from ..calendar import share_highlights, share_links
 from ..config import load_settings
 from ..metadata import identity as title_identity
+from ..metadata import labels as title_labels
 from ..metadata import panel as metadata_panel
 from ..metadata import pictures as metadata_pictures
 from ..metadata import plays as stored_plays
@@ -587,6 +588,12 @@ def _untracked(show: Mapping, tracked_by: Sequence[str] | None,
     return not any(ids.get(str(source)) not in (None, "") for source in services)
 
 
+# The buckets the viewer's own list draws in — what a row's "watched the next
+# one" is offered on; a premiere not begun has nothing to watch yet, and a
+# settled row nothing left.
+_LISTED_BUCKETS = frozenset({distrakt_store.Bucket.KEEPUP, distrakt_store.Bucket.CLEANUP})
+
+
 def _with_season_facts(shape: lifecycle.MonthShape,
                        facts: Mapping[tuple[str, int], Mapping]) -> lifecycle.MonthShape:
     """`shape` with every premiere's and every listed season's facts laid on —
@@ -627,7 +634,8 @@ def _with_season_facts(shape: lifecycle.MonthShape,
 def _rows_for(shape: lifecycle.MonthShape,
               standing: distrakt_store.MonthStanding,
               tracked_by: Sequence[str] | None = None, *,
-              marks_offered: bool = False) -> list[dict]:
+              marks_offered: bool = False,
+              next_up: Mapping[tuple[str, int], int] | None = None) -> list[dict]:
     """The rows the page's list draws from, in this month's standing — from a
     shape whose seasons' facts are already laid on (`_with_season_facts`).
 
@@ -636,7 +644,9 @@ def _rows_for(shape: lifecycle.MonthShape,
     holding an id for none of them is marked `untracked` — see
     `_untracked`. None for a frozen month, which reads no service.
     `marks_offered` is marks.offered's answer for the viewer, asked once for the
-    page and handed to every row.
+    page and handed to every row. `next_up` is the episode each listed row's
+    "watched the next one" marks, by (key, season) — only where marks are offered
+    on the month under way; a row it does not name draws no such control.
 
     THREE COLLECTIONS, JOINED HERE AND NOWHERE EARLIER. What began in the month,
     what the month settled, and what the viewer has in hand are separate all the
@@ -712,6 +722,8 @@ def _rows_for(shape: lifecycle.MonthShape,
             show = {**show, "count_label": row_count.label, "count_split": row_count.split}
         rows.append({**show, "returned": bool(show.get("came_back")),
                      "untracked": _untracked(show, tracked_by, marks_offered),
+                     "next_episode": (next_up or {}).get((str(show["key"]), int(show["season"])))
+                     if show["bucket"] in _LISTED_BUCKETS else None,
                      "counts": show.get("counts") or counts.counts_label(
                          per_source, show.get("total"), live.source_labels(),
                          live.source_order()),
@@ -1285,8 +1297,18 @@ async def _live_month_payload(user_id: int, doc: dict, month_key: str, settings,
             settings, [*shape.premieres(), *shape.listed],
             order=await live.totals_order(user_id), answered=computed)
     shape = _with_season_facts(shape, facts)
+    offered = await marks.offered(user_id)
+    # THE NEXT EPISODE EACH LISTED ROW WOULD MARK, for a viewer offered marks on
+    # the month under way: the lowest of the season's episodes (its total, as the
+    # row draws it) that no source in this load's watch state holds — the same
+    # state, the viewer's floors applied, the row's own count was read from.
+    next_up = ({live.live_key(rec): found for rec in shape.listed
+                if (found := episode_progress.next_episode(
+                    rec.get("total"), watch_history.held_episodes(
+                        state, live.live_key(rec)[0], int(rec["season"]))))}
+               if under_way and offered else {})
     shows = _rows_for(shape, standing, [str(source) for source in sources],
-                      marks_offered=await marks.offered(user_id))
+                      marks_offered=offered, next_up=next_up)
     if premieres and season_fresh:
         await distrakt_store.stamp_refreshed(user_id, month_key)
 
@@ -1887,7 +1909,7 @@ async def _month_answer(request: Request, user_id: int, year: int, month: int,
                         settings, *, message: str = "", ok: bool = True,
                         force_fresh: bool = False,
                         point_at: tuple | None = None,
-                        overlays: bool = True) -> Response:
+                        overlays: bool = True, undo: str = "") -> Response:
     """The month, recomputed and drawn: the one answer every mutating tracker
     route gives.
 
@@ -1899,6 +1921,8 @@ async def _month_answer(request: Request, user_id: int, year: int, month: int,
     `overlays` is whether the answer also brings the add flow's dialogs back
     closed and empty (_distrakt_modals.html). Every answer to a press does; the
     page's own load of its month passes False — distrakt_month_fragment says why.
+
+    `undo` is a mark's Undo token (mark_undo), drawn as the message's button.
 
     ALWAYS 200, WHATEVER THE PAYLOAD SAYS. A non-200 is never swapped
     (static/js/boost.js's `noSwap`), so a status code would leave the page holding
@@ -1947,7 +1971,8 @@ async def _month_answer(request: Request, user_id: int, year: int, month: int,
                           message=message, ok=ok, pictures=pictures, is_admin=user.is_admin,
                           network_logos=network_logos, featured=featured),
          "replacing": replacing,
-         "overlays": overlays})
+         "overlays": overlays,
+         "undo_token": undo})
 
 
 def _rewatch_answer(request: Request, ask: dict, resubmit_url: str,
@@ -3485,47 +3510,513 @@ async def api_distrakt_remove_movie(request: Request):
                                message="Film removed")
 
 
+# ---------------------------------------------------------------------------
+# marking watched here: the controls a details panel and a tracker row draw
+# ---------------------------------------------------------------------------
+#
+# EVERY MARK IS marks.mark, AND EVERY ROUTE HERE ONLY RESOLVES AND DELEGATES. A
+# control names WHAT by reference — the title store's key, a season and an
+# episode — and HOW (a "when"), and the route reads everything the play is filed
+# by back from the store: the title the key names now (identity.known, followed
+# through any re-key) and its ids, the season's episode list, the viewer's own
+# plays. Nothing a page sends becomes an id on a play.
+#
+# A MARK IS OFFERED BY ONE PREDICATE (marks.offered), asked by every mark route
+# as by every control; TAKING ONE'S OWN PLAYS BACK IS NOT ASKED IT — a viewer who
+# linked a service after marking keeps the marks as a second source and may
+# always tidy them away. Every removal holds the viewer's writer lock for the
+# app's own plays (history_passes.writing), deletes, and then tells the tracker
+# (lifecycle.plays_removed), whose answer the response says.
+#
+# THE ANSWER LANDS WHERE THE CONTROL IS: in a details panel, the block it sits in
+# drawn again — a season's episode rows (_details_episodes.html) or a film's
+# (_film_plays.html) — with what the press did inside it, and the month told to
+# fetch itself (`_and_the_month`); on a tracker row, the month with the message
+# and its Undo.
+
+LOCAL = providers.LOCAL_HISTORY
+
+
+class _MarkTarget(NamedTuple):
+    """What a mark control names: the title (the store's key for it now), and
+    an episode's season and number — neither, for a film; `upto` a catch-up."""
+    key: ItemKey
+    season: int | None = None
+    number: int | None = None
+    upto: bool = False
+
+    @property
+    def refs(self) -> dict:
+        """The references a control carries, as the templates spell them."""
+        if self.season is None:
+            return {"key": str(self.key)}
+        return {"key": str(self.key), "season": self.season, "number": self.number,
+                **({"upto": 1} if self.upto else {})}
+
+
+async def _mark_target(params: Mapping, *, episode: bool = True) -> tuple[_MarkTarget, dict]:
+    """The target `params` names and the ids the title store knows it by — or a
+    RequestError saying what is wrong. The key is followed to the title the
+    store files it under now; a key the store has never met names nothing.
+    `episode` False reads a season alone (no episode number)."""
+    try:
+        named = parse_item_key(params.get("key"))
+    except ValueError as exc:
+        raise RequestError(str(exc)) from None
+    known = await title_identity.known(str(named))
+    if known is None or known.triple is None:
+        raise RequestError("That title isn't known here.")
+    key = known.triple
+    ids = {key.match_source: key.match_id, **known.ids}
+    if key.media == Media.MOVIE:
+        return _MarkTarget(key), ids
+    season = route_params.season(params.get("season"))
+    number = route_params.season(params.get("number")) if episode else None
+    if season is None or (episode and not number):
+        raise RequestError("Missing or invalid episode.")
+    return _MarkTarget(key, season, number, episode and route_params.ticked(params.get("upto"))), ids
+
+
+def _mark_on(params: Mapping) -> str:
+    """Where the answer lands: a tracker row's month, or a details panel's block."""
+    return "row" if str(params.get("on") or "") == "row" else "panel"
+
+
+def _when_of(data: Mapping, tz) -> marks.When:
+    """The "when" a press posted, as marks.mark takes it — or a RequestError.
+    A moment of the viewer's own ("at", a datetime-local field's value) is read
+    in THEIR zone; one still ahead is the mark's to refuse. A between names its
+    plays by (source, play id) and nothing else."""
+    kind = str(data.get("when") or "")
+    simple = {"now": marks.NOW, "aired": marks.AIRED, "unknown": marks.UNKNOWN}
+    if kind in simple:
+        return simple[kind]
+    if kind == "at":
+        try:
+            moment = datetime.fromisoformat(str(data.get("at") or "").strip())
+        except ValueError:
+            raise RequestError("Pick the day and time you watched it.") from None
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=tz)
+        return marks.At(int(moment.timestamp()))
+    if kind == "between":
+        after = marks.PlayRef(str(data.get("after_source") or ""), str(data.get("after_play") or ""))
+        before = marks.PlayRef(str(data.get("before_source") or ""),
+                               str(data.get("before_play") or ""))
+        if not all(after):
+            raise RequestError(marks.VIEWING_GONE)
+        return marks.Between(after, before if all(before) else None)
+    raise RequestError("Say when you watched it.")
+
+
+async def _season_described(settings, target: _MarkTarget, ids: dict) -> dict | None:
+    """The season as the describing service answers it — the store first, as a
+    season tab reads it (metadata.panel's describe_season) — or None where
+    nothing can describe it. What a redrawn block lists, and what a catch-up
+    counts up through."""
+    chosen = detail_source.choose(settings, ids)
+    if chosen is None:
+        return None
+    try:
+        _chosen, details = await metadata_panel.describe_season(
+            settings, chosen, ids, Media.SHOW, target.season)
+    except Exception:
+        # Drawn around rather than raised, for the reason _details_view gives: a
+        # status is never swapped, and the block still has its record to show.
+        logger.warning("Detail lookup failed for %s", chosen.source, exc_info=True)
+        return None
+    return details
+
+
+async def _caught_up(user_id: int, target: _MarkTarget, ids: dict,
+                     details: dict | None) -> tuple[int, ...]:
+    """The episodes a catch-up marks: those of the season, as its description
+    lists them, up to and including the one pressed, that NO source holds a
+    play of — the union a panel ticks as watched. With no episode list, every
+    number up to it."""
+    listed = sorted({int(ep["number"]) for ep in (details or {}).get("episodes") or ()
+                     if str(ep.get("number", "")).isdigit()}) or list(range(1, target.number + 1))
+    state = await watch_history.load_state(user_id, [watch_history.Wanted(
+        str(target.key), dict(ids), frozenset({target.season}))])
+    held = watch_history.held_episodes(state, target.key, target.season)
+    return tuple(n for n in listed if n <= target.number and n not in held)
+
+
+def _marked_sentence(target: _MarkTarget, numbers: Sequence[int], marked: marks.Marked) -> str:
+    """What a mark did, as the answer says it: what it marked, and each reason
+    it refused something."""
+    refused = {found.item.number for found in marked.refused}
+    done = [n for n in numbers if n not in refused]
+    whys: dict[str, list] = {}
+    for found in marked.refused:
+        whys.setdefault(found.why, []).append(found.item.number)
+    parts = []
+    if marked.inserted_ids:
+        parts.append(f"Marked {_episode_ranges(done)} watched." if target.season is not None
+                     else "Marked watched.")
+    for why, refused_numbers in whys.items():
+        named = [n for n in refused_numbers if n is not None]
+        parts.append(f"{_episode_ranges(named)}: {why}" if named and len(numbers) > 1 else why)
+    return " ".join(parts) or "Nothing to mark."
+
+
+def _unmarked_sentence(unmarked: lifecycle.Unmarked) -> str:
+    """What taking plays back did to the tracker, as the answer says it."""
+    parts = [f"{rec.get('title') or 'The season'} S{int(rec['season']):02d} is back on your list."
+             for rec in unmarked.reopened]
+    if unmarked.closed:
+        parts.append("The question it raised was closed." if len(unmarked.closed) == 1
+                     else "The questions they raised were closed.")
+    return " ".join(parts)
+
+
+async def _marks_block(request: Request, user_id: int, settings, target: _MarkTarget,
+                       ids: dict, notice: dict | None, *,
+                       details: dict | None = None, wipe_step: dict | None = None) -> Response:
+    """A details panel's block for `target`, drawn again with `notice` inside it:
+    a film's plays, or the season's episode rows."""
+    if target.season is None:
+        plays = await episode_progress.for_film(user_id, target.key, ids)
+        return templates.TemplateResponse(request, "_film_plays.html",
+                                          {"request": request, "plays": plays, "notice": notice})
+    if details is None:
+        details = await _season_described(settings, target, ids)
+    details = details or {}
+    progress = await episode_progress.for_season(user_id, target.key, target.season, ids,
+                                                  plays=True)
+    return templates.TemplateResponse(request, "_details_episodes.html", {
+        "request": request, "d": details,
+        "season": details_panel.answered_season(details, target.season),
+        "progress": progress, "notice": notice, "wipe_step": wipe_step})
+
+
+def _mark_refusal(request: Request, on: str, message: str) -> Response:
+    """A mark route declining, said where its answer would have landed: the
+    month's toast for a row, the popup or block's place for a panel."""
+    if on == "row":
+        return _month_refusal(request, message)
+    return templates.TemplateResponse(request, "_mark_when_popup.html",
+                                      {"request": request, "refusal": message})
+
+
+NOT_OFFERED = ("Marking watched here is for an account whose viewing no linked "
+               "service records — yours is read from the service.")
+
+
+@guard.get("/distrakt/fragments/mark-when", AuthLevel.DISTRAKT_APPROVED)
+async def distrakt_mark_when(request: Request):
+    """The "when did you watch it?" popup for one mark control — its choices
+    (_mark_when_popup.html), fetched into the control's own popover.
+
+    REFERENCES ONLY: the target, and where its answer lands. ON ITS AIR DATE is
+    drawn disabled where the store knows no date for anything it would mark —
+    the walk every details panel's season line makes (metadata.panel's
+    episode_air_times; a film's release, film_released)."""
+    user_id = await _distrakt_user_id(request)
+    params = request.query_params
+    on = _mark_on(params)
+    if not await marks.offered(user_id):
+        return _mark_refusal(request, "panel", NOT_OFFERED)
+    try:
+        target, ids = await _mark_target(params)
+    except RequestError as exc:
+        return _mark_refusal(request, "panel", str(exc))
+    settings = await viewer.settings_for_user(user_id)
+    tz = watch_history.viewer_tz(settings)
+
+    def aired(conn: db.Connection) -> bool:
+        if target.season is None:
+            return metadata_panel.film_released(conn, settings, ids, order=None) is not None
+        (times,) = metadata_panel.episode_air_times(conn, settings, [
+            metadata_panel.SeasonWanted(str(target.key), str(Media.SHOW), ids, target.season)],
+            order=None)
+        dated = set(times or {})
+        return (any(n <= target.number for n in dated) if target.upto
+                else target.number in dated)
+
+    year, month = _viewed_month(request)
+    month_query = f"?year={year}&month={month}" if on == "row" else ""
+    episode = "" if target.number is None else f"E{target.number:02d}"
+    return templates.TemplateResponse(request, "_mark_when_popup.html", {
+        "request": request, "target": target.refs, "on": on, "month_query": month_query,
+        "heading": ("Mark this film watched — when?" if target.season is None
+                    else f"Mark every episode up to {episode} you haven't watched — when?"
+                    if target.upto else f"Mark {episode} watched — when?"),
+        "aired_label": ("On its release date" if target.season is None
+                        else "On their air dates" if target.upto else "On its air date"),
+        "aired_known": await db.run(aired),
+        "now_local": datetime.now(tz).strftime("%Y-%m-%dT%H:%M"),
+        "between_url": ("/distrakt/fragments/mark-between" + (month_query + "&" if month_query else "?")
+                        + urlencode({**target.refs, "on": on}))})
+
+
+# How many plays a page of "between viewings" lists.
+BETWEEN_PAGE = 10
+
+
+@guard.get("/distrakt/fragments/mark-between", AuthLevel.DISTRAKT_APPROVED)
+async def distrakt_mark_between(request: Request):
+    """One page of "between viewings": the viewer's dated plays, newest first,
+    across every source that counts for them (watch_history.history_sources),
+    named in the store's words (metadata.labels) — each gap between two of them
+    a choice (_mark_between.html).
+
+    THE CURSOR IS A REFERENCE: `after` is the last play drawn, as (its instant,
+    its row's tie-break) — metadata.plays.recent's keyset, never an offset — and
+    `above_source` / `above_play` the play above this page's first, whose gap
+    the first row draws. A choice posts plays by (source, play id), which the
+    mark reads back as this viewer's; the cursor names no play and writes
+    nothing."""
+    user_id = await _distrakt_user_id(request)
+    params = request.query_params
+    on = _mark_on(params)
+    if not await marks.offered(user_id):
+        return _mark_refusal(request, "panel", NOT_OFFERED)
+    try:
+        target, _ids = await _mark_target(params)
+    except RequestError as exc:
+        return _mark_refusal(request, "panel", str(exc))
+    settings = await viewer.settings_for_user(user_id)
+    tz = watch_history.viewer_tz(settings)
+    cursor = None
+    at_text, _, rowid_text = str(params.get("after") or "").partition(".")
+    if at_text.isdigit() and rowid_text.isdigit():
+        cursor = stored_plays.Cursor(int(at_text), int(rowid_text))
+    sources = await watch_history.history_sources(settings, user_id)
+
+    def read(conn: db.Connection):
+        page = stored_plays.recent(conn, user_id, sources, after=cursor, limit=BETWEEN_PAGE)
+        return page, title_labels.title_words(conn, {play.title_key for play in page.plays})
+
+    page, words = await db.run(read)
+    above = ({"before_source": str(params.get("above_source")),
+              "before_play": str(params.get("above_play"))}
+             if params.get("above_source") and params.get("above_play") else {})
+    plays = []
+    for play in page.plays:
+        title = (words.get(play.title_key) or ("", None))[0] or "Untitled"
+        label = (title if play.season is None or play.number is None
+                 else f"{title} S{play.season:02d}E{play.number:02d}")
+        day = watch_history.local_day(
+            datetime.fromtimestamp(play.watched_at, timezone.utc).isoformat(), tz)
+        plays.append({"source": play.source, "play_id": play.play_id, "label": label,
+                      "day": watch_history.day_label(day),
+                      "source_label": providers.history_source(play.source).label,
+                      "above": above})
+        above = {"before_source": play.source, "before_play": play.play_id}
+    year, month = _viewed_month(request)
+    month_query = f"?year={year}&month={month}" if on == "row" else ""
+    next_url = ""
+    if page.after is not None and page.plays:
+        last = page.plays[-1]
+        next_url = ("/distrakt/fragments/mark-between" + (month_query + "&" if month_query else "?")
+                    + urlencode({**target.refs, "on": on,
+                                 "after": f"{page.after.watched_at}.{page.after.rowid}",
+                                 "above_source": last.source, "above_play": last.play_id}))
+    return templates.TemplateResponse(request, "_mark_between.html", {
+        "request": request, "plays": plays, "next_url": next_url, "first": cursor is None,
+        "target": target.refs, "on": on, "month_query": month_query})
+
+
+@guard.post("/api/distrakt/mark", AuthLevel.DISTRAKT_APPROVED)
+async def api_distrakt_mark(request: Request):
+    """Mark what a control names watched, when the press says — the one mark
+    function (marks.mark) — answered where the control is.
+
+    A CATCH-UP marks the episodes of the season up to and including the one
+    pressed that NO source holds (`_caught_up`), so E1–E5 held and "up to E8"
+    marks E6–E8. The answer carries an Undo naming exactly what this press
+    inserted (mark_undo)."""
+    user_id = await _distrakt_user_id(request)
+    data = await authz.json_body(request)
+    on = _mark_on(data)
+    if not await marks.offered(user_id):
+        return _mark_refusal(request, on, NOT_OFFERED)
+    settings = await viewer.settings_for_user(user_id)
+    try:
+        target, ids = await _mark_target(data)
+        when = _when_of(data, watch_history.viewer_tz(settings))
+    except RequestError as exc:
+        return _mark_refusal(request, on, str(exc))
+    details = None
+    if target.season is None:
+        numbers: tuple = ()
+        marked = await marks.mark(user_id, marks.Film(str(target.key), ids), when,
+                                  settings=settings)
+    else:
+        if on == "panel" or target.upto:
+            details = await _season_described(settings, target, ids)
+        numbers = (await _caught_up(user_id, target, ids, details) if target.upto
+                   else (target.number,))
+        if not numbers:
+            marked = marks.Marked((), ())
+        else:
+            marked = await marks.mark(user_id, marks.Episodes(str(target.key), target.season,
+                                                              numbers, ids),
+                                      when, settings=settings)
+    message = (_marked_sentence(target, numbers, marked) if numbers or target.season is None
+               else "Every episode up to it is already watched.")
+    undo = mark_undo.mint(user_id, marked.inserted_ids) or ""
+    if marked.inserted_ids and not undo:
+        message += " Too many to undo in one press: remove the season's marks instead."
+    if on == "row":
+        year, month = _viewed_month(request)
+        return await _month_answer(request, user_id, year, month, settings, message=message,
+                                   ok=bool(marked.inserted_ids), undo=undo,
+                                   point_at=(target.key, target.season))
+    response = await _marks_block(request, user_id, settings, target, ids,
+                                  {"message": message, "ok": bool(marked.inserted_ids),
+                                   "undo": undo}, details=details)
+    return _and_the_month(response) if marked.inserted_ids else response
+
+
+@guard.post("/api/distrakt/undo", AuthLevel.DISTRAKT_APPROVED)
+async def api_distrakt_undo(request: Request):
+    """Take back exactly what one mark's press inserted — the plays its signed
+    token names (mark_undo), read as THIS viewer's. A forged, expired or another
+    viewer's token removes nothing and says so."""
+    user_id = await _distrakt_user_id(request)
+    data = await authz.json_body(request)
+    on = _mark_on(data)
+    settings = await viewer.settings_for_user(user_id)
+    ids_named = mark_undo.read(str(data.get("token") or ""), user_id)
+    removed: list = []
+    if ids_named is None:
+        message = "That Undo has expired or isn't yours — nothing was removed."
+    else:
+        async with history_passes.writing(user_id, LOCAL):
+            removed = await stored_plays.remove_held_ids(user_id, LOCAL, ids_named)
+        unmarked = await lifecycle.plays_removed(
+            user_id, {(key, season) for key, season in removed if season is not None},
+            settings=settings)
+        message = " ".join(part for part in (
+            f"Took back {len(removed)} play{'' if len(removed) == 1 else 's'}."
+            if removed else "Nothing left to take back.",
+            _unmarked_sentence(unmarked)) if part)
+        logger.info("tracker: user %s undid a mark — %d play(s) removed", user_id, len(removed))
+    if on == "row":
+        if not removed:
+            return _month_refusal(request, message)
+        year, month = _viewed_month(request)
+        return await _month_answer(request, user_id, year, month, settings, message=message)
+    try:
+        target, title_ids = await _mark_target(data, episode=False)
+    except RequestError as exc:
+        return details_panel.gap(request, str(exc))
+    response = await _marks_block(request, user_id, settings, target, title_ids,
+                                  {"message": message, "ok": bool(removed)})
+    return _and_the_month(response) if removed else response
+
+
 @guard.post("/api/distrakt/remove-play", AuthLevel.DISTRAKT_APPROVED)
 async def api_distrakt_remove_play(request: Request):
-    """Take back one play of a film the viewer added here by hand — the ✕ beside
-    it in a details panel's list of plays — answered with the film's block of
-    that panel drawn again (templates/_plays.html's `film_watched`).
+    """Take back one of the app's own plays — the ✕ beside it in a details
+    panel's list of plays, an episode's or a film's — answered with that block
+    of the panel drawn again.
 
     THE APP'S OWN PLAYS ONLY (metadata.plays.remove_held refuses any other): a
     service's play is that service's record, read back on its next pass, so it is
-    corrected there. THE PLAY IS NAMED BY ITS FILM AND ITS INSTANT, which is how a
-    hand-added play is named (marks.play_id), and the delete is the
-    viewer's own rows alone, so a hand-spelled request can remove nothing but
-    this viewer's own hand-added play.
+    corrected there. THE PLAY IS NAMED BY ITS TITLE, ITS EPISODE AND ITS INSTANT
+    — two episodes a catch-up stamped with one instant are two plays — or,
+    undated, by the one id the app spells for an undated play of that thing
+    (marks.play_id), worked out here rather than sent. The delete is this
+    viewer's own rows alone.
 
     THE PANEL IS ANY SURFACE'S — the calendar's, the board's, the tracker's — so
-    the answer draws only the block the button sits in, never the surface, AND
-    ASKS THE MONTH TO FETCH ITSELF AGAIN (`_and_the_month`) when a play went: an
-    open month's films are its plays, so a film whose last play in the month this
-    was leaves the list, where it stayed with nothing behind it and its own
-    Remove answered "No such film on record". On a page with no month list the
-    nudge reaches no listener. A closed month's film list is its own record and
-    keeps the film (`remove-movie` edits it)."""
+    the answer draws only the block the button sits in, AND ASKS THE MONTH TO
+    FETCH ITSELF AGAIN (`_and_the_month`) when a play went: an open month's films
+    are its plays, and a season's count is its episodes'."""
     user_id = await _distrakt_user_id(request)
     data = await authz.json_body(request)
+    settings = await viewer.settings_for_user(user_id)
     try:
-        key = parse_item_key(data.get("key"))
-    except ValueError:
+        target, ids = await _mark_target(data)
+    except RequestError:
         return details_panel.gap(request, "That play is no longer here.")
-    at = watch_history.watched_at_epoch(str(data.get("at") or ""))
-    if key.media != Media.MOVIE or at is None:
+    at_text = str(data.get("at") or "").strip()
+    at = watch_history.watched_at_epoch(at_text) if at_text else None
+    if at_text and at is None:
         return details_panel.gap(request, "That play is no longer here.")
-    # Held like every write of the app's own plays (history_passes.writing).
-    async with history_passes.writing(user_id, providers.LOCAL_HISTORY):
-        removed = await stored_plays.remove_held(user_id, providers.LOCAL_HISTORY, str(key),
-                                                 at)
+    item = marks.Item(target.season, target.number)
+    async with history_passes.writing(user_id, LOCAL):
+        removed = await stored_plays.remove_held(
+            user_id, LOCAL, str(target.key), at, season=target.season, number=target.number,
+            play_id=marks.play_id(str(target.key), item, None) if at is None else None)
     logger.info("tracker: user %s removed %d play(s) of %s at %s by hand", user_id, removed,
-                key, at)
-    known = await title_identity.known(str(key))
-    ids = {key.match_source: key.match_id, **(known.ids if known is not None else {})}
-    plays = await episode_progress.for_film(user_id, key, ids)
-    response = templates.TemplateResponse(request, "_film_plays.html", {"plays": plays})
+                target.key, at)
+    unmarked = (await lifecycle.plays_removed(user_id, [(target.key, target.season)],
+                                              settings=settings)
+                if removed and target.season is not None else lifecycle.Unmarked([], []))
+    message = " ".join(part for part in (
+        "Play removed." if removed else "That play was already gone.",
+        _unmarked_sentence(unmarked)) if part)
+    response = await _marks_block(request, user_id, settings, target._replace(number=None),
+                                  ids, {"message": message, "ok": bool(removed)})
     return _and_the_month(response) if removed else response
+
+
+@guard.post("/api/distrakt/wipe-season", AuthLevel.DISTRAKT_APPROVED)
+async def api_distrakt_wipe_season(request: Request):
+    """Remove every play of one season the viewer marked here — TWO PRESSES on
+    this one route, like every removal of history (app/auth/second_press.py).
+
+    THE FIRST PRESS (no `confirm`) WRITES NOTHING: it is answered, into the slot
+    beside the button, with the question and the count, and a token sealed for
+    exactly this viewer, this season and that count. ONLY A REQUEST CARRYING THAT
+    TOKEN REMOVES, and only while the count is still what was shown — one that
+    moved meanwhile is asked again with the number as it is now. A service's
+    plays of the same season are never touched (metadata.plays refuses them)."""
+    user_id = await _distrakt_user_id(request)
+    data = await authz.json_body(request)
+    settings = await viewer.settings_for_user(user_id)
+    try:
+        target, ids = await _mark_target(data, episode=False)
+    except RequestError as exc:
+        return details_panel.gap(request, str(exc))
+    if target.season is None:
+        return details_panel.gap(request, "A film has no season to clear.")
+    token = str(data.get("confirm") or "")
+    async with history_passes.writing(user_id, LOCAL):
+        count = await stored_plays.count_held_season(user_id, LOCAL, str(target.key),
+                                                     target.season)
+        press = second_press.Press(user_id, "wipe-marks", LOCAL,
+                                   (str(target.key), str(target.season)), {"plays": count})
+        acting = bool(token) and count > 0 and second_press.holds(token, press)
+        gone = (await stored_plays.remove_held_season(user_id, LOCAL, str(target.key),
+                                                      target.season) if acting else 0)
+    if not acting:
+        if count == 0:
+            said = "You have no marks of this season to remove."
+            if token:
+                return await _marks_block(request, user_id, settings, target, ids,
+                                          {"message": said, "ok": True})
+            return templates.TemplateResponse(request, "_mark_wipe_step.html",
+                                              {"request": request, "said": said})
+        words = await db.run(lambda conn: title_labels.title_words(conn, [str(target.key)]))
+        title = (words.get(str(target.key)) or ("", None))[0] or "this show"
+        step = {"id": f"wipeMarks-{target.season}",
+                "heading": "Remove your marks of this season?",
+                "sentence": (f"This removes the {count} viewing{'' if count == 1 else 's'} of "
+                             f"{title} season {target.season} you marked here. Viewings a "
+                             "service recorded are not touched."),
+                "token": second_press.mint(press), "key": str(target.key),
+                "season": target.season}
+        if token:
+            # A count that moved since the question was drawn: asked again, in the
+            # block the confirming button answers into.
+            return await _marks_block(request, user_id, settings, target, ids, None,
+                                      wipe_step=step)
+        return templates.TemplateResponse(request, "_mark_wipe_step.html",
+                                          {"request": request, "step": step})
+    logger.info("tracker: user %s removed %d marked play(s) of %s S%s", user_id, gone,
+                target.key, target.season)
+    unmarked = await lifecycle.plays_removed(user_id, [(target.key, target.season)],
+                                             settings=settings)
+    message = " ".join(part for part in (
+        f"Removed {gone} marked viewing{'' if gone == 1 else 's'} of this season.",
+        _unmarked_sentence(unmarked)) if part)
+    return _and_the_month(await _marks_block(request, user_id, settings, target, ids,
+                                             {"message": message, "ok": True}))
 
 
 @guard.get("/distrakt/fragments/seasons", AuthLevel.DISTRAKT_APPROVED)

@@ -544,6 +544,39 @@ async def remove_held(user_id: int, source: str, title_key: str, watched_at: int
     return int(result.rowcount or 0)
 
 
+# The plays a list of play ids names, for one viewer and source — what they were
+# filed under, then the delete: the (user_id, source, play_id) unique key's own
+# columns, the ids a payload.
+_NAMED_WHERE = ("WHERE user_id = ? AND source = ? "
+                "AND play_id IN (SELECT value FROM json_each(?))")
+_NAMED_SEASONS_SQL = ("SELECT json_group_array(json_array(title_key, season)) "
+                      f"FROM watch_plays {_NAMED_WHERE}")
+
+
+async def remove_held_ids(user_id: int, source: str,
+                          play_ids: Iterable[str]) -> list[tuple[str, int | None]]:
+    """Delete the plays `source` holds for `user_id` among `play_ids`, and say
+    what each was a play of — (title key, season; None for a film) per play
+    removed — so the caller can tell the tracker which seasons changed.
+
+    WHAT AN UNDO TAKES BACK: the plays one press inserted, named by the ids the
+    write returned (`Written.inserted_ids`). A play gone already is simply not
+    there; one the viewer marked again since under the same id is the same play
+    and goes. ONLY A SOURCE THE APP HOLDS ALONE (`_refuse_unless_held`), and only
+    this viewer's rows, so ids copied from somebody else name nothing here.
+    TWO STATEMENTS, one transaction, however many ids — the read of what they
+    were filed under, then the delete."""
+    _refuse_unless_held(source)
+    named = (int(user_id), str(source), json.dumps(sorted({str(i) for i in play_ids})))
+
+    def work(conn: db.Connection) -> list[tuple[str, int | None]]:
+        (found,) = conn.execute(_NAMED_SEASONS_SQL, named).fetchone()
+        conn.execute(f"DELETE FROM watch_plays {_NAMED_WHERE}", named)
+        return [(str(key), None if season is None else int(season))
+                for key, season in json.loads(found)]
+    return await db.transaction(work)
+
+
 # A season's plays of one source, for one viewer: the (user_id, title_key,
 # season) index's three columns, then the source.
 _SEASON_WHERE = "WHERE user_id = ? AND title_key = ? AND season = ? AND source = ?"

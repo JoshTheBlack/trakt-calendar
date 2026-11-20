@@ -4,6 +4,7 @@
    remove-play). One file, so the block the answer draws is the block the panel
    drew. #}
 {% import '_source_logo.html' as src with context %}
+{% import '_mark_when.html' as when %}
 
 {# EVERY PLAY OF ONE EPISODE OR FILM, behind one button. `plays` is
    app/distrakt/episode_progress.py's `Plays`: `times` is how many times it was
@@ -45,18 +46,33 @@
         {%- if v.removable %}<button type="button" class="p-remove" title="Remove this play"
             aria-label="Remove this {{ v.label }} play of {{ v.day or 'an unrecorded day' }}"
             hx-post="/api/distrakt/remove-play" hx-json-enc
-            hx-vals='{{ {"key": plays.key, "at": v.when} | tojson }}'
-            hx-target="closest .film-watched" hx-swap="outerHTML">✕</button>{% endif %}</li>
+            hx-vals='{{ {"key": plays.key, "at": v.when, "season": plays.season,
+                         "number": plays.number} | tojson }}'
+            hx-target="closest {{ '.film-watched' if plays.number is none else '.ep-progress' }}"
+            hx-swap="outerHTML">✕</button>{% endif %}</li>
     {%- endfor %}
 </ul>
 {%- endmacro -%}
 
 {#- A FILM THIS VIEWER HAS WATCHED says how many times, and when: for a film the
-    surface hands `progress` as its plays (episode_progress.for_film). The
-    removal's answer draws it with `plays` None once the last play is gone — an
-    empty block, so the panel says nothing rather than "Watched 0 times". -#}
-{%- macro film_watched(plays) -%}
+    surface hands `progress` as its plays (episode_progress.for_film). A film
+    nobody has watched draws no count — an empty block, never "Watched 0 times" —
+    and, where the viewer is offered marks (`plays.markable`), the film's mark,
+    the control every mark is made from (_mark_when.html). `notice` is what an
+    answer that changed the record says — a sentence and, after a mark, its Undo
+    token — drawn in the block, because a modal panel leaves the page's toasts
+    out of reach. -#}
+{%- macro film_watched(plays, notice=none) -%}
 <div class="details-section-title film-watched">
-{%- if plays %}🎬 {{ watched(plays.times) }}{{ plays_menu(plays, 'filmPlays') }}{% endif -%}
+{%- if plays and plays.viewings %}🎬 {{ watched(plays.times) }}{{ plays_menu(plays, 'filmPlays') }}{% endif -%}
+{%- if plays and plays.markable %}{{ when.control({'key': plays.key}, 'panel', '＋ Mark watched',
+                                               'Mark this film watched', cls='film-mark') }}{% endif -%}
+{%- if notice %}
+<p class="ep-notice{{ '' if notice.ok else ' err' }}" role="status">{{ notice.message }}
+    {%- if notice.undo %} <button type="button" class="ep-undo"
+        hx-post="/api/distrakt/undo" hx-json-enc
+        hx-vals='{{ {"token": notice.undo, "on": "panel", "key": plays.key} | tojson }}'
+        hx-target="closest .film-watched" hx-swap="outerHTML">Undo</button>{% endif %}</p>
+{%- endif -%}
 </div>
 {%- endmacro -%}
