@@ -207,3 +207,9 @@ class TheRestHasNothingToDoAndSaysNothingWrongTests(_NoServiceCase):
             resp = self.client.get(f"/distrakt/fragments/details?key={KEY}&season=1")
         self.assertEqual(resp.status_code, 200, resp.text[:500])
         self.assertIn("Described.", resp.text)
+        # The marked episode ticks, as text naming the app's own history — no
+        # service's page to open, no service's mark.
+        from app import chrome
+        self.assertIn(f'<span class="ep-check svc-{LOCAL}"', resp.text)
+        self.assertNotIn(f'<a class="ep-check svc-{LOCAL}', resp.text)
+        self.assertIn(f"{chrome.PRODUCT_NAME} recorded this", unescape(resp.text))
