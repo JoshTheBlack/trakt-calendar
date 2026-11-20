@@ -316,6 +316,26 @@ class OnItsAirDateTests(MarkTestCase):
         marked = await self.mark(self.episodes(1, season=2), marks.AIRED)
         self.assertEqual([r.why for r in marked.refused], [marks.NO_AIR_DATE])
 
+    async def test_the_plays_ids_do_not_depend_on_when(self):
+        """Every id the store knows is asked for the air date alone: the play
+        registers the target's own ids whichever way "when" was said."""
+        from app.metadata import identity, plays as stored_plays
+        written = []
+        real_upsert = stored_plays.upsert
+
+        async def upsert(user_id, source, plays, *, news):
+            written.extend(plays)
+            return await real_upsert(user_id, source, plays, news=news)
+
+        async def every_id(media, ids, *, key=None):
+            return {**ids, "trakt": 7001}
+
+        with mock.patch.object(stored_plays, "upsert", upsert), \
+                mock.patch.object(identity, "every_id", every_id):
+            await self.mark(self.episodes(1), marks.AIRED)
+            await self.mark(self.episodes(2), marks.NOW)
+        self.assertEqual([dict(play.ids) for play in written], [{"tmdb": 700}, {"tmdb": 700}])
+
     async def test_a_film_is_filed_at_its_release(self):
         await descriptions.store(Source.TMDB, "movie", "603",
                                  _answer("tmdb", 603, None, first_aired="1999-03-31"),

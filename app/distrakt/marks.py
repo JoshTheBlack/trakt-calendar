@@ -324,16 +324,21 @@ async def mark(user_id: int, target: Target, when: When, *, settings,
     if when is Moment.AIRED and settings is None:
         raise ValueError("marking on an air date needs the viewer's settings")
     items = _items(target)
+    # THE PLAY CARRIES THE TARGET'S OWN IDS, whatever "when" says: what a play
+    # registers in the title store must not depend on which button was pressed.
+    # AIRED alone also needs every id the store knows (identity.every_id), and
+    # only to find the service that dates the season — a lookup, not a fact
+    # about the play.
     ids = collect_ids(target.ids or {})
-    if when is Moment.AIRED:
-        ids = await title_identity.every_id(media, ids, key=str(key))
+    lookup_ids = (await title_identity.every_id(media, ids, key=str(key))
+                  if when is Moment.AIRED else ids)
     now, today = db.now(), clock.today()
 
     def read(conn: db.Connection):
         held = stored_plays.read_titles(conn, user_id, [LOCAL], [str(key)], [])
         aired = None
         if when is Moment.AIRED:
-            aired = _aired(conn, settings, target, str(key), ids)
+            aired = _aired(conn, settings, target, str(key), lookup_ids)
         bounds = _bounds(conn, user_id, when) if isinstance(when, Between) else None
         return held, aired, bounds
 
