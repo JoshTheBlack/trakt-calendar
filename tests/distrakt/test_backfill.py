@@ -201,11 +201,19 @@ class WhatAMonthIsOfferedTests(BackfillTestCase):
         self.totals[(115, 1)] = 2
         self.assertEqual(await self._survey("2026-03"), await self._survey("2026-03"))
 
-    async def test_a_source_whose_first_read_is_running_is_said(self):
+    async def test_a_source_whose_first_read_is_running_is_said_and_offers_nothing(self):
+        """Its plays are part of a history: the month is not judged from them,
+        and nothing at all is offered until the read has finished."""
         await _plays(self.user_id, 116, _season("2026-03-01"))
+        self.totals[(116, 1)] = 1
+        await db.run(lambda conn: auth.insert_linked_identity(
+            conn, user_id=self.user_id, provider="trakt", provider_user_id="account",
+            access_token="user-token"))
+        self.assertEqual(len((await self._survey("2026-03")).offers), 1)
         await db.execute("UPDATE watch_sweeps SET completed_at = NULL WHERE user_id = ?",
                          (self.user_id,))
-        self.assertEqual((await self._survey("2026-03")).reading, ["Trakt"])
+        survey = await self._survey("2026-03")
+        self.assertEqual((survey.reading, survey.held, survey.offers), (["Trakt"], True, []))
 
     async def test_no_service_is_asked_for_a_history(self):
         """Every play is stored; the survey reads them and calls nothing for one."""

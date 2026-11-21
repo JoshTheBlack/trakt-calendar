@@ -5,8 +5,8 @@ that had signed in with Simkl and never linked Trakt:
 
   - A ROSTER ROW'S MODAL STILL OPENS. Everything it shows is either public
     catalogue data — overview, cast, the season's episode list, cached once for
-    the whole instance — or this account's own watched episodes, read out of
-    distrakt_show_progress. Neither half is a Trakt-authenticated read, so
+    the whole instance — or this account's own watched episodes, read out of its
+    stored plays. Neither half is a Trakt-authenticated read, so
     neither may be gated on whether THIS viewer linked Trakt.
 
   - WHEN A SERVICE CANNOT BE READ, THE PAGE SAYS WHICH ONE. A season's episode
@@ -38,7 +38,7 @@ from app.providers import title_search
 from app.providers.base import Media, PlayCounts, TitleFacts
 from app.providers.trakt import TraktError
 from app.providers.trakt import detail as trakt_detail, transport
-from tests.support import (AppTestCase, DetailsPanel, ORIGIN, migrated_db,
+from tests.support import (AppTestCase, DetailsPanel, ORIGIN, migrated_db, store_watches,
                            tracker_month)
 
 # THE INSTANCE'S CATALOGUE CREDENTIALS, WHICH ARE NOT ANYBODY'S TOKEN. Whether a
@@ -114,7 +114,7 @@ class DetailsWithoutATraktTokenTests(AppTestCase):
     """
 
     KEY = "show:tmdb:1"
-    WATCHED = '{"1": "2026-07-01T00:00:00Z", "2": "2026-07-02T00:00:00Z"}'
+    WATCHED = {1: "2026-07-01T00:00:00Z", 2: "2026-07-02T00:00:00Z"}
 
     def make_settings(self):
         # A client id and NO access token: the instance can read the catalogue,
@@ -132,11 +132,8 @@ class DetailsWithoutATraktTokenTests(AppTestCase):
             "title": "Silo", "network": "Apple TV", "media": "show",
             "kind": distrakt_store.RecordKind.KEEPUP,
         }))
-        asyncio.run(db.execute(
-            "INSERT OR REPLACE INTO distrakt_show_progress "
-            "(user_id, media, match_source, match_id, season, source, "
-            "watched_episodes_json, trakt_id) VALUES (?,?,?,?,?,?,?,?)",
-            (self.user_id, "show", "tmdb", "1", 3, "simkl", self.WATCHED, 7)))
+        asyncio.run(store_watches(self.user_id, self.KEY, {3: self.WATCHED}, "simkl",
+                                  ids={"trakt": 7}))
         self.sign_in_as(self.user_id)
 
     def _details(self):
@@ -830,12 +827,10 @@ class ASimklOnlyRosterRowOpensItsModalTests(AppTestCase):
             "network": "SimklVision", "media": "show",
             "kind": distrakt_store.RecordKind.KEEPUP,
         }))
-        asyncio.run(db.execute(
-            "INSERT OR REPLACE INTO distrakt_show_progress "
-            "(user_id, media, match_source, match_id, season, source, "
-            "watched_episodes_json, simkl_id) VALUES (?,?,?,?,?,?,?,?)",
-            (self.user_id, "show", "tmdb", "55", 1, "simkl",
-             '{"1": "2026-07-12T15:18:00Z", "2": "2026-07-12T16:07:00Z"}', 2735483)))
+        asyncio.run(store_watches(
+            self.user_id, "show:tmdb:55",
+            {1: {1: "2026-07-12T15:18:00Z", 2: "2026-07-12T16:07:00Z"}}, "simkl",
+            ids={"simkl": 2735483}))
         self.sign_in_as(self.user_id)
 
     def _details(self, asked: list | None = None):

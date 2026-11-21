@@ -78,14 +78,10 @@ HOLDERS: tuple[Holder, ...] = (
            "a tracker month record — its identity moves, its frozen title does not"),
     Holder("distrakt_unsettled_rows", ("media", "match_source", "match_id"),
            "a tracker row held back from a month"),
-    Holder("distrakt_movie_watches", ("media", "match_source", "match_id"),
-           "a film a service says was watched"),
     Holder("distrakt_open_prompts", ("media", "match_source", "match_id"),
            "a question the tracker has not had answered"),
     Holder("distrakt_prompt_dismissals", ("media", "match_source", "match_id"),
            "a question the viewer declined"),
-    Holder("distrakt_show_progress", ("media", "match_source", "match_id"),
-           "a service's progress for one season"),
     Holder("distrakt_slug_repairs", ("media", "match_source", "match_id"),
            "the log of service names a row was repaired with"),
     Holder("distrakt_months", ("movies_json",), "the films a frozen month recorded"),
@@ -113,7 +109,6 @@ NOT_HOLDERS: dict[str, str] = {
     "simkl_titles": "keyed by Simkl's own id",
     "trakt_releases": "keyed by Trakt's own id",
     "distrakt_listed_ids": "keyed by a service's own id",
-    "distrakt_watch_state": "its play counts are keyed by a service's own id",
     "watch_sweeps": ("one viewer's passes over one history source, keyed by the "
                      "service account swept — no title"),
     "calendar_coverage": "which services were asked about a span — no title",
@@ -169,9 +164,8 @@ _FLAT_TRIPLE = "media || ':' || match_source || ':' || match_id"
 _KEEPS_ALIVE: dict[str, str] = {
     **{table: _FLAT_TRIPLE
        for table in ("distrakt_user_seasons", "distrakt_month_records",
-                     "distrakt_unsettled_rows", "distrakt_movie_watches",
-                     "distrakt_open_prompts", "distrakt_prompt_dismissals",
-                     "distrakt_show_progress", "tier_items", "tier_item_removals")},
+                     "distrakt_unsettled_rows", "distrakt_open_prompts",
+                     "distrakt_prompt_dismissals", "tier_items", "tier_item_removals")},
     "watch_plays": "title_key",
     "distrakt_month_film_hides": "title_key",
 }
@@ -251,10 +245,8 @@ _TRIPLES = (
     _Triple("distrakt_user_seasons", ("user_id", "season"), _TRACKER_IDS),
     _Triple("distrakt_month_records", ("user_id", "month", "kind", "season"), _TRACKER_IDS),
     _Triple("distrakt_unsettled_rows", ("user_id", "month", "season"), _TRACKER_IDS),
-    _Triple("distrakt_movie_watches", ("user_id", "source")),
     _Triple("distrakt_open_prompts", ("user_id", "season"), ids_json=True),
     _Triple("distrakt_prompt_dismissals", ("user_id", "season")),
-    _Triple("distrakt_show_progress", ("user_id", "season", "source")),
     _Triple("distrakt_slug_repairs", ()),
     # A whole-show row's season is NULL, and `IS` is what compares two NULLs as
     # equal — the board's own unique index says IFNULL(season, -1) for that reason.
@@ -459,12 +451,6 @@ def _board_row_rank(row: Mapping[str, Any]) -> tuple:
             -_int(row["created_at"]), -_int(row["id"]))
 
 
-def _newer_play_rank(row: Mapping[str, Any]) -> tuple:
-    """A SERVICE'S ANSWER about a play: the newer one, by when the play was — the
-    rule the watch state already applies to two rows for one film."""
-    return (str(row["watched_at"] or ""),)
-
-
 def _newer_question_rank(row: Mapping[str, Any]) -> tuple:
     """An OPEN QUESTION about a play: the newer play's, then the newer asking."""
     return (str(row["watched_at"] or ""), _int(row["created_at"]))
@@ -475,14 +461,6 @@ def _newer_answer_rank(row: Mapping[str, Any]) -> tuple:
     return (_int(row["created_at"]),)
 
 
-def _no_clock_rank(_row: Mapping[str, Any]) -> tuple:
-    """A SERVICE'S PROGRESS FOR A SEASON keeps no clock — the table is rewritten
-    whole on every sync (app/distrakt/watch_history.py's `_save`) — so neither row
-    is newer, and on a tie the new key's row stands. The next sync rewrites it from
-    the service either way."""
-    return ()
-
-
 # WHICH ROW IS MORE COMPLETE, per table — one rule each, and every table a re-key
 # can find holding one row twice has one (tests/metadata/test_holders.py). A
 # larger rank is more complete; a tie keeps the new key's row.
@@ -490,10 +468,8 @@ _RANKS: dict[str, Callable[[Mapping[str, Any]], tuple]] = {
     "distrakt_user_seasons": _tracker_row_rank,
     "distrakt_month_records": _month_record_rank,
     "distrakt_unsettled_rows": _first_added_rank,
-    "distrakt_movie_watches": _newer_play_rank,
     "distrakt_open_prompts": _newer_question_rank,
     "distrakt_prompt_dismissals": _newer_answer_rank,
-    "distrakt_show_progress": _no_clock_rank,
     "tier_items": _board_row_rank,
 }
 

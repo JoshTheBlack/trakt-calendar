@@ -689,7 +689,7 @@ def _merge_unavailable(rec: dict, watched: dict[str, int], settings, asked=(), *
 
 
 def stored_shows(records: list[dict], settings, *, order,
-                 facts: Mapping[tuple[str, int], Mapping]) -> list[dict]:
+                 facts: Mapping[tuple[str, int], Mapping], note: str = "") -> list[dict]:
     """Every record rendered from what it already holds and what the title store
     holds about its season (`facts`, `month_facts` with nothing answered), with
     NO provider call at all — the whole-page version of what one degraded row
@@ -706,7 +706,9 @@ def stored_shows(records: list[dict], settings, *, order,
     which are real, and are the numbers the row had either way.
 
     Every row comes back marked not-current, with the sentence saying so, because
-    that is exactly what they are.
+    that is exactly what they are. `note`, where the caller knows the reason is
+    not a service going quiet — a history still being read for the first time —
+    is that sentence instead, the same on every row.
     """
     shows = []
     for rec in records:
@@ -714,6 +716,8 @@ def stored_shows(records: list[dict], settings, *, order,
         show = _merge_unavailable(rec, {source or "": int(rec.get("watched") or 0)},
                                   settings, (), source=source,
                                   facts=facts.get(live_key(rec), NOT_KNOWN), order=order)
+        if note:
+            show["counts_note"] = note
         show["bucket"] = bucket(show)
         # No history was read on this pass, so nothing can say when a season was
         # finished; the stored record's own bucket is what it was last time.
@@ -825,14 +829,7 @@ def _apply_counts(show: dict, rec: dict, watched: dict[str, int], settings,
     """
     counted_in = tuple(str(source) for source in asked) or source_order()
     total = int(show.get("total") or 0)
-    # RESOLVED ONCE, HERE, BEFORE ANY OF THE THREE FORMS IS WRITTEN. A service can
-    # report a title finished without itemizing it, and that answer travels as a
-    # claim rather than a number because only this side holds the season's total
-    # (counts.ALL_EPISODES). This is the point where the total arrives, so it is
-    # the point where the claim becomes a count — and everything downstream, the
-    # bucket rule and a frozen month's stored breakdown included, sees plain
-    # numbers it can compare and store.
-    per_source = counts.resolve(watched, total)
+    per_source = counts.as_numbers(watched)
     # A RETIRED SERVICE'S NUMBER IS KEPT AND NOT COUNTED, and those are two
     # different things done in two different places on purpose. The account has
     # said it has moved off that service, so its stored numbers must stop deciding
@@ -846,7 +843,7 @@ def _apply_counts(show: dict, rec: dict, watched: dict[str, int], settings,
     # `per_source or watched` so a caller holding one bare number instead of a
     # per-source map still gets it back, exactly as before.
     show["watched"] = counts.primary_count(counting or (watched if not retired else {}),
-                                           counted_in, total)
+                                           counted_in)
     show["watched_by_source"] = dict(per_source)
     show["retired_sources"] = [name for name in counted_in if name in retired] or [
         name for name in per_source if name in retired]

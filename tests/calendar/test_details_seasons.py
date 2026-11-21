@@ -25,15 +25,13 @@ fails loudly rather than reaching out.
 from __future__ import annotations
 
 import asyncio
-import json
 from urllib.parse import parse_qs, urlsplit
 
 from unittest.mock import patch
 
-from app import db
 from app.config import Settings
 from app.providers.trakt import transport
-from tests.support import AppTestCase, DetailsPanel, ORIGIN
+from tests.support import AppTestCase, DetailsPanel, ORIGIN, store_watches
 
 SHOW = {"title": "The Agency", "year": 2026, "overview": "Spies.",
         "status": "returning series", "network": "Paramount+", "runtime": 50,
@@ -137,12 +135,12 @@ class _CardPanelTestCase(AppTestCase):
         return DetailsPanel(resp.text)
 
     def _progress(self, source: str, episodes, season: int = 3) -> None:
-        asyncio.run(db.execute(
-            "INSERT OR REPLACE INTO distrakt_show_progress "
-            "(user_id, media, match_source, match_id, season, source, "
-            "watched_episodes_json, trakt_id) VALUES (?,?,?,?,?,?,?,?)",
-            (self.user_id, "show", "tmdb", "1", season, source,
-             json.dumps({str(ep): "2026-08-01T00:00:00Z" for ep in episodes}), 7)))
+        """`source`'s stored plays of the title: `episodes` of `season`, beside
+        every other season this test stored for it."""
+        held = self.__dict__.setdefault("_held", {}).setdefault(source, {})
+        held[season] = {ep: "2026-08-01T00:00:00Z" for ep in episodes}
+        asyncio.run(store_watches(self.user_id, "show:tmdb:1", held, source,
+                                  ids={"trakt": 7}))
 
 
 class SeasonTabsOnACalendarCardTests(_CardPanelTestCase):
@@ -288,12 +286,8 @@ class WatchTicksOnACalendarCardTests(_CardPanelTestCase):
         with a test behind it rather than a remark in a docstring."""
         other = self.make_user("someone-else", calendar_approved=True,
                                distrakt_approved=True)
-        asyncio.run(db.execute(
-            "INSERT OR REPLACE INTO distrakt_show_progress "
-            "(user_id, media, match_source, match_id, season, source, "
-            "watched_episodes_json, trakt_id) VALUES (?,?,?,?,?,?,?,?)",
-            (other, "show", "tmdb", "2", 3, "trakt",
-             json.dumps({"1": "2026-08-01T00:00:00Z"}), 7)))
+        asyncio.run(store_watches(other, "show:tmdb:2", {3: {1: "2026-08-01T00:00:00Z"}},
+                                  "trakt", ids={"trakt": 7}))
         panel = self._panel(key="show:tmdb:2")
         self.assertEqual(panel.watched, [])
 

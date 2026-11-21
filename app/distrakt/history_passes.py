@@ -19,8 +19,8 @@ the mode from what it holds (watch_sweeps, one row per viewer and source):
 ONE PASS AT A TIME PER VIEWER AND SOURCE (`_running`). A second visit while one
 runs JOINS it — a tracker page waits for a running NEWS pass rather than starting
 another — and never waits for a FIRST or WHOLE one, which take minutes; until a
-FIRST pass finishes, the tracker reads that source from the tables the plays
-replace. The plays' own writer relies on this: it decides what to write OUTSIDE
+FIRST pass finishes, that source is NOT YET READ (`first_reads`): the tracker
+counts nothing of it, and decides nothing while one runs. The plays' own writer relies on this: it decides what to write OUTSIDE
 the writer queue and takes no turn when nothing would change
 (app/metadata/plays.py's `_write_turn`), which is sound only while nothing else
 writes the same viewer's plays from the same source in between. The writes no
@@ -39,9 +39,10 @@ WHAT A PASS WRITES IS NEWS OR HISTORY BY ITS MODE (watch_plays.fresh): a NEWS
 pass's new plays and dates moved later are news the tracker has not acted on; a
 WHOLE re-read's are history. A FIRST read is history too, EXCEPT what the
 tracker's old record had not yet handed it: plays dated on or after the day its
-old cursor reached (distrakt_watch_state.cursors_json, per source) were never
-seen by the tracker, and are news. So a play made between the release and the
-first read finishing still raises its question.
+old cursor reached (`watch_sweeps.handed_until`, carried there by migration 53
+from the old record's per-source cursor) were never seen by the tracker, and
+are news. So a play made between the upgrade and the first read finishing still
+raises its question.
 
 A NEW SERVICE ACCOUNT IS NOT READ OVER AN OLD ONE. A row records the account it
 read (the linked identity's own id, and what it was called); a viewer who links
@@ -64,7 +65,6 @@ import json
 import logging
 import time
 from collections.abc import AsyncIterator, Collection, Mapping, Sequence
-from datetime import date, datetime, timezone
 from typing import Any, NamedTuple
 
 from . import removals
@@ -87,23 +87,26 @@ RETRY_SECONDS = 300
 class Sweep(NamedTuple):
     """A viewer's row for one source: the service account read, when its first
     read finished (None while it runs), when the last pass ran, what the port
-    keeps between passes — which nothing here reads — and what the account was
-    called when it was last read (None where it had no name)."""
+    keeps between passes — which nothing here reads — what the account was
+    called when it was last read (None where it had no name), and the instant a
+    first read's plays are news from (None: all of it history; the module
+    docstring)."""
     account_id: str
     completed_at: int | None
     passed_at: int | None
     kept: dict | None
     account_label: str | None = None
+    handed_until: int | None = None
 
 
 async def sweeps(user_id: int) -> dict[str, Sweep]:
     """Every row of `user_id`'s, by source."""
     rows = await db.fetch_all(
-        "SELECT source, account_id, account_label, completed_at, passed_at, port_json "
-        "FROM watch_sweeps WHERE user_id = ?", (user_id,))
+        "SELECT source, account_id, account_label, completed_at, passed_at, port_json, "
+        "handed_until FROM watch_sweeps WHERE user_id = ?", (user_id,))
     return {str(row["source"]): Sweep(str(row["account_id"]), row["completed_at"],
                                       row["passed_at"], _kept(row["port_json"]),
-                                      row["account_label"])
+                                      row["account_label"], row["handed_until"])
             for row in rows}
 
 
@@ -162,23 +165,6 @@ async def withheld(user_id: int) -> frozenset[str]:
     service's record of the viewer asks this (watch_history.tracker_ports), so
     linking a different account calls nothing until the viewer has chosen."""
     return frozenset(changed.source for changed in await changed_accounts(user_id))
-
-
-async def _handed_until(user_id: int, source: str) -> int | None:
-    """The start of the day the tracker's OLD record of `source` had read up to
-    (UTC, its cursor's own clock) — a first read's plays dated from then on were
-    never handed to the tracker, so they are news. None where it had read
-    nothing of this source: then the first read is history whole."""
-    row = await db.fetch_one("SELECT cursors_json FROM distrakt_watch_state WHERE user_id = ?",
-                             (user_id,))
-    try:
-        cursor = (json.loads(row["cursors_json"] or "{}") if row is not None else {}).get(source)
-        day = date.fromisoformat(str(cursor)[:10]) if cursor else None
-    except (TypeError, ValueError, AttributeError):
-        return None
-    if day is None:
-        return None
-    return int(datetime(day.year, day.month, day.day, tzinfo=timezone.utc).timestamp())
 
 
 # ---------------------------------------------------------------------------
@@ -283,7 +269,7 @@ async def _run(settings, user_id: int, source: str, port, mode: PassMode,
             "VALUES (?, ?, ?, ?) ON CONFLICT(user_id, source) DO NOTHING",
             (user_id, source, account.id, account.label))
     sink = _Sink(user_id, source, mode,
-                 await _handed_until(user_id, source) if mode is PassMode.FIRST else None)
+                 sweep.handed_until if mode is PassMode.FIRST and sweep is not None else None)
     # Recorded by `_start`, so the answer that started the pass already draws it.
     shown = _state().progress.get((user_id, source)) if title is None else None
     if shown is not None and (shown.mode is not mode or not shown.running):
@@ -309,9 +295,11 @@ async def _run(settings, user_id: int, source: str, port, mode: PassMode,
     if title is None:
         now = db.now()
         completed = now if mode is PassMode.FIRST else sweep.completed_at
+        # `handed_until` goes with the first read it split: nothing after it reads it.
         await db.execute(
             "UPDATE watch_sweeps SET account_id = ?, account_label = ?, completed_at = ?, "
-            "passed_at = ?, port_json = ? WHERE user_id = ? AND source = ?",
+            "passed_at = ?, port_json = ?, handed_until = NULL "
+            "WHERE user_id = ? AND source = ?",
             (account.id, account.label, completed, now, json.dumps(kept), user_id, source))
     else:
         await sink.checkpoint(kept)
@@ -534,16 +522,11 @@ async def forgetting(user_id: int, source: str) -> AsyncIterator[None]:
 
 
 def drop_sweep(conn: db.Connection, user_id: int, source: str) -> None:
-    """Inside a forget's last turn: `source`'s row for `user_id` gone, and the
-    tracker's old cursor for it — so the next account linked there is read from
-    the start, as a first read, and nothing it reads is mistaken for news the old
-    record had already handed over (`_handed_until`)."""
+    """Inside a forget's last turn: `source`'s row for `user_id` gone — and the
+    old record's cursor with it (`handed_until`) — so the next account linked
+    there is read from the start, as a first read, all of it history."""
     conn.execute("DELETE FROM watch_sweeps WHERE user_id = ? AND source = ?",
                  (user_id, source))
-    conn.execute(
-        "UPDATE distrakt_watch_state SET cursors_json = json_remove(cursors_json, ?) "
-        "WHERE user_id = ? AND json_valid(cursors_json)",
-        (f'$."{source}"', user_id))
 
 
 def _due_at(sweep: Sweep | None, failed_at: float | None) -> float:
@@ -617,6 +600,65 @@ async def ensure_current(settings, user_id: int, *, force: bool = False,
     return unreadable
 
 
+class FirstReads(NamedTuple):
+    """Where a viewer's history services stand on their FIRST read — each linked
+    service a pass reads (a usable credential, and the account its history was
+    read from), by name: `reading` (a first read running, or about to start),
+    `failed` (its last attempt could not finish, and is waiting to try again)
+    and `read` (finished).
+
+    A SOURCE WHOSE FIRST READ HAS NOT FINISHED IS NOT YET READ — never zero, and
+    never an older copy: watch_history leaves its plays out of every state, a
+    half-read history counting as nothing rather than as a season half watched.
+    WHETHER THE TRACKER MAY DECIDE ANYTHING meanwhile is `holds`, the one rule
+    every reader that writes a verdict, a question or a frozen month asks."""
+    reading: tuple[str, ...] = ()
+    failed: tuple[str, ...] = ()
+    read: tuple[str, ...] = ()
+
+    @property
+    def owed(self) -> tuple[str, ...]:
+        """Every service whose first read has not finished, running or not."""
+        return (*self.reading, *self.failed)
+
+    @property
+    def holds(self) -> bool:
+        """Whether nothing may be decided from the history now: while a first
+        read runs — the services' counts are compared in the viewer's order and
+        the first with a number decides (counts.primary_count), so one missing
+        would hand the decision to the next — and while every service whose
+        first read was tried has failed and none has finished, when what is left
+        to decide from (the app's own plays, at most) is no account of what the
+        viewer has watched. Once a first read has failed and another service's
+        has finished, the month is decided from what was read and names the one
+        that could not be."""
+        return bool(self.reading) or (bool(self.failed) and not self.read)
+
+
+async def first_reads(settings, user_id: int) -> FirstReads:
+    """Where `user_id`'s linked history services stand on their first read
+    (`FirstReads`), in the registry's order. `settings` is the viewer's
+    (auth.viewer.settings_for_user): a service whose credential cannot be read is
+    one no pass reads, and is in none of the three."""
+    state = _state()
+    state.prune(time.time())
+    held, accounts = await sweeps(user_id), await _accounts(user_id)
+    reading, failed, read = [], [], []
+    for source, _port in providers.remote_history(settings):
+        account, sweep = accounts.get(source), held.get(source)
+        if account is None or (sweep is not None and sweep.account_id != account.id):
+            # Not linked, or linked to another account than its history was read
+            # from — withheld until the viewer answers the Replace question.
+            continue
+        if sweep is not None and sweep.completed_at is not None:
+            read.append(source)
+        elif (user_id, source) not in state.running and (user_id, source) in state.failed:
+            failed.append(source)
+        else:
+            reading.append(source)
+    return FirstReads(tuple(reading), tuple(failed), tuple(read))
+
+
 def progress(user_id: int) -> list[Progress]:
     """`user_id`'s long reads — running, or ended within `SHOWN_AFTER_SECONDS` —
     in the registry's order: what the page's status line draws."""
@@ -659,8 +701,8 @@ async def reread_title(settings, user_id: int, media: str, ids: Mapping[str, Any
     writers of one source's plays at once is what the plays' writer cannot have —
     and the re-read is then held as that source's running pass, so a page
     arriving meanwhile joins it. A source whose first read is still running, or a
-    whole re-read, is not asked: that read is restating the title anyway, and the
-    tracker reads the source's old record until a first read finishes."""
+    whole re-read, is not asked: that read is restating the title anyway, and
+    until a first read finishes the tracker reads nothing of the source."""
     state = _state()
     held, accounts = await sweeps(user_id), await _accounts(user_id)
     waiting: list[tuple[str, asyncio.Task]] = []

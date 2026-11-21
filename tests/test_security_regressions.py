@@ -44,7 +44,7 @@ from app.config import TRUSTED_PROXY_IPS_DEFAULT, Settings
 from tests.support import load_settings, save_settings, settling
 from app.media import user_images
 from app.main import app
-from tests.support import AppTestCase, DetailsPanel
+from tests.support import AppTestCase, DetailsPanel, mark_swept, store_watches
 
 PASSWORD = "correct-horse-battery"
 LOCK = {"max_attempts": auth.LOGIN_MAX_ATTEMPTS, "window_seconds": auth.LOGIN_WINDOW_SECONDS}
@@ -862,6 +862,8 @@ class DistraktDetailsTests(RegressionTestCase):
         asyncio.run(db.transaction(lambda conn: auth.insert_linked_identity(
             conn, user_id=user_id, provider="trakt", provider_user_id=f"uuid-{name}",
             access_token="user-token")))
+        # Its history read whole once, as every linked account's is.
+        asyncio.run(mark_swept(user_id, "trakt"))
         # On the viewer's own list rather than on a month: that is where a season
         # part-way through lives, and it is the first place the route looks.
         asyncio.run(distrakt.add_user_record(user_id, {
@@ -874,19 +876,13 @@ class DistraktDetailsTests(RegressionTestCase):
     # request names it — NOT by the Trakt id the lookup is then placed with.
     KEY = "show:tmdb:1"
 
-    # The shape the column actually holds since progress started carrying the
-    # date each episode was watched. Writing the pre-dates list here instead is
-    # what let this route return an empty set to every real user while its tests
-    # stayed green.
-    WATCHED = '{"1": "2026-07-01T00:00:00Z", "2": "2026-07-02T00:00:00Z", "3": ""}'
+    # Season 3's plays at Trakt, each episode's day — one of them unknown.
+    WATCHED = {1: "2026-07-01T00:00:00Z", 2: "2026-07-02T00:00:00Z", 3: ""}
 
     def details(self, watched=WATCHED):
         if watched is not None:
-            asyncio.run(db.execute(
-                "INSERT OR REPLACE INTO distrakt_show_progress "
-                "(user_id, media, match_source, match_id, season, watched_episodes_json, "
-                "trakt_id) VALUES (?,?,?,?,?,?,?)",
-                (self.user_id, "show", "tmdb", "1", 3, watched, 7)))
+            asyncio.run(store_watches(self.user_id, self.KEY, {3: watched}, "trakt",
+                                      ids={"trakt": 7}))
         self.login("josh")
         with patch("app.providers.trakt.detail.fetch_details", return_value=self.DETAILS):
             return DetailsPanel(self.client.get(
@@ -897,10 +893,10 @@ class DistraktDetailsTests(RegressionTestCase):
         self.assertEqual(panel.episodes, [1, 2, 3, 4, 5])
         self.assertEqual(panel.watched, [1, 2, 3])
 
-    def test_a_pre_dates_progress_row_still_reads(self):
-        """Rows written before episodes carried dates hold a bare list. They are
-        read as dates-unknown everywhere else; this route is not an exception."""
-        self.assertEqual(self.details(watched="[1,2,3]").watched, [1, 2, 3])
+    def test_plays_with_no_day_still_read(self):
+        """A play whose day nobody knows is still a play: watched, day unknown,
+        everywhere else, and this route is not an exception."""
+        self.assertEqual(self.details(watched=[1, 2, 3]).watched, [1, 2, 3])
 
     def test_the_links_are_built_from_the_roster_and_not_from_the_caller(self):
         """A tick opens the service holding the record, and the caller must not

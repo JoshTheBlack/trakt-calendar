@@ -135,12 +135,6 @@ class WhatCountsAsWithdrawnTests(unittest.TestCase):
         self.assertEqual(counts.finished_by({"trakt": 0}, 0), set())
         self.assertEqual(counts.no_longer_finished({"trakt": 5}, {"trakt": 0}, 0), [])
 
-    def test_a_whole_title_claim_still_counts_as_finished(self):
-        """A service can report a title finished without itemizing an episode of
-        it; that claim becomes a number here, where the total is in hand."""
-        self.assertEqual(counts.finished_by({"simkl": counts.ALL_EPISODES}, TOTAL),
-                         {"simkl"})
-
 
 # ---------------------------------------------------------------------------
 # What the watch state says about a season nothing is asking about any more.

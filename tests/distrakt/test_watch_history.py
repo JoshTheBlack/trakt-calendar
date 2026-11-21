@@ -193,20 +193,19 @@ class TheLoadTests(WatchStateTestCase):
         self.assertEqual(wh.season_dates_by_source(state, UTC),
                          {(SHOW(101), 1): {"trakt": "2026-07-02"}})
 
-    async def test_a_source_whose_first_read_has_not_finished_reads_the_old_record(self):
-        """The plays a first read has stored so far are half a history: the
-        tracker's old record of that source is read until the read finishes."""
+    async def test_a_source_whose_first_read_has_not_finished_is_not_yet_read(self):
+        """The plays a first read has stored so far are half a history: until
+        the read finishes, that source is in no state at all — never a count,
+        never a zero — and the moment it has, its plays are the whole story."""
         await store_watches(self.user_id, SHOW(101), {1: {1: "2026-07-01T10:00:00Z"}})
         await db.execute("DELETE FROM watch_sweeps WHERE user_id = ?", (self.user_id,))
-        await db.execute(
-            "INSERT INTO distrakt_show_progress (user_id, media, match_source, match_id, "
-            "season, source, watched_episodes_json, trakt_id) VALUES (?, 'show', 'tmdb', '101', "
-            "1, 'trakt', ?, 101)",
-            (self.user_id, '{"1": "2026-07-01T10:00:00Z", "2": "", "3": ""}'))
-        wanted = wh.Wanted(SHOW(101), {"trakt": 101}, frozenset({1}))
-        self.assertEqual(wh.watched_map(await self.state(wanted)), {(SHOW(101), 1): {"trakt": 3}})
+        wanted = wh.Wanted(SHOW(101), {"trakt": 101}, frozenset({1, 2}))
+        state = await self.state(wanted)
+        self.assertEqual(wh.watched_map(state), {})
+        self.assertEqual(wh.season_counts(state, SHOW(101), 2), {})
         await mark_swept(self.user_id, "trakt")
-        self.assertEqual(wh.watched_map(await self.state(wanted)), {(SHOW(101), 1): {"trakt": 1}})
+        self.assertEqual(wh.watched_map(await self.state(wanted))[(SHOW(101), 1)],
+                         {"trakt": 1})
 
     async def test_the_apps_own_plays_need_no_sweep_to_be_read(self):
         await store_watches(self.user_id, SHOW(101), {1: [1, 2]}, providers.LOCAL_HISTORY)

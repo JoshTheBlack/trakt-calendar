@@ -226,9 +226,6 @@ async def _heartbeat_tick() -> None:
         # already stored is registered with the title store and any key its own
         # ids have outgrown is moved (app/metadata/backfill.py).
         metadata_backfill.run_once,
-        # Then, once, the words the tracker's and boards' rows carry copies of,
-        # seeded into the store before anything drops those copies.
-        metadata_backfill.seed_words_once,
         _sweep_auth_rows,
         lambda: calendar_cache.refresh_months(settings),
         # run_drain, not drain directly — the same coalescing latch a fill

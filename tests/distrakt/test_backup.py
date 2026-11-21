@@ -35,7 +35,8 @@ from app.config import Settings
 from tests.support import save_settings, settling
 from app.main import app
 from tests.distrakt.test_store import month_back
-from tests.support import ORIGIN, migrated_db, new_db_path, restore_backup, store_watches
+from tests.support import (ORIGIN, WORDS_COPIED_SQL, migrated_db, new_db_path, restore_backup,
+                           store_watches)
 
 async def _seed_dataset(user_id: int, *, tag: str) -> None:
     """A dataset touching every exported table, so a round trip has something to
@@ -427,13 +428,19 @@ class LegacyBackupTests(ExportTestCase):
         self.assertEqual(await distrakt.get_emoji_prefs(self.user_id),
                          ({"HBO": ":film:"}, ":tv:"))
 
+    async def _no_cache_tables(self) -> None:
+        """The tables an old document's caches came from are gone (migration 53),
+        so a restore that tried to write one would fail rather than pass: the
+        restore going through is the proof they were dropped."""
+        names = {row["name"] for row in await db.fetch_all(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+        self.assertEqual(set(backup._CACHE_TABLES) & names, set())
+
     async def test_the_caches_are_dropped_rather_than_restored(self):
         """A copy of what a service had said — the stored plays replaced them,
         and a service's plays are read from it again."""
         await distrakt.restore_user_data(self.user_id, self._legacy_doc())
-        for table in backup._CACHE_TABLES:
-            self.assertEqual(await db.fetch_value(
-                f"SELECT COUNT(*) FROM {table} WHERE user_id = ?", (self.user_id,)), 0, table)
+        await self._no_cache_tables()
 
     def _schema_4_doc(self) -> dict:
         """An export taken after the roster split but before the caches gained a
@@ -467,10 +474,7 @@ class LegacyBackupTests(ExportTestCase):
             with self.subTest(schema=schema):
                 await distrakt.restore_user_data(self.user_id,
                                                  {**self._schema_4_doc(), "schema": schema})
-                for table in backup._CACHE_TABLES:
-                    self.assertEqual(await db.fetch_value(
-                        f"SELECT COUNT(*) FROM {table} WHERE user_id = ?", (self.user_id,)),
-                        0, table)
+                await self._no_cache_tables()
                 self.assertEqual(await db.fetch_value(
                     "SELECT COUNT(*) FROM watch_plays WHERE user_id = ?", (self.user_id,)), 3)
 
@@ -580,15 +584,14 @@ class TheSeasonFactsAreNotBackedUpTests(ExportTestCase):
         }
 
     async def _stored_facts(self) -> set:
-        """Every season fact any of this viewer's record rows holds other than the
-        columns' defaults."""
+        """Every season-fact column a record table still has — none since
+        migration 53 dropped them, so a restore that tried to write one would
+        fail rather than pass, and the restore going through is the proof."""
         held = set()
         for table in ("distrakt_month_records", "distrakt_user_seasons"):
-            for row in await db.fetch_all(
-                    f"SELECT {', '.join(tracker_store.SEASON_FACTS)} FROM {table} "
-                    "WHERE user_id = ?", (self.user_id,)):
-                held |= {(table, column) for column in tracker_store.SEASON_FACTS
-                         if row[column] not in (None, 0)}
+            columns = {row["name"] for row in await db.fetch_all(f"PRAGMA table_info({table})")}
+            held |= {(table, column) for column in tracker_store.SEASON_FACTS
+                     if column in columns}
         return held
 
     async def test_a_six_taken_while_records_kept_them_restores(self):
@@ -727,14 +730,12 @@ class MigrationEighteenTests(unittest.IsolatedAsyncioTestCase):
         return await db.run(lambda conn: db_migrate_to(conn, 18))
 
     async def _to_current(self) -> int:
-        """Migration 18 and everything after it.
-
-        The two tests below read the result back through watch_history's loader,
-        which speaks the CURRENT schema — so stopping at 18 would test the loader
-        against a database no running instance ever has. What is being asserted is
-        still 18's work: nothing after it touches these rows' contents."""
+        """Migration 18 and every one after it that still keeps the tables it
+        carried rows into — up to 52: 53 drops the progress, film-watch and watch
+        state tables, the stored plays having replaced them. What is asserted is
+        18's work: nothing between touches these rows' contents."""
         await self._to_18()
-        return await db.migrate()
+        return await db.run(lambda conn: db_migrate_to(conn, 52))
 
     async def test_a_roster_row_is_carried_across_and_re_keyed(self):
         await self._seed_v17()
@@ -831,14 +832,18 @@ class MigrationNineteenTests(unittest.IsolatedAsyncioTestCase):
             "INSERT INTO distrakt_months (user_id, month, closed, created_at) "
             "VALUES (?, ?, 1, 0) ON CONFLICT(user_id, month) DO NOTHING",
             (self.user_id, month))
+        # An abandoned row carries the line its abandon froze, as every abandon
+        # wrote one — and migration 53 refuses an abandoned record without one.
         await db.execute(
             "INSERT INTO distrakt_shows (user_id, month, media, match_source, match_id, "
-            "trakt_id, tmdb, slug, title, season, network, abandoned, watched, total, "
-            "cadence, premiere, bucket, started_airing, finished_airing, added_by) "
+            "trakt_id, tmdb, slug, title, season, network, abandoned, abandoned_form, "
+            "watched, total, cadence, premiere, bucket, started_airing, finished_airing, "
+            "added_by) "
             "VALUES (?, ?, 'show', 'tmdb', ?, 601, ?, 'old', ?, ?, 'HBO', ?, ?, ?, ?, ?, ?, "
-            "1, ?, 'calendar')",
-            (self.user_id, month, str(tmdb), tmdb, title, season, abandoned, watched,
-             total, cadence, premiere, bucket, finished_airing))
+            "?, 1, ?, 'calendar')",
+            (self.user_id, month, str(tmdb), tmdb, title, season, abandoned,
+             f"`{title}`" if abandoned else None, watched, total, cadence, premiere, bucket,
+             finished_airing))
 
     async def _month(self, month: str, *, closed: bool) -> None:
         await db.execute(
@@ -848,6 +853,11 @@ class MigrationNineteenTests(unittest.IsolatedAsyncioTestCase):
             (self.user_id, month, int(closed)))
 
     async def _to_19(self) -> int:
+        """19 and every migration after it: the records are read back through the
+        tracker's store, which speaks the current schema. The rows' words are not
+        what is tested, so they are recorded as copied into the title store, as
+        an upgraded instance's were before 53 dropped them."""
+        await db.execute(WORDS_COPIED_SQL)
         return await db.migrate()
 
     async def _kinds(self, month: str) -> set[str]:
@@ -1142,10 +1152,6 @@ class BackupCoversTheWholeSchemaTests(unittest.IsolatedAsyncioTestCase):
         ("distrakt_month_film_hides", "user_id"): "same",
         ("distrakt_prefs", "user_id"): "same",
         ("share_highlights", "user_id"): "same",
-        **{(table, column): "a season's facts are the title store's, and a record "
-                            "keeps no copy of them (store.SEASON_FACTS)"
-           for table in ("distrakt_month_records", "distrakt_user_seasons")
-           for column in tracker_store.SEASON_FACTS},
     }
 
     async def asyncSetUp(self):
@@ -1161,10 +1167,6 @@ class BackupCoversTheWholeSchemaTests(unittest.IsolatedAsyncioTestCase):
             info = await db.fetch_all(f"PRAGMA table_info({table})")
             for column in (row["name"] for row in info):
                 if column in cols or (table, column) in self.NOT_BACKED_UP:
-                    continue
-                # A listed row's words travel in the document, read from the title
-                # store rather than from a column of the row (backup._EXPORTED_WORDS).
-                if table in backup._EXPORTED_WORDS and column in backup.WORDS_FROM_THE_STORE:
                     continue
                 missed.append(f"{table}.{column}")
         self.assertEqual(missed, [], "columns in the schema that no backup carries "

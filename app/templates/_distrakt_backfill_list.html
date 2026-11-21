@@ -20,12 +20,20 @@
 {% if note %}
 <p class="distrakt-note distrakt-warn">{{ note }}</p>
 {% else %}
-{% if survey.reading %}
-{#- Said, not hidden: until a service's first read finishes its plays are not
-    stored, so this month cannot be judged from them yet. -#}
+{% if survey.held %}
+{#- Nothing is offered while a history is still being read for the first time
+    (backfill.Survey's `held`): a month judged from part of one would offer what
+    the rest might contradict. -#}
 <p class="distrakt-note distrakt-import-pending">Your {{ survey.reading | join(' and ') }}
-    history is still being read for the first time, so this list may be missing what
-    it holds. Open Backfill again once it has finished.</p>
+    history hasn't been read in full yet, so nothing is offered from this month until it
+    has. Open Backfill again once it has finished.</p>
+{% else %}
+{% if survey.reading %}
+{#- Said, not hidden: a service whose first read could not finish has no plays
+    here yet, so this month cannot be judged from them. -#}
+<p class="distrakt-note distrakt-import-pending">Your {{ survey.reading | join(' and ') }}
+    history hasn't been read in full yet, so this list may be missing what it holds.
+    Open Backfill again once it has.</p>
 {% endif %}
 {% set already = survey.identical | length %}
 {% if not survey.offers %}
@@ -67,5 +75,6 @@
         <button type="submit" class="btn-primary">Backfill selected</button>
     </div>
 </form>
+{% endif %}
 {% endif %}
 {% endif %}

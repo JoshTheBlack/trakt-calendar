@@ -22,7 +22,7 @@ import sqlite3
 import unittest
 
 from app import db
-from app.metadata import holders, identity, tables
+from app.metadata import holders, identity
 from app.providers.base import ItemKey, Media
 from tests.support import (DatabaseTestCase, listings, migrated_db, put_listing, put_season,
                            put_title)
@@ -61,11 +61,8 @@ class EveryTableIsClassifiedTests(unittest.TestCase):
         cls.held = {h.table: h for h in holders.HOLDERS}
 
     def test_every_table_is_a_holder_or_says_why_it_is_not(self):
-        """A retired table is read by nothing and says why it is kept in
-        app/metadata/tables.py, which is its classification."""
         unclassified = sorted(t for t in self.schema
-                              if t not in self.held and t not in holders.NOT_HOLDERS
-                              and t not in tables.RETIRED)
+                              if t not in self.held and t not in holders.NOT_HOLDERS)
         self.assertEqual(unclassified, [], (
             "these tables are in neither app/metadata/holders.py list. Decide: does "
             "a row here hold a title's key (then a re-key must move it) or not?"))
@@ -105,8 +102,6 @@ class EveryTableIsClassifiedTests(unittest.TestCase):
     def test_every_column_shaped_like_a_key_is_accounted_for(self):
         unlisted = []
         for table, columns in self.schema.items():
-            if table in tables.RETIRED:
-                continue
             declared = set(self.held[table].columns) if table in self.held else set()
             for column in columns:
                 if (_KEYISH.search(column) and column not in declared
@@ -122,10 +117,12 @@ OLD = ItemKey("show", "tvdb", "4321")
 NEW = ItemKey("show", "tmdb", "900")
 
 
-def _hold(conn, user_id: int, board_id: int, key: ItemKey, *, title: str = "Old") -> None:
+def _hold(conn, user_id: int, board_id: int, key: ItemKey, *, title: str = "Old",
+          added_by: str = "manual") -> None:
     """One row under `key` in every holder table a re-key moves. The tables keyed
     by a month rather than by the title take a month of the key's own, so two
-    keys' rows sit side by side."""
+    keys' rows sit side by side. A tracker row keeps no words, so two keys' rows
+    are told apart by who filed them (`added_by`), which no rank reads."""
     flat, triple = str(key), (key.media, key.match_source, key.match_id)
     month = 6 if key == OLD else 5
     put_title(conn, "simkl", "show", key.match_id, flat, title=title, fetched_at=1)
@@ -143,23 +140,19 @@ def _hold(conn, user_id: int, board_id: int, key: ItemKey, *, title: str = "Old"
                  "last_show_ids_json, updated_at) VALUES (?, 'shows', 2026, ?, ?, 1)",
                  (user_id, month, json.dumps(["show:tmdb:1", flat])))
     conn.execute("INSERT INTO distrakt_user_seasons (user_id, media, match_source, match_id, "
-                 "season, kind, title, created_at) VALUES (?, ?, ?, ?, 1, 'keepup', ?, 1)",
-                 (user_id, *triple, title))
+                 "season, kind, added_by, created_at) VALUES (?, ?, ?, ?, 1, 'keepup', ?, 1)",
+                 (user_id, *triple, added_by))
     conn.execute("INSERT INTO distrakt_month_records (user_id, month, kind, media, match_source, "
                  "match_id, season, title, created_at) VALUES (?, '2026-07', 'completed', ?, ?, "
                  "?, 1, ?, 1)", (user_id, *triple, title))
     conn.execute("INSERT INTO distrakt_unsettled_rows (user_id, month, media, match_source, "
                  "match_id, season, created_at) VALUES (?, '2026-07', ?, ?, ?, 1, 1)",
                  (user_id, *triple))
-    conn.execute("INSERT INTO distrakt_movie_watches (user_id, media, match_source, match_id, "
-                 "source) VALUES (?, ?, ?, ?, 'trakt')", (user_id, *triple))
     conn.execute("INSERT INTO distrakt_open_prompts (user_id, media, match_source, match_id, "
                  "season, number, ids_json, created_at) VALUES (?, ?, ?, ?, 1, 2, '{}', 1)",
                  (user_id, *triple))
     conn.execute("INSERT INTO distrakt_prompt_dismissals (user_id, media, match_source, "
                  "match_id, season, created_at) VALUES (?, ?, ?, ?, 1, 1)", (user_id, *triple))
-    conn.execute("INSERT INTO distrakt_show_progress (user_id, media, match_source, match_id, "
-                 "season, source) VALUES (?, ?, ?, ?, 1, 'simkl')", (user_id, *triple))
     conn.execute("INSERT INTO distrakt_slug_repairs (user_id, media, match_source, match_id, "
                  "column_name, value, evidence, repaired_at) VALUES (?, ?, ?, ?, 'simkl_slug', "
                  "'x', 'detail_lookup', 1)", (user_id, *triple))
@@ -167,8 +160,8 @@ def _hold(conn, user_id: int, board_id: int, key: ItemKey, *, title: str = "Old"
                  "VALUES (?, ?, ?, 1)",
                  (user_id, f"2026-0{month}", json.dumps([{"key": flat, "title": title}])))
     conn.execute("INSERT INTO tier_items (board_id, media, match_source, match_id, ids_json, "
-                 "title, created_at) VALUES (?, ?, ?, ?, ?, ?, 1)",
-                 (board_id, *triple, json.dumps({key.match_source: int(key.match_id)}), title))
+                 "created_at) VALUES (?, ?, ?, ?, ?, 1)",
+                 (board_id, *triple, json.dumps({key.match_source: int(key.match_id)})))
     conn.execute("INSERT INTO tier_item_removals (board_id, media, match_source, match_id, "
                  "season, removed_at, item_json) VALUES (?, ?, ?, ?, 2, 1, ?)",
                  (board_id, *triple, json.dumps({"key": f"{flat}:s2", "title": title})))
@@ -192,8 +185,8 @@ _FIXTURE_TABLES = {
     "seasons", "episodes", "service_ids", "share_highlights", "title_posters",
     "not_watching_shows",
     "calendar_view_state", "distrakt_user_seasons", "distrakt_month_records",
-    "distrakt_unsettled_rows", "distrakt_movie_watches", "distrakt_open_prompts",
-    "distrakt_prompt_dismissals", "distrakt_show_progress", "distrakt_slug_repairs",
+    "distrakt_unsettled_rows", "distrakt_open_prompts",
+    "distrakt_prompt_dismissals", "distrakt_slug_repairs",
     "distrakt_months", "tier_items", "tier_item_removals", "tier_category_removals",
     "watchlist_writes", "watch_plays", "distrakt_month_film_hides",
 }
@@ -280,11 +273,12 @@ class ARekeyMovesEveryHolderTests(DatabaseTestCase):
     async def test_where_both_keys_hold_an_equal_row_the_new_keys_row_stands(self):
         await db.transaction(lambda conn: _hold(conn, self.user_id, self.board_id, OLD))
         await db.transaction(lambda conn: _hold(conn, self.user_id, self.board_id, NEW,
-                                                title="New"))
+                                                title="New", added_by="calendar"))
         with self.assertLogs("app.metadata.holders", "WARNING"):
             await self.rekey()
         self.assertEqual(await db.fetch_value(
-            "SELECT title FROM distrakt_user_seasons WHERE match_source = 'tmdb'"), "New")
+            "SELECT added_by FROM distrakt_user_seasons WHERE match_source = 'tmdb'"),
+            "calendar")
         self.assertEqual(await db.fetch_value("SELECT COUNT(*) FROM distrakt_user_seasons"), 1)
         self.assertEqual(await db.fetch_value("SELECT COUNT(*) FROM not_watching_shows"), 1)
         self.assertEqual(await db.fetch_value("SELECT COUNT(*) FROM watchlist_writes"), 1)
@@ -312,20 +306,19 @@ class ARekeyMovesEveryHolderTests(DatabaseTestCase):
         re-keyed, keeps its own numbers and takes what it lacked from the stub."""
         await db.transaction(lambda conn: _hold(conn, self.user_id, self.board_id, OLD))
         await db.transaction(lambda conn: _hold(conn, self.user_id, self.board_id, NEW,
-                                                title="New"))
-        await db.execute("UPDATE distrakt_user_seasons SET watched = 7, total = 10, "
-                         "network = '' WHERE match_source = 'tvdb'")
+                                                title="New", added_by="calendar"))
+        await db.execute("UPDATE distrakt_user_seasons SET watched = 7, total = 10 "
+                         "WHERE match_source = 'tvdb'")
         await db.execute("UPDATE distrakt_user_seasons SET watched = 2, total = 0, "
-                         "network = 'HBO', history_from = '2026-01-01' "
-                         "WHERE match_source = 'tmdb'")
+                         "history_from = '2026-01-01' WHERE match_source = 'tmdb'")
         with self.assertLogs("app.metadata.holders", "WARNING") as logged:
             await self.rekey()
         rows = await db.fetch_all("SELECT * FROM distrakt_user_seasons")
         self.assertEqual(len(rows), 1)
         row = rows[0]
         self.assertEqual((row["match_source"], row["match_id"]), ("tmdb", "900"))
-        self.assertEqual((row["title"], row["watched"], row["total"]), ("Old", 7, 10))
-        self.assertEqual((row["network"], row["history_from"]), ("HBO", "2026-01-01"))
+        self.assertEqual((row["added_by"], row["watched"], row["total"]), ("manual", 7, 10))
+        self.assertEqual(row["history_from"], "2026-01-01")
         self.assertTrue(any("kept the old key's" in line and '"watched": 2' in line
                             for line in logged.output))
 
@@ -433,18 +426,12 @@ class MoreCompleteTests(unittest.TestCase):
         self.assertTrue(holders.more_complete("distrakt_unsettled_rows",
                                               _row(created_at=1), _row(created_at=2)))
 
-    def test_questions_answers_and_plays_keep_the_newer(self):
+    def test_questions_and_answers_keep_the_newer(self):
         self.assertTrue(holders.more_complete(
             "distrakt_open_prompts", _row(watched_at="2026-05-02", created_at=1),
             _row(watched_at="2026-05-01", created_at=9)))
         self.assertTrue(holders.more_complete(
             "distrakt_prompt_dismissals", _row(created_at=9), _row(created_at=1)))
-        self.assertTrue(holders.more_complete(
-            "distrakt_movie_watches", _row(watched_at="2026-05-02"),
-            _row(watched_at="2026-05-01")))
-
-    def test_progress_has_no_clock_so_neither_row_is_more_complete(self):
-        self.assertFalse(holders.more_complete("distrakt_show_progress", _row(), _row()))
 
     def test_a_tie_is_not_a_win(self):
         same = _row(watched=1, total=1, created_at=1)

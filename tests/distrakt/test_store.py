@@ -331,8 +331,9 @@ class MonthRecordTests(DistraktTestCase):
 
     async def test_a_record_keeps_no_copy_of_its_seasons_facts(self):
         """A season's cadence, dates and airing flags are the title store's, and
-        a record handed them stores none: neither table's write names them, so
-        the columns keep their defaults, and neither read hands them back."""
+        a record handed them stores none: neither table has a column for them
+        (migration 53 dropped them), the writes go through, and neither read
+        hands them back."""
         facts = {"cadence": "Sun", "premiere": "7/12", "finale": "8/23",
                  "started_airing": True, "finished_airing": True}
         await distrakt.add_month_record(self.user_id, self.month, a_record(
@@ -346,10 +347,9 @@ class MonthRecordTests(DistraktTestCase):
             901, kind=distrakt.RecordKind.CATCHUP, watched=1, **facts))
         for table in ("distrakt_month_records", "distrakt_user_seasons"):
             with self.subTest(table=table):
-                row = await db.fetch_one(
-                    f"SELECT cadence, premiere, finale, started_airing, finished_airing "
-                    f"FROM {table} WHERE user_id = ?", (self.user_id,))
-                self.assertEqual(tuple(row), (None, None, None, 0, 0))
+                columns = {row["name"] for row in await db.fetch_all(
+                    f"PRAGMA table_info({table})")}
+                self.assertEqual(set(facts) & columns, set())
         rec, = (await distrakt.load_month(self.user_id, self.month))["shows"]
         listed, = await distrakt.user_records(self.user_id)
         for field in facts:

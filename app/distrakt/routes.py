@@ -279,7 +279,14 @@ async def _rewatch_question(user_id, settings, record, key, season: int, total,
 
     `(None, "")` FOR ALMOST EVERY ADD, which is the case that must stay cheap: a
     season with no history at all fails the count test on its first comparison.
+
+    AND WHILE A HISTORY IS STILL BEING READ FOR THE FIRST TIME
+    (history_passes.FirstReads.holds): nothing is decided from part of one, so
+    the season goes onto the list unasked, and the month under way finishes it
+    once the read has, if the history says it is whole (lifecycle.advance).
     """
+    if (await history_passes.first_reads(settings, user_id)).holds:
+        return None, ""
     try:
         await watch_history.refresh_title(settings, user_id, record)
     # Deliberately broad: this is what the question is asked OF, not the add
@@ -745,7 +752,8 @@ def _rows_for(shape: lifecycle.MonthShape,
 async def _stale_month_payload(user_id: int, month_key: str, emojis: dict, default_emoji: str,
                                link_url: str | None, rate_limited: bool,
                                standing: distrakt_store.MonthStanding,
-                               settings) -> dict:
+                               settings,
+                               reads: history_passes.FirstReads | None = None) -> dict:
     """Render a month WITHOUT any provider call, from whatever is last persisted —
     the top-level fallback when a shared refresh prerequisite hit a rate limit or
     was unreachable. Stored records carry each show's last-known counts, and the
@@ -753,6 +761,13 @@ async def _stale_month_payload(user_id: int, month_key: str, emojis: dict, defau
     projects them offline, attaching a visible notice so stale-but-real beats a
     false 0/0 or a 500. `rate_limited` only chooses the notice wording; both
     cases degrade identically and return HTTP 200.
+
+    AND THE MONTH HELD WHILE A HISTORY IS STILL BEING READ FOR THE FIRST TIME
+    (`reads`, history_passes.FirstReads.holds): nothing is decided from a history
+    one of whose services has not been read, so the month is drawn exactly as it
+    stood, saying why — with the read's own progress beside it while one runs
+    (`history_reading`, which asks for itself every two seconds and fetches the
+    month again once the read has ended), or that it could not finish.
 
     THE VIEWER'S OWN LIST IS RENDERED TOO, and it used to be left out. The stated
     reason was that every row on it would need the season lookup that had just
@@ -787,8 +802,12 @@ async def _stale_month_payload(user_id: int, month_key: str, emojis: dict, defau
     order = await live.totals_order(user_id)
     facts = await live.month_facts(
         settings, [*lifecycle.shape_of(records).premieres(), *listed], order=order)
+    labels = live.source_labels()
+    held = reads is not None and reads.holds
     shape = _with_season_facts(
-        lifecycle.shape_of(records, live.stored_shows(listed, settings, order=order, facts=facts)),
+        lifecycle.shape_of(records, live.stored_shows(
+            listed, settings, order=order, facts=facts,
+            note=_first_read_note(reads, labels) if held else "")),
         facts)
     trackers = [str(source) for source in await watch_history.history_sources(settings, user_id)]
     shows = _rows_for(shape, standing, trackers,
@@ -798,17 +817,17 @@ async def _stale_month_payload(user_id: int, month_key: str, emojis: dict, defau
     # wrong thing. A SERVICE, NOT THE APP'S OWN HISTORY: what the viewer marked
     # here is read from this app's own storage and cannot go quiet, so only a
     # source read from somewhere (`has_remote_pass`) can be the one that did.
-    labels = live.source_labels()
     named = [labels.get(source, source) for source in trackers
              if providers.history_source(source).declared.has_remote_pass]
     services = live.and_list(named) or "The services this tracker reads"
-    notice = (
-        f"{services} {'is' if len(named) == 1 else 'are'} rate-limiting us right now — "
-        "showing last-known totals. Refresh again in a moment."
-        if rate_limited else
-        f"Couldn't reach {services} just now — showing last-known totals. "
-        "Try refreshing again shortly."
-    )
+    if held:
+        notice = _first_read_notice(reads, labels)
+    elif rate_limited:
+        notice = (f"{services} {'is' if len(named) == 1 else 'are'} rate-limiting us right "
+                  "now — showing last-known totals. Refresh again in a moment.")
+    else:
+        notice = (f"Couldn't reach {services} just now — showing last-known totals. "
+                  "Try refreshing again shortly.")
     return {
         "ok": True,
         "month": month_key,
@@ -832,7 +851,31 @@ async def _stale_month_payload(user_id: int, month_key: str, emojis: dict, defau
         # still surface — this stays accurate metadata rather than a banner trigger.
         "rate_limited": rate_limited,
         "notice": notice,
+        # A FIRST READ STILL RUNNING draws its progress beside the month, and the
+        # month fetches itself again once it has ended (_distrakt_month.html).
+        "history_reading": bool(reads is not None and reads.reading),
     }
+
+
+def _first_read_notice(reads: history_passes.FirstReads, labels: Mapping[str, str]) -> str:
+    """What a month held for a first read says: which services are still being
+    read, or which could not finish — the month as it stood until they are."""
+    if reads.reading:
+        names = live.and_list([labels.get(source, source) for source in reads.reading])
+        return (f"Reading your history from {names} for the first time — this month is "
+                "shown as it stood until that's done.")
+    names = live.and_list([labels.get(source, source) for source in reads.failed])
+    return (f"Couldn't finish reading your history from {names} yet — this month is shown "
+            "as it stood; trying again in a few minutes.")
+
+
+def _first_read_note(reads: history_passes.FirstReads, labels: Mapping[str, str]) -> str:
+    """The same reason, as one held row's own tooltip says it."""
+    names = live.and_list([labels.get(source, source) for source in reads.owed])
+    state = ("is being read for the first time" if reads.reading
+             else "hasn't been read in full yet")
+    return (f"Your history from {names} {state} — these are the last counts recorded, and "
+            "nothing is decided from them until it has been.")
 
 
 def _owed_source(found: metadata_panel.SeasonSummary | None) -> str | None:
@@ -1165,6 +1208,19 @@ async def _live_month_payload(user_id: int, doc: dict, month_key: str, settings,
         (state, watched_lookup, completed_lookup, dates_lookup, movies, plays,
          unreadable) = await _sync_watch_history(
             settings, user_id, everything, month_key, force_fresh, today)
+        # NOTHING IS DECIDED FROM A HISTORY STILL BEING READ FOR THE FIRST TIME
+        # (history_passes.FirstReads.holds): no finish, no question, no verdict
+        # questioned — the month is drawn as it stood, and says why.
+        reads = watch_history.first_reads(state)
+        if reads.holds:
+            return await _stale_month_payload(
+                user_id, month_key, emojis, default_emoji, link_url, rate_limited=False,
+                standing=standing, settings=settings, reads=reads), 200
+        # A FIRST READ THAT FAILED, with another service read: the month is
+        # decided without it, and names it beside every other service that could
+        # not be read this time.
+        unreadable = [*unreadable, *(source for source in reads.failed
+                                     if source not in unreadable)]
         if under_way:
             # The history has moved, so what it reported is folded back into the
             # records: a season the viewer had finished and has now watched more
@@ -1767,6 +1823,9 @@ def _month_context(request: Request, payload: dict, year: int, month: int,
         # until it is named, and fetches itself again then (`_naming_url`).
         "naming_url": _naming_url(year, month, payload.get("movies")),
         "naming_every": NAMING_EVERY_SECONDS,
+        # A month held for a first read draws the read's progress beside it, and
+        # fetches itself again once the read has ended (distrakt_history_reading).
+        "history_reading": bool(payload.get("history_reading")),
         # Which networks have a badge is asked once for the whole response rather
         # than once per row, and never of the browser.
         **_emoji_context(emojis, default_emoji, network_logos or {}, is_admin),
@@ -2296,8 +2355,8 @@ async def _details_view(request: Request, *, episodes_only: bool) -> Response:
     NEITHER HALF OF THIS NEEDS THE VIEWER'S TRAKT TOKEN, which is why the gate
     asks the catalogue question. The detail half is public catalogue data cached
     for the whole instance (overview, cast, the season's episode list); the
-    watched half is read out of this app's own distrakt_show_progress, where it
-    was written by whichever services the account actually syncs. An account
+    watched half is read out of this app's own stored plays (watch_plays),
+    written by whichever services the account's history is read from. An account
     that signs in with Simkl alone therefore opens the modal on any roster row
     that carries a Trakt id, and sees its own watched episodes on it.
 
@@ -2743,12 +2802,26 @@ async def distrakt_history_reading(request: Request):
     two seconds while one of the viewer's long reads runs. In process alone
     (history_passes.progress): it reads no table and asks no service, so asking
     often costs nothing, and the block drawn once every read has ended asks no
-    more."""
+    more.
+
+    `where=month` is the block beside a month held for a first read
+    (_distrakt_month.html): once no read of the viewer's runs, its answer takes
+    the block away and has the month fetch itself again (`_and_the_month`), which
+    then draws what the finished read says — or, where it could not finish, the
+    month as it stood with that said."""
     user_id = await _distrakt_user_id(request)
     settings = await viewer.settings_for_user(user_id)
+    panel = tracker_settings.Reading(tracker_settings.reading_now(user_id, settings))
+    month_query = ""
+    if request.query_params.get("where") == "month":
+        year, month = _viewed_month(request)
+        if not panel.reading:
+            return _and_the_month(HTMLResponse('<div id="monthReading" hidden></div>'))
+        month_query = f"?year={year}&month={month}"
     return templates.TemplateResponse(request, "_distrakt_history_reading.html", {
         "request": request,
-        "panel": tracker_settings.Reading(tracker_settings.reading_now(user_id, settings)),
+        "panel": panel,
+        "month_query": month_query,
     })
 
 
@@ -3702,6 +3775,12 @@ def _mark_refusal(request: Request, on: str, message: str) -> Response:
 NOT_OFFERED = ("Marking watched here is for an account whose viewing no linked "
                "service records — yours is read from the service.")
 
+# A CATCH-UP marks what NO source holds (`_caught_up`), which cannot be told
+# while a service's history is still being read for the first time
+# (history_passes.FirstReads.holds): it would mark episodes that service holds.
+STILL_READING = ("Your watch history is still being read for the first time — "
+                 "catch up once it has finished.")
+
 
 @guard.get("/distrakt/fragments/mark-when", AuthLevel.DISTRAKT_APPROVED)
 async def distrakt_mark_when(request: Request):
@@ -3838,6 +3917,8 @@ async def api_distrakt_mark(request: Request):
         when = _when_of(data, watch_history.viewer_tz(settings))
     except RequestError as exc:
         return _mark_refusal(request, on, str(exc))
+    if target.upto and (await history_passes.first_reads(settings, user_id)).holds:
+        return _mark_refusal(request, on, STILL_READING)
     details = None
     if target.season is None:
         numbers: tuple = ()

@@ -192,10 +192,17 @@
    carries no trigger, so the asking stops on its own — a timer and no filter
    expression, which is all the CSP admits, and no script. The finished lines stay
    for ten minutes (history_passes.SHOWN_AFTER_SECONDS), so a viewer who closed
-   the dialog meanwhile still reads how it went. #}
-{% macro reading(panel) %}
-<div id="historyReading" class="history-reading" role="status" aria-live="polite"
-     {%- if panel.reading %} hx-get="/distrakt/fragments/history-reading" hx-trigger="every 2s"
+   the dialog meanwhile still reads how it went.
+
+   ON A MONTH HELD FOR A FIRST READ (`month_query`, the month's own address) the
+   same block stands beside the month, under an id of its own — both sit on one
+   page — and the answer drawn once the read has ended fetches the month again
+   (routes.distrakt_history_reading). #}
+{% macro reading(panel, month_query='') %}
+<div id="{{ 'monthReading' if month_query else 'historyReading' }}" class="history-reading"
+     role="status" aria-live="polite"
+     {%- if panel.reading %} hx-get="/distrakt/fragments/history-reading
+     {{- (month_query ~ '&where=month') if month_query }}" hx-trigger="every 2s"
      hx-swap="outerHTML"{% endif %}{% if not panel.progress %} hidden{% endif %}>
   {%- for line in panel.progress %}
   <p class="history-line{{ ' is-ok' if not line.running and line.ok }}{{ ' is-failed' if not line.ok }}">

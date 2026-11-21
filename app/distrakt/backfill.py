@@ -107,12 +107,15 @@ class Offer(NamedTuple):
 class Survey(NamedTuple):
     """One month's offer. `identical` holds the addresses of what the month
     already records exactly as it would be written; `reading` the labels of the
-    counted sources whose first read of the history has not finished, whose
-    plays this survey therefore could not see yet."""
+    linked services whose first read of the history has not finished, whose
+    plays this survey therefore could not see; and `held` whether that leaves
+    nothing to decide from (history_passes.FirstReads.holds) — then nothing is
+    offered at all, rather than a month judged from part of a history."""
     month: str
     offers: list[Offer]
     identical: list[str]
     reading: list[str]
+    held: bool = False
 
 
 class Applied(NamedTuple):
@@ -161,7 +164,7 @@ def finished_in(state: dict, month_key: str, tz: ZoneInfo, order: Sequence[str],
         if not total:
             continue
         day = became.get((key, season), "")
-        count = counts.primary_count(watched.get((key, season)), order, total)
+        count = counts.primary_count(watched.get((key, season)), order)
         if day[:7] == month_key and count >= total:
             out.append(Finished(key, season, None))
             continue
@@ -220,6 +223,11 @@ async def survey(user_id: int, settings, month_key: str) -> Survey:
     films. Its one decision is `finished_in`.
     """
     distrakt.parse_month_key(month_key)  # a malformed key is refused here, not read as none
+    reads = await history_passes.first_reads(settings, user_id)
+    found = providers.history_sources()
+    reading = [found[name].label for name in reads.owed]
+    if reads.holds:
+        return Survey(month_key, [], [], reading, held=True)
     tz = watch_history.viewer_tz(settings)
     first, last = watch_history.month_bounds(month_key)
     start, end = watch_history.span_epochs(first, last)
@@ -270,7 +278,7 @@ async def survey(user_id: int, settings, month_key: str) -> Survey:
         offers.append(Offer(str(film["key"]), _film_label(film), None, standing, None, film))
 
     offers.sort(key=lambda offer: (offer.film, offer.title.casefold(), offer.season or 0))
-    return Survey(month_key, offers, identical, await _still_reading(user_id, order))
+    return Survey(month_key, offers, identical, reading)
 
 
 async def _described(user_id: int, settings,
@@ -295,17 +303,6 @@ async def _described(user_id: int, settings,
         order=await live.totals_order(user_id))
     return {address: (arrived.record, int(arrived.detail.get("total") or 0))
             for address, arrived in zip(wanted, arrivals)}
-
-
-async def _still_reading(user_id: int, order: Sequence[str]) -> list[str]:
-    """The labels of the counted sources whose first read has not finished: a
-    source still being read is read from the tracker's old record, which holds
-    no log to find a month's plays in."""
-    swept = await history_passes.sweeps(user_id)
-    found = providers.history_sources()
-    return [found[name].label for name in order
-            if found[name].declared.has_remote_pass
-            and (swept.get(name) is None or swept[name].completed_at is None)]
 
 
 def _film_label(film: dict) -> str:

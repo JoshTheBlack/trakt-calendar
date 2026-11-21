@@ -25,7 +25,6 @@ No network: the ports are doubles, or Trakt's real pass over an in-memory Trakt.
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 from unittest.mock import patch
 
@@ -378,13 +377,17 @@ class TheHourlyPassTests(PassesTestCase):
 
 class WhatAPassWritesAsNewsTests(PassesTestCase):
     async def test_a_first_read_is_news_only_from_where_the_old_record_had_reached(self):
-        await db.execute("INSERT INTO distrakt_watch_state (user_id, cursors_json) VALUES (?, ?)",
-                         (self.user_id, json.dumps({"trakt": "2026-05-28"})))
+        """The old record's cursor, as migration 53 carried it onto the row the
+        first read starts from: plays from that day on are news, the rest
+        history — and the line goes once the read has finished."""
         cursor = 1_779_926_400                   # 2026-05-28T00:00:00Z
+        await db.execute("INSERT INTO watch_sweeps (user_id, source, account_id, handed_until) "
+                         "VALUES (?, 'trakt', 'acct-1', ?)", (self.user_id, cursor))
         self.port.plays = [trakt_play(1, 7, 1, cursor - 1), trakt_play(2, 7, 2, cursor),
                            trakt_play(3, 7, 3, cursor + 3600), trakt_play(4, 7, 4, None)]
         await self.first_read()
         self.assertEqual(await self.fresh(), {"1": 0, "2": 1, "3": 1, "4": 0})
+        self.assertIsNone((await self.row()).handed_until)
 
     async def test_a_first_read_with_no_old_record_is_history(self):
         self.port.plays = [trakt_play(1, 7, 1, T + 99_999)]

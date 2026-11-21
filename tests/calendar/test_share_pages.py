@@ -16,7 +16,6 @@ from __future__ import annotations
 import re
 import unittest
 import asyncio
-import json
 from datetime import date
 from pathlib import Path
 from unittest.mock import patch
@@ -31,7 +30,7 @@ from app.providers.trakt import transport as trakt_transport
 from app.config import Settings
 from tests.support import save_settings
 from app.media import posters
-from tests.support import AppTestCase, DetailsPanel, ORIGIN, calendar_records
+from tests.support import AppTestCase, DetailsPanel, ORIGIN, calendar_records, store_watches
 
 
 async def _no_poster_warm(settings, refs) -> int:
@@ -1084,13 +1083,10 @@ class SharePageHasNoSeasonPickerTests(_ShareDetailsTestCase):
     def _owner_watched(self, episodes, season: int = 2) -> None:
         """What the OWNER has watched of this season, as their tracker recorded
         it. Keyed on the identity the card resolves to, which is what the share
-        route looks it up by."""
-        asyncio.run(db.execute(
-            "INSERT OR REPLACE INTO distrakt_show_progress "
-            "(user_id, media, match_source, match_id, season, source, "
-            "watched_episodes_json, trakt_id) VALUES (?,?,?,?,?,?,?,?)",
-            (self.user_id, "show", "tmdb", "789", season, "trakt",
-             json.dumps({str(e): "2026-07-16T00:00:00Z" for e in episodes}), 123)))
+        route looks it up by — as the owner's finished first read stored it."""
+        asyncio.run(store_watches(self.user_id, "show:tmdb:789",
+                                  {season: {e: "2026-07-16T00:00:00Z" for e in episodes}},
+                                  "trakt", ids={"trakt": 123}))
 
     def test_the_panel_shows_the_owners_watched_episodes(self):
         """WHOSE PROGRESS THIS IS has an answer: the same person whose calendar,

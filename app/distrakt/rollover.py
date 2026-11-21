@@ -11,6 +11,7 @@ per-user main-calendar not-watching store (app/calendar/state.py).
 """
 from __future__ import annotations
 
+import logging
 from datetime import date
 
 from .. import clock, db
@@ -25,6 +26,8 @@ from .store import (
     record_key,
     save_month,
 )
+
+logger = logging.getLogger(__name__)
 
 TOTALS_STALE_HOURS = 24        # auto-refresh open-month totals if stale >24h
 WATCHED_RECENCY_DAYS = 60      # only seed genuinely active shows from history
@@ -143,7 +146,8 @@ async def maybe_freeze_prior(user_id: int, month_key: str, settings, today: date
 async def freeze_month(user_id: int, doc: dict, settings) -> dict:
     """Close `doc`: snapshot the films watched during it, mark it closed and stamp
     totals_refreshed_at. After this the month renders from its own rows with no
-    provider calls.
+    provider calls. Left open, and returned unchanged, while a history service's
+    first read is owed (below) — a later load freezes it.
 
     WHAT A MONTH FREEZES IS ITS MEMBERSHIP: which seasons it premiered, which it
     completed or gave up on, and the films watched in it. A settled record
@@ -167,6 +171,14 @@ async def freeze_month(user_id: int, doc: dict, settings) -> dict:
     mstart, mend = watch_history.month_bounds(doc["month"])
     state = await watch_history.current_state(settings, user_id, records, force=True,
                                               films_between=(mstart, mend))
+    # NOT WHILE A SERVICE'S FIRST READ IS OWED, running or failed: its films are
+    # in no state until it finishes, and a closed month never recomputes them. The
+    # month stays open, and freezes on a load after the read has finished.
+    owed = watch_history.first_reads(state).owed
+    if owed:
+        logger.info("month %s for user %s stays open: a first read of %s is owed",
+                    doc["month"], user_id, ", ".join(owed))
+        return doc
     # Snapshot the movies watched during this month so the frozen second notice
     # keeps its **Movies** section offline forever.
     doc["movies"] = watch_history.movies_in_range(

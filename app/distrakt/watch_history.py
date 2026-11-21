@@ -14,7 +14,6 @@ caller names (`load_state`), never stored:
     {shows:  {key: {ids: {...},
                     seasons: {season: {source: {episode: watched_at}}},
                     plays:   {season: {source: {episode: [watched_at, ...]}}},
-                    watched_all: [source, ...],
                     answered: [source, ...]}},
      movies: {key: {ids, title, year, watched_at, source, plays: [(watched_at, source)]}},
      hides:  {(month, key): epoch seconds}}
@@ -27,8 +26,7 @@ first (undated first): how many times one was watched and on which days
 (`became_whole`) and where one run through it ended and the next began
 (`passes`) are questions the latest play cannot answer. It is the same
 facts, so the two are built in one pass and floored by one rule
-(`apply_history_floor`). A source read from the tracker's old record has a
-latest play per episode and no plays: it never kept a log. The pure readers
+(`apply_history_floor`). The pure readers
 (watched_map, season_completed_map, movies_in_range, ...) read only this, so
 what a source is and how it is stored stay this module's business.
 
@@ -38,13 +36,14 @@ that they can legitimately know different things: unioning them would invent a
 viewing nobody reported, and picking one would hide the disagreement that is the
 only honest thing to show (app/distrakt/counts.py owns what to do with it).
 
-A SOURCE WHOSE FIRST READ HAS NOT FINISHED IS READ FROM THE TABLES THE PLAYS
-REPLACE. A source's plays are authoritative once its first pass has read its
-whole history (watch_sweeps.completed_at); until then a half-read history would
-draw a season half-watched, so that source is read from the tracker's old record
-of it (distrakt_show_progress, distrakt_movie_watches), which nothing writes any
-more and which goes with the tables. A source with no remote history (the app's
-own plays) has no first read, and its plays are always its whole story.
+A SOURCE WHOSE FIRST READ HAS NOT FINISHED IS NOT YET READ. A source's plays
+are authoritative once its first pass has read its whole history
+(watch_sweeps.completed_at); until then a half-read history would draw a season
+half-watched, so that source is in no state at all — never zero, and never an
+older copy — and a page's state says which sources are still owed one
+(`first_reads`, history_passes.FirstReads), which is what every reader that
+decides something asks before it does. A source with no remote history (the
+app's own plays) has no first read, and its plays are always its whole story.
 
 WHAT A SOURCE ANSWERS ABOUT. A source read from its plays has read its whole
 history, so a season it holds nothing of is a season it has seen none of — but
@@ -67,7 +66,8 @@ answers zero for each season the row asks about and each season another source
 holds — it has read its whole history, it knows the title, and it has none of
 that season. An own id alone draws no zero: a log's silence about a title it
 holds nothing of is drawn as silence, not as a split against the other service.
-The tracker's old record drew zeros by different and unrepeatable rules — Trakt's
+The tracker's old record (a per-season copy of each service's answer, gone
+since migration 53) drew zeros by different and unrepeatable rules — Trakt's
 progress record listed whichever seasons Trakt's own catalogue numbered for a
 show, watched or not, and a library's zeros were filled for the seasons present
 on the day it was last read whole — so MEASURED on a copy of dev against it (user
@@ -82,15 +82,14 @@ holds is that title's, wherever the store files the entry (`_owned_by`).
 """
 from __future__ import annotations
 
-import json
 import logging
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import date, datetime, timedelta, timezone
 from typing import NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from . import arrival, counts, film_snapshots, history_passes, naming, store
-from .store import ID_COLUMNS, record_key
+from . import arrival, film_snapshots, history_passes, naming, store
+from .store import record_key
 from .. import auth, db, providers
 from ..metadata import identity as title_identity, labels, plays as stored_plays
 from ..perftrace import span
@@ -99,37 +98,25 @@ from ..sources import prefs as source_prefs
 
 logger = logging.getLogger(__name__)
 
-# Where an entry names the sources that reported the WHOLE TITLE watched without
-# itemizing any of it. Only the tracker's old record holds such a claim (a
-# service that filed a finished show under a "completed" list carrying counts
-# and no episodes); how many episodes it comes to per season is settled where
-# the totals are (watched_map, app/distrakt/counts.py).
-_WATCHED_ALL = "watched_all"
-
 # Where an entry names the sources that speak about the title — asked and
 # answered, whether or not they had anything watched (the module docstring says
 # which). A source with a slot or a whole-title claim speaks by having it.
 _ANSWERED = "answered"
 
 # Where a state carries the sources a waited-for pass could not read this time,
-# and the films hidden from a month. Neither is stored here: the first describes
-# one request, the second is the tracker's table (distrakt_month_film_hides).
+# where each linked service stands on its first read, and the films hidden from
+# a month. None is stored here: the first two describe one request, the last is
+# the tracker's table (distrakt_month_film_hides).
 _UNREADABLE = "unreadable"
+_FIRST_READS = "first_reads"
 _HIDES = "hides"
 
 # Where an entry keeps every play of each episode (the module docstring's shape).
 _PLAYS = "plays"
 
-# THE TRACKER'S OLD RECORD's two season numbers that are not seasons: a title
-# the service was asked about and had nothing watched of (-1), and a service's
-# claim that the whole title was watched (-2). Read only, from a source whose
-# first read has not finished; nothing writes them any more.
-_OLD_NO_SEASONS = -1
-_OLD_ALL_SEASONS = -2
-
-# The source an old row with no source named was written by — every row before
-# the record was per source was this one's, which is what its migration wrote.
-_OLD_DEFAULT_SOURCE = "trakt"
+# The source a bare {episode: watched_at} is read as (`_season_slots`): a caller
+# holding a single source's episodes and no name for it.
+_BARE_SOURCE = "trakt"
 
 # One spelling for an instant: the one Trakt writes its own in, so a stored day
 # and a reported one read the same.
@@ -193,19 +180,13 @@ def _owned_by(titles: Iterable[Wanted], sources: Iterable[str],
 # the load
 # ---------------------------------------------------------------------------
 
-def _from_plays(sweeps: Mapping[str, history_passes.Sweep]) -> tuple[list[str], list[str]]:
-    """(the sources read from their plays, the sources read from the old record):
-    a source's plays are its whole story unless it has a remote history whose
-    first read has not finished (the module docstring)."""
-    plays, old = [], []
-    for name, source in providers.history_sources().items():
-        sweep = sweeps.get(name)
-        if not source.declared.has_remote_pass or (sweep is not None
-                                                   and sweep.completed_at is not None):
-            plays.append(name)
-        else:
-            old.append(name)
-    return plays, old
+def _read_sources(sweeps: Mapping[str, history_passes.Sweep]) -> list[str]:
+    """The sources whose plays a state reads: every one whose plays are its whole
+    story — all but a remote history whose first read has not finished, which is
+    not yet read (the module docstring)."""
+    return [name for name, source in providers.history_sources().items()
+            if not source.declared.has_remote_pass
+            or ((sweep := sweeps.get(name)) is not None and sweep.completed_at is not None)]
 
 
 def _entry(shows: dict, key: str) -> dict:
@@ -287,64 +268,6 @@ def _shows_from_plays(found: list[stored_plays.Stored], titles: list[Wanted],
                 del seasons[season]
 
 
-def _old_rows(conn: db.Connection, user_id: int, sources: list[str], keys: set[str],
-              shows: dict) -> None:
-    """The tracker's old record of `sources`, for the asked-about titles —
-    read-only, for a source whose first read has not finished."""
-    if not sources:
-        return
-    wanted_sources = json.dumps(sorted(sources))
-    for row in conn.execute(
-            "SELECT * FROM distrakt_show_progress WHERE user_id = ? AND "
-            "COALESCE(source, ?) IN (SELECT value FROM json_each(?))",
-            (user_id, _OLD_DEFAULT_SOURCE, wanted_sources)).fetchall():
-        key = f"{row['media']}:{row['match_source']}:{row['match_id']}"
-        if key not in keys:
-            continue
-        source = str(row["source"] or _OLD_DEFAULT_SOURCE)
-        entry = _entry(shows, key)
-        for column in ("trakt_id", "simkl_id"):
-            if row[column] not in (None, ""):
-                entry["ids"].setdefault(ID_COLUMNS[column], row[column])
-        season = int(row["season"])
-        if season == _OLD_NO_SEASONS:
-            entry[_ANSWERED] = sorted(set(entry.get(_ANSWERED) or ()) | {source})
-            continue
-        if season == _OLD_ALL_SEASONS:
-            entry[_WATCHED_ALL] = sorted(_watched_all_sources(entry) | {source})
-            continue
-        episodes = episode_watches(json.loads(row["watched_episodes_json"] or "{}"))
-        entry["seasons"].setdefault(str(season), {})[source] = episodes
-
-
-def forget_old_record(conn: db.Connection, user_id: int, source: str) -> None:
-    """Inside a forget's transaction: the tracker's old record of `source` for
-    `user_id` deleted with its plays. It is the same history, an older copy, and
-    a source with no finished first read is read FROM it — so a forgotten source
-    whose old rows stayed would come straight back the moment its plays were
-    gone. Two statements, however many rows."""
-    for table in ("distrakt_show_progress", "distrakt_movie_watches"):
-        conn.execute(f"DELETE FROM {table} WHERE user_id = ? AND COALESCE(source, ?) = ?",
-                     (user_id, _OLD_DEFAULT_SOURCE, str(source)))
-
-
-def _old_films(conn: db.Connection, user_id: int, sources: list[str], movies: dict) -> None:
-    if not sources:
-        return
-    for row in conn.execute(
-            "SELECT * FROM distrakt_movie_watches WHERE user_id = ? AND "
-            "COALESCE(source, ?) IN (SELECT value FROM json_each(?))",
-            (user_id, _OLD_DEFAULT_SOURCE, json.dumps(sorted(sources)))).fetchall():
-        key = f"{row['media']}:{row['match_source']}:{row['match_id']}"
-        film = movies.setdefault(key, {"ids": {}, "title": "", "year": None, "plays": []})
-        for column in ("trakt_id", "simkl_id"):
-            if row[column] not in (None, ""):
-                film["ids"].setdefault(ID_COLUMNS[column], row[column])
-        film["title"] = film["title"] or str(row["title"] or "")
-        film["year"] = film["year"] if film["year"] is not None else row["year"]
-        film["plays"].append((str(row["watched_at"] or ""), str(row["source"] or _OLD_DEFAULT_SOURCE)))
-
-
 def _films_from_plays(conn: db.Connection, found: list[stored_plays.Stored], movies: dict,
                       owned: Mapping[tuple[str, str], str]) -> None:
     """Each film's plays, named and identified by the title store — a film the
@@ -386,7 +309,7 @@ def span_epochs(first_day: str, last_day: str) -> tuple[int, int]:
 def _build(conn: db.Connection, user_id: int, titles: list[Wanted],
            films_between: tuple[str, str] | None,
            sweeps: Mapping[str, history_passes.Sweep]) -> dict:
-    from_plays, from_old = _from_plays(sweeps)
+    from_plays = _read_sources(sweeps)
     shows: dict = {}
     remote = [name for name in from_plays
               if providers.history_sources()[name].declared.has_remote_pass]
@@ -398,7 +321,6 @@ def _build(conn: db.Connection, user_id: int, titles: list[Wanted],
                                          (title.key for title in titles),
                                          [*owned_shows, *owned_films])
         _shows_from_plays(found, titles, owned_shows, shows, from_plays)
-        _old_rows(conn, user_id, from_old, {title.key for title in titles}, shows)
         # A FILM ASKED ABOUT BY NAME — a details panel's — is read whole, every
         # play it has, whatever `films_between` spans. Only a film's own plays:
         # an own id the read matched is a film's only where a FILM holds it.
@@ -419,8 +341,6 @@ def _build(conn: db.Connection, user_id: int, titles: list[Wanted],
         films.update({play.rowid: play for play in
                       stored_plays.read_films(conn, user_id, from_plays, start, end)})
     _films_from_plays(conn, list(films.values()), movies, owned_films)
-    if films_between is not None:
-        _old_films(conn, user_id, from_old, movies)
     for film in movies.values():
         film["plays"].sort()
         film["watched_at"], film["source"] = max(film["plays"], key=lambda play: play[0])
@@ -582,12 +502,11 @@ async def own_id_locator(user_id: int) -> Callable[[str, Mapping], ItemKey | Non
 # ---------------------------------------------------------------------------
 
 def episode_watches(stored) -> dict[str, str]:
-    """A stored season's episodes as {episode: watched_at}.
+    """A season's episodes as {episode: watched_at}.
 
     Accepts the pre-dates shape (a bare list of episode numbers) and reads it as
-    dates-unknown, so a backup taken before dates existed still restores rather
-    than being refused or silently losing its counts. The one reader of what
-    `distrakt_show_progress.watched_episodes_json` holds.
+    dates-unknown, so a caller holding only which episodes were watched is read
+    rather than refused.
     """
     if isinstance(stored, dict):
         return {str(int(k)): str(v or "") for k, v in stored.items()}
@@ -597,11 +516,11 @@ def episode_watches(stored) -> dict[str, str]:
 def _season_slots(stored) -> dict[str, dict[str, str]]:
     """One season's watches as {source: {episode: watched_at}}. A state is
     always per source; a bare {episode: watched_at} (a caller holding only a
-    play, a test) is read as the old record's default source's."""
+    play, a test) is read as `_BARE_SOURCE`'s."""
     if isinstance(stored, dict) and stored and all(
             not str(key).lstrip("-").isdigit() for key in stored):
         return {str(source): episode_watches(eps or {}) for source, eps in stored.items()}
-    return {_OLD_DEFAULT_SOURCE: episode_watches(stored or {})} if stored else {}
+    return {_BARE_SOURCE: episode_watches(stored or {})} if stored else {}
 
 
 def _seasons_by_source(entry: dict) -> dict[str, dict[str, dict[str, str]]]:
@@ -614,8 +533,7 @@ class _SeasonRecord(NamedTuple):
     """One season's plays split by what each source can say: `logs`, {source:
     {episode: [watched_at, ...]}}, from sources that log every viewing; `dates`,
     {source: {episode: watched_at}}, from sources holding one date per episode —
-    a library (Simkl's), or any source still read from the tracker's old record,
-    which kept each episode's latest play and no log."""
+    a library (Simkl's)."""
     logs: dict[str, dict[str, list[str]]]
     dates: dict[str, dict[str, str]]
 
@@ -634,17 +552,11 @@ def _season_record(entry: dict, season) -> _SeasonRecord:
     return _SeasonRecord(logs, dates)
 
 
-def _watched_all_sources(entry: dict) -> set[str]:
-    """The services claiming every episode of this title is watched."""
-    return {str(source) for source in (entry.get(_WATCHED_ALL) or [])}
-
-
 def _answered_sources(entry: dict) -> set[str]:
     """Which sources speak about this title — answered, whether or not they had
-    anything watched to report: one named as answering, one with a whole-title
-    claim, and one with a slot in any season."""
+    anything watched to report: one named as answering, and one with a slot in
+    any season."""
     sources = {str(source) for source in (entry.get(_ANSWERED) or [])}
-    sources |= _watched_all_sources(entry)
     for stored in (entry.get("seasons") or {}).values():
         sources.update(_season_slots(stored))
     return sources
@@ -690,6 +602,15 @@ def unreadable_sources(state: dict) -> list[str]:
     as agreement the moment one of them went down.
     """
     return list(state.get(_UNREADABLE) or [])
+
+
+def first_reads(state: dict) -> history_passes.FirstReads:
+    """Where each linked history service stood on its first read when `state`
+    was read (history_passes.FirstReads) — `holds` is whether anything may be
+    decided from it. A state from `load_state` alone was not asked, and says
+    every first read is done: only `current_state`, which starts the passes,
+    knows which are running."""
+    return state.get(_FIRST_READS) or history_passes.FirstReads()
 
 
 def apply_history_floor(state: dict, floors: dict, tz: ZoneInfo) -> dict:
@@ -797,22 +718,13 @@ def watched_map(state: dict) -> dict[tuple[str, int], dict[str, int]]:
     single-entry dict and every reader collapses it to the one number, which is
     why this needed no second code path for the overwhelmingly common case.
 
-    A SERVICE THAT REPORTED THE WHOLE TITLE WATCHED ANSWERS counts.ALL_EPISODES
-    FOR EVERY SEASON, because that is the honest translation of what it said and
-    the number it comes to is not knowable here — the season's total is catalogue
-    data this state does not hold. A season this service DID itemize keeps its
-    real count.
-
     IT IS BOUNDED TO THE SEASONS ALREADY IN THE STATE, exactly as a recorded zero
     is: a season nobody is asking about would render nowhere anyway.
     """
     out: dict[tuple[str, int], dict[str, int]] = {}
     for key, entry in (state.get("shows") or {}).items():
-        whole = _watched_all_sources(entry)
         for season_s, slots in _seasons_by_source(entry).items():
             season = {source: len(eps or {}) for source, eps in slots.items()}
-            for source in whole:
-                season.setdefault(source, counts.ALL_EPISODES)
             if season:
                 out[(key, int(season_s))] = season
     return out
@@ -836,15 +748,11 @@ def season_counts(state: dict, key, season: int, sources=()) -> dict[str, int]:
     (the module docstring says which do). Zero and never-asked are the two answers
     that must never be confused here: one of them retracts a verdict and the other
     says nothing whatsoever.
-
-    A WHOLE-TITLE CLAIM ANSWERS counts.ALL_EPISODES, exactly as watched_map has
-    it.
     """
     entry = (state.get("shows") or {}).get(str(key))
     if entry is None:
         return {}
     answered = _answered_sources(entry)
-    whole = _watched_all_sources(entry)
     stored = (entry.get("seasons") or {}).get(str(int(season)))
     slots = _season_slots(stored) if stored else {}
     out: dict[str, int] = {}
@@ -852,10 +760,7 @@ def season_counts(state: dict, key, season: int, sources=()) -> dict[str, int]:
         name = str(source)
         if name not in answered:
             continue
-        if name in slots:
-            out[name] = len(slots[name] or {})
-        else:
-            out[name] = counts.ALL_EPISODES if name in whole else 0
+        out[name] = len(slots[name] or {}) if name in slots else 0
     return out
 
 
@@ -865,9 +770,7 @@ def season_plays(state: dict, key, season: int) -> dict[str, dict[int, list[str]
 
     THE ONE READING OF THE PLAY LIST, for every reader that needs more than the
     latest play: how many times an episode was watched and on which days (the
-    details panel), and where a re-watch began (the run a play goes back over).
-    A source read from the tracker's old record has none: it held a latest play
-    per episode and no log."""
+    details panel), and where a re-watch began (the run a play goes back over)."""
     entry = (state.get("shows") or {}).get(str(key)) or {}
     slots = (entry.get(_PLAYS) or {}).get(str(int(season))) or {}
     return {str(source): {int(number): list(whens) for number, whens in episodes.items()}
@@ -1038,9 +941,8 @@ def passes(state: dict, key, season: int, tz: ZoneInfo) -> list[Pass]:
 
     A SOURCE WITH NO PLAY LOG CANNOT SHOW PASSES, and this is the honest limit of
     the rule rather than an oversight: Simkl keeps one library date per episode,
-    and a source still read from the tracker's old record one latest play per
-    episode, so a re-watch has overwritten the run it repeated and there is no
-    log to split. A season only such sources hold keeps the ORDER TEST that came
+    so a re-watch has overwritten the run it repeated and there is no log to
+    split. A season only such sources hold keeps the ORDER TEST that came
     before this one — read the latest plays by day, and the last time the
     episode number goes DOWN is where the current run began — giving at most two
     passes, and out-of-order viewing can still read as a restart there. A season
@@ -1218,7 +1120,7 @@ def became_whole(logs: Mapping[str, Mapping[object, Sequence[str]]],
     """The day a season BECAME WHOLE, in the viewer's zone — or "" when nothing in
     it is dated. `logs` is {source: {episode: [watched_at, ...]}} from sources that
     log every viewing; `dates` is {source: {episode: watched_at}} from sources
-    holding one date per episode (a library, the tracker's old record).
+    holding one date per episode (a library).
 
     THE ONE FINISH DAY, read by `season_completed_map` (which month a finished
     season is recorded on) and `season_dates_by_source` (each service's day beside
@@ -1506,9 +1408,13 @@ async def current_state(settings, user_id: int, roster: list[dict], *, force: bo
     """
     with span("wh.passes", force=force):
         unreadable = await history_passes.ensure_current(settings, user_id, force=force)
+        # AFTER the passes are started, so a first read this load began is
+        # `reading`, not merely owed.
+        reads = await history_passes.first_reads(settings, user_id)
     state = await load_state(user_id, wanted([*(roster or ()), *also]),
                              films_between=films_between)
     state[_UNREADABLE] = unreadable
+    state[_FIRST_READS] = reads
     # THE SERVICE IDS THE PLAYS NAME GO BACK TO THE ROSTER, because the state
     # answers "what has been watched" and the record answers "who can be asked".
     with span("wh.learn_source_ids", roster=len(roster or ())):

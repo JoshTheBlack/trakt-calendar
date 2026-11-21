@@ -193,7 +193,7 @@ class WhoIsAskedTests(TwoSourceTestCase):
                 with patch.object(history_passes, "ensure_current", AsyncMock(return_value=[])):
                     state = await wh.current_state(TRAKT_ONLY, self.user_id, [_record(9)])
                 per_source = wh.watched_map(state)[(KEY(9), 1)]
-                self.assertEqual(counts.primary_count(per_source, order, 8), primary)
+                self.assertEqual(counts.primary_count(per_source, order), primary)
 
 
 class AgreementTests(TwoSourceTestCase):
@@ -249,13 +249,6 @@ class AgreementTests(TwoSourceTestCase):
         self.assertEqual((only.label, only.split), ("2/8", True))
         # With one service read there is nothing for it to be split from.
         self.assertFalse(counts.row_count({"trakt": 2}, 8, ORDER, ("trakt",)).split)
-
-    async def test_all_of_it_agrees_with_every_episode_counted(self):
-        """A service that said "all of it" without itemizing agrees with one that
-        counted every episode; resolving the claim against no total would have
-        read it as a zero and split the row."""
-        row = counts.row_count({"trakt": 8, "simkl": counts.ALL_EPISODES}, 8, ORDER, ORDER)
-        self.assertEqual((row.label, row.split), ("8/8", False))
 
     async def test_a_bare_number_from_an_old_frozen_month_is_never_split(self):
         row = counts.row_count(5, 8)
@@ -790,13 +783,6 @@ class TheCountsTooltipTests(unittest.TestCase):
         no date leaves a season that counts in full and can never settle."""
         self.assertIn("Simkl: 12 of 12 — no watch dates",
                       self._detail({"simkl": 12}, asked=("simkl",)))
-
-    def test_a_whole_title_claim_is_shown_as_the_number_it_comes_to(self):
-        """A service can report a title finished without itemizing it. That claim
-        travels as a sentinel and must never reach a viewer wearing one."""
-        note = self._detail({"simkl": counts.ALL_EPISODES}, total=8, asked=("simkl",))
-        self.assertIn("Simkl: 8 of 8", note)
-        self.assertNotIn(str(counts.ALL_EPISODES), note)
 
     def test_nothing_is_marked_when_the_caller_did_not_say_what_it_asked(self):
         """A frozen month re-rendered, or a test. Inferring staleness from silence

@@ -37,7 +37,7 @@ from app.calendar import share_code, share_links
 from app.config import Settings
 from tests.support import save_settings
 from app.main import app
-from tests.support import AppTestCase, ORIGIN, tracker_month
+from tests.support import AppTestCase, ORIGIN, mark_swept, tracker_month
 
 # The tracker's read-only endpoints and its page. Enumerated one by one rather
 # than discovered from the router: a route that silently loses its declaration
@@ -132,9 +132,11 @@ class DistraktTestCase(AppTestCase):
 
     def tracker_user(self, username: str = "tracker", token: str = "USER-OWN-TOKEN") -> int:
         """The one actor who is allowed in: approved for the tracker and holding
-        a Trakt identity for it to read through."""
+        a Trakt identity for it to read through, its history read once already —
+        a month is decided only from a history whose first read has finished."""
         user_id = self._make_user(username, calendar_approved=True, distrakt_approved=True)
         self._link_trakt(user_id, provider_user_id=1000 + user_id, access_token=token)
+        asyncio.run(mark_swept(user_id, "trakt"))
         return user_id
 
 

@@ -20,10 +20,8 @@ history's read — and deleting them is one press away, offered at the unlink
 itself and in the tracker's settings for as long as they are kept.
 
 WHAT A DELETE TAKES: every play the source has stored for the viewer, in bounded
-turns (metadata.plays.forget); then, in one last turn, the source's pass row (so
-the next account linked there is read from the start) and the tracker's older
-record of the same history (which a source with no pass row is read from, so it
-would otherwise come straight back). The source is held while it runs
+turns (metadata.plays.forget); then, in one last turn, the source's pass row, so
+the next account linked there is read from the start. The source is held while it runs
 (history_passes.forgetting): no pass starts, and one running is stopped first.
 A delete cut short leaves what it had not reached — the plays first, the row
 last — and pressing again finishes it. No other source is touched: the app's own
@@ -35,7 +33,7 @@ import logging
 import time
 from typing import NamedTuple
 
-from . import history_passes, watch_history
+from . import history_passes
 from .. import db, providers
 from ..auth import unlink_consequences
 from ..metadata import plays as stored_plays
@@ -72,11 +70,7 @@ async def forget(user_id: int, source: str) -> int:
     async with history_passes.forgetting(user_id, source):
         gone = await stored_plays.forget(user_id, source)
 
-        def last_turn(conn: db.Connection) -> None:
-            history_passes.drop_sweep(conn, user_id, source)
-            watch_history.forget_old_record(conn, user_id, source)
-
-        await db.transaction(last_turn)
+        await db.transaction(lambda conn: history_passes.drop_sweep(conn, user_id, source))
     logger.info("history forgotten: %s for user %s — %d play(s) in %.1f s", source, user_id,
                 gone, time.monotonic() - begun)
     return gone

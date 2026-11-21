@@ -235,6 +235,11 @@ async def _record_completions(user_id: int, settings) -> None:
     if not listed:
         return
     state = await watch_history.current_state(settings, user_id, listed)
+    # Nothing is recorded from a history still being read for the first time
+    # (history_passes.FirstReads.holds); the month under way records these
+    # completions itself once it is decided again (lifecycle.advance).
+    if watch_history.first_reads(state).holds:
+        return
     watched = watch_history.watched_map(state)
     completed_on = watch_history.season_completed_map(
         state, watch_history.viewer_tz(settings))
@@ -250,13 +255,8 @@ async def _record_completions(user_id: int, settings) -> None:
         # ONE NUMBER, THE PRIMARY SOURCE'S. Deciding whether a season is finished
         # is a verdict that gets written onto a month, and a verdict cannot be
         # two numbers — see app/distrakt/counts.py, which owns which one it is.
-        # The total goes with it because a service can report a title finished
-        # without itemizing it, and that answer only becomes a number against the
-        # season's total — see counts.ALL_EPISODES. The record's own total is the
-        # one this verdict is being measured against anyway.
         row = {**record, "watched": counts.primary_count(
-            watched.get(live.live_key(record)), order,
-            int(record.get("total") or 0))}
+            watched.get(live.live_key(record)), order)}
         settled += await lifecycle.finish_if_done(user_id, row, completed_on)
     if settled:
         logger.info(

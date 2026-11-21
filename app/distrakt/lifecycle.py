@@ -79,7 +79,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from datetime import datetime, timezone
 from typing import NamedTuple
 
-from . import counts, discord_fmt, live, store, watch_history
+from . import counts, discord_fmt, history_passes, live, store, watch_history
 from .store import RecordKind
 from .. import clock, db
 from ..providers.base import ItemKey, parse_item_key
@@ -475,9 +475,15 @@ async def plays_removed(user_id: int, seasons: Iterable[tuple[ItemKey | str, int
     played anywhere the question still stands; once it holds no play of any
     source, it is closed.
 
+    NEITHER WHILE A SERVICE'S HISTORY IS STILL BEING READ FOR THE FIRST TIME
+    (history_passes.FirstReads.holds): that service's plays are in no state yet,
+    so "no longer whole" and "no play of any source" could be its silence. The
+    plays are gone all the same; the month under way is decided again once the
+    read has finished.
+
     Returns what it did, so the answer to the removal can say so."""
     wanted = {(str(key), int(season)) for key, season in seasons}
-    if not wanted:
+    if not wanted or (await history_passes.first_reads(settings, user_id)).holds:
         return Unmarked([], [])
     today = clock.today()
     month = store.month_key(today.year, today.month)
@@ -511,7 +517,7 @@ async def plays_removed(user_id: int, seasons: Iterable[tuple[ItemKey | str, int
         total = int(record.get("total") or 0)
         per_source = {name: count for name, count
                       in (watched.get((key, season)) or {}).items() if name in order}
-        if not total or counts.primary_count(per_source, order, total) >= total:
+        if not total or counts.primary_count(per_source, order) >= total:
             continue
         # Listed under the kind the season's facts say — the store's, through the
         # month's own walk — so a season that finished airing goes back as a
@@ -1046,14 +1052,13 @@ async def catch_up_settled(user_id: int, month: str, settled: Sequence[dict],
         if not caught_up:
             continue
         merged = {**recorded, **caught_up}
-        total = int(record.get("total") or 0)
         await store.add_month_record(user_id, month, {
             **record,
             "watched_by_source": merged,
             # The one number follows the breakdown it is drawn from, by the same
             # rule as everywhere else — see counts.primary_count. Every entry it
             # reads has only risen, so this cannot lower what the month recorded.
-            "watched": counts.primary_count(merged, live.source_order(), total),
+            "watched": counts.primary_count(merged, live.source_order()),
         })
         moved += 1
     return moved

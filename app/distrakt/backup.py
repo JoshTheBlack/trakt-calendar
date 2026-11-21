@@ -49,10 +49,11 @@ logger = logging.getLogger(__name__)
 EXPORT_SCHEMA = 6
 SUPPORTED_EXPORT_SCHEMAS = (1, 2, 3, 4, 5, 6)
 
-# The tables a document before 6 carried that held nothing but a copy of what a
-# service had said — the watch state, per-season progress and film watches. Their
-# rows are DROPPED from such a document rather than restored: the stored plays
-# replaced them, and a service's plays are read from the service again.
+# The sections a document before 6 carried that held nothing but a copy of what
+# a service had said — the watch state, per-season progress and film watches,
+# named for the tables they came from, which migration 53 dropped. They are
+# DROPPED from such a document rather than restored: the stored plays replaced
+# them, and a service's plays are read from the service again.
 _CACHE_TABLES = ("distrakt_watch_state", "distrakt_show_progress", "distrakt_movie_watches")
 
 # Where a document carries the plays only this app holds: a section of its own,

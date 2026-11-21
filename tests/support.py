@@ -183,6 +183,15 @@ def migrated_db(prefix: str = "test") -> Path:
     return path
 
 
+# What migration 53 asks before it drops the words a tracker row and a board row
+# carry: 1.3.0's first start recorded copying them into the title store under
+# this key, and an instance with words and no record of it is refused. A test of
+# an OLDER migration whose fixture rows carry words — words that are not what it
+# tests — runs this before migrating past 53, as an upgraded instance had.
+WORDS_COPIED_SQL = ("INSERT OR REPLACE INTO app_meta (key, value) "
+                    "VALUES ('title_store_words_seeded', '1')")
+
+
 # ---------------------------------------------------------------------------
 # settings, from a synchronous test
 # ---------------------------------------------------------------------------
@@ -911,7 +920,7 @@ class AppTestCase(unittest.TestCase):
             username=username, password=password, settings=Settings(), **flags))
 
     def link_identity(self, user_id: int, provider: str, provider_user_id: int,
-                      access_token: str | None = None) -> None:
+                      access_token: str | None = None, *, read: bool = True) -> None:
         """Give an account a linked provider identity, as a real handshake would.
 
         Written straight to the table rather than through a flow: the flows have
@@ -927,8 +936,14 @@ class AppTestCase(unittest.TestCase):
         ordinarily-working link, not testing that specific legacy-token path
         (tests/auth/test_simkl_login.py's LegacyTokenTests does that directly,
         against auth.insert_linked_identity, bypassing this helper).
+
+        AN ORDINARILY-WORKING LINK OF A SERVICE THE TRACKER READS A HISTORY FROM
+        HAS HAD ITS FIRST READ: until one finishes, that service is not yet read
+        and the tracker decides nothing (history_passes.FirstReads), which is a
+        state of its own for a test to ask for — `read=False` — not what every
+        test linking Trakt means.
         """
-        from app import auth, db
+        from app import auth, db, providers
         from app.auth import simkl as simkl_auth
 
         if (provider == "simkl" and access_token
@@ -938,6 +953,9 @@ class AppTestCase(unittest.TestCase):
         asyncio.run(db.run(lambda conn: auth.insert_linked_identity(
             conn, user_id=user_id, provider=provider,
             provider_user_id=provider_user_id, access_token=access_token)))
+        found = providers.history_sources().get(str(provider))
+        if read and found is not None and found.declared.has_remote_pass:
+            asyncio.run(mark_swept(user_id, str(provider)))
 
     def sign_in_as(self, user_id: int) -> str:
         """Put a real session cookie on the client, skipping the login form.

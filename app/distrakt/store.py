@@ -216,9 +216,8 @@ ID_COLUMNS = {
 # and which change after a record is written — a season announced at four
 # episodes airs thirteen. A record's copy of them could only ever be the answer
 # at the moment it was written, so a record keeps none; every reader takes them
-# from the store. Both tables still HAVE the columns until a migration drops
-# them: nothing reads or writes them, and their defaults fill an insert.
-# `total` stays: a settled record's x/y is what the viewer's verdict was reached
+# from the store, and migration 53 dropped the columns that held them. `total`
+# stays: a settled record's x/y is what the viewer's verdict was reached
 # on, and a listed row's is read by every question that asks how long a season
 # is.
 #
