@@ -158,7 +158,7 @@ class TmdbRatingsSeedTests(StandaloneTestCase):
         from app import providers
         for source in providers.registered():
             with self.subTest(source=str(source)):
-                ranker_sources.has_ratings(str(source))      # a KeyError fails it
+                self.assertIn(str(source), ranker_sources._RATINGS)
 
     def test_tmdb_is_offered_once_linked_and_trakt_is_not_without_a_link(self):
         self.assertEqual(asyncio.run(ranker_sources.ratings_services(self.user_id)),

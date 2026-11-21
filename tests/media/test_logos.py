@@ -5,15 +5,10 @@ fetch_history mocked.
 """
 from __future__ import annotations
 
-import asyncio
-import tempfile
 import unittest
-from io import BytesIO
-from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
-from PIL import Image
 
 from app.media import logos
 from app.providers.trakt import sync as trakt_sync

@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import ast
 import asyncio
-import logging
 import unittest
 import unittest.mock
 from types import SimpleNamespace

@@ -36,7 +36,6 @@ from app.auth import viewer as auth_viewer
 from app.calendar import share_code, share_links
 from app.config import Settings
 from tests.support import save_settings
-from app.main import app
 from tests.support import AppTestCase, ORIGIN, mark_swept, tracker_month
 
 # The tracker's read-only endpoints and its page. Enumerated one by one rather

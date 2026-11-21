@@ -24,7 +24,6 @@ import json
 import re
 from datetime import datetime, timezone
 from html import unescape
-from unittest import mock
 from zoneinfo import ZoneInfo
 
 from app import db, distrakt as distrakt_store, providers
@@ -32,7 +31,7 @@ from app.distrakt import episode_progress, mark_undo, marks
 from app.distrakt import routes as distrakt_routes
 from app.metadata import descriptions
 from app.metadata import plays as stored_plays
-from app.providers.base import Media, Source
+from app.providers.base import Source
 from tests.distrakt.test_marks import _answer
 from tests.distrakt.test_month_fragment import KEY, MonthFragmentTestCase
 from tests.distrakt.test_without_a_service import _NoServiceCase

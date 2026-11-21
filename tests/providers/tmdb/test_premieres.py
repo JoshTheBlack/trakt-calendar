@@ -20,7 +20,7 @@ from datetime import date, datetime, timedelta, timezone
 from unittest import mock
 
 from app import cache, db
-from app.providers.base import Media, SourcePending
+from app.providers.base import SourcePending
 from app.providers.tmdb import premieres, transport
 from tests.providers.tmdb.test_calendar import SETTINGS, FakeTmdb
 from tests.support import DatabaseTestCase

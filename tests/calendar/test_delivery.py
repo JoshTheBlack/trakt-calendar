@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import re
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 

@@ -15,7 +15,6 @@ from __future__ import annotations
 import unittest
 from zoneinfo import ZoneInfo
 
-from app.calendar import resolve as calendar_resolve
 from app.config import Settings
 from app.endpoints import get_endpoint
 from app.providers.base import Record, Source, render

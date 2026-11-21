@@ -22,20 +22,14 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 from datetime import date, datetime, timedelta
 
 from .. import after_response, db
-from ..config import DATA_DIR
 from ..metadata import rows as title_rows
 from ..providers.base import MATCH_SOURCES, item_key, parse_item_key
-from ..endpoints import ENDPOINTS
 
 logger = logging.getLogger(__name__)
 
-# The same slug-safe transform app/state.py used to build its filenames, so a
-# state_*.json name can be mapped back to its endpoint key on import.
-# safe filename fragment -> endpoint key, e.g. "shows_new" -> "shows/new".
 # ---------------------------------------------------------------------------
 # reads
 # ---------------------------------------------------------------------------

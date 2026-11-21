@@ -23,7 +23,7 @@ import unittest
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
-from app import clock, db, distrakt
+from app import clock, db
 from app.config import Settings
 from app.distrakt import discord_fmt, lifecycle, live, store, watch_history
 from app.providers.base import ItemKey

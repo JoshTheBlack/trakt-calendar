@@ -1160,7 +1160,7 @@ class BothWritersReadThePayloadTheSameWayTests(EnrichTestCase):
 
     A lookup's answer is written in two places: onto a RECORD on the way into a
     fill (`_apply`), and onto a stored ROW when the drain answers for a title
-    whose row already exists (`title_rows.apply_enrichment`). Each used to read the
+    whose row already exists (`title_rows.apply_enrichment_many`). Each used to read the
     payload itself, and they disagreed — one looked for `ratings` where the
     payload says `rating`. Measured on a live instance: 1,505 titles kept their
     score and 225 lost it, decided by nothing but which path happened to reach

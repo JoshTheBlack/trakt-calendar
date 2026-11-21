@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 
-from app import db, metadata
+from app import metadata
 from app.providers.base import Media
 from app.ranker import core as ranker
 from tests.ranker.test_boards import RankerTestCase, show_ref

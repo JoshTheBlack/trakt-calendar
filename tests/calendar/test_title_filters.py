@@ -22,7 +22,6 @@ from datetime import date, datetime, timezone
 
 from app import db
 from app.calendar import cache as calendar_cache
-from app.calendar import filter as calendar_filter
 from app.calendar import vocab
 from app.config import Settings
 from app.endpoints import get_endpoint

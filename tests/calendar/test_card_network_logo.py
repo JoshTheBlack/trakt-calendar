@@ -15,7 +15,6 @@ import re
 import unittest
 
 from app.media import logos
-from tests.calendar.test_card_filter_badges import _html
 
 DARK = logos.Logo("https://wsrv.nl/?url=amc&w=128&h=128&fit=contain&output=png", False)
 LIGHT = logos.Logo("https://wsrv.nl/?url=starz&w=128&h=128&fit=contain&output=png", True)

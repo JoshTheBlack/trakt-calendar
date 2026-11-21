@@ -14,7 +14,7 @@ import unittest
 from app import distrakt as distrakt_store, providers
 from app.distrakt import routes as distrakt_routes
 from app.metadata import plays as stored_plays
-from app.providers.base import ItemKey, Media
+from app.providers.base import Media
 from app.templating import templates
 from tests.distrakt.test_month_fragment import MonthFragmentTestCase
 from tests.distrakt.test_without_a_service import _NoServiceCase
@@ -68,8 +68,6 @@ class AHistoryTheViewerCanAddToTests(unittest.TestCase):
         self.assertFalse(distrakt_routes._untracked({"ids": {"tmdb": 1}}, [LOCAL],
                                                     marks_offered=False))
 
-
-ID_LESS = ItemKey("show", "tmdb", "640")
 
 
 def _list_id_less(user_id: int) -> None:

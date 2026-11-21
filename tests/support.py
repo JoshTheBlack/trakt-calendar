@@ -1037,13 +1037,6 @@ class RewatchPrompt:
         found = self._CHOICE.findall(self.html)
         return bool(found) and all("required" in attrs for _value, attrs, _label in found)
 
-    @property
-    def resubmit(self) -> str:
-        """Where answering re-posts: the route that asked IS the add, and it now
-        has the answer it was missing."""
-        found = self._POST.findall(self.html)
-        return found[0] if found else ""
-
     def answer(self, value: str) -> dict:
         """The body the form posts with the radio naming `value` chosen."""
         found = self._VALS.search(self.html)
@@ -1136,25 +1129,6 @@ async def store_film_play(user_id: int, key: str, watched_at, source: str = "tra
             conn, media, ids, title=title, year=year, now=db.now()))
     if source != providers.LOCAL_HISTORY:
         await mark_swept(user_id, source)
-
-
-async def store_state(user_id: int, state: dict) -> None:
-    """A whole watch state in the shape the tracker reads one
-    ({shows: {key: {ids, seasons: {season: {source: {episode: watched_at}}}}},
-    movies: {key: {ids, watched_at, source}}}) stored as plays."""
-    for key, entry in (state.get("shows") or {}).items():
-        by_source: dict[str, dict] = {}
-        for season, slots in (entry.get("seasons") or {}).items():
-            if slots and all(not str(name).lstrip("-").isdigit() for name in slots):
-                for source, episodes in slots.items():
-                    by_source.setdefault(source, {})[season] = episodes
-            else:
-                by_source.setdefault("trakt", {})[season] = slots
-        for source, seasons in by_source.items():
-            await store_watches(user_id, key, seasons, source, ids=entry.get("ids"))
-    for key, film in (state.get("movies") or {}).items():
-        await store_film_play(user_id, key, film.get("watched_at"), film.get("source") or "trakt",
-                              ids=film.get("ids"))
 
 
 def restore_backup(client, document: dict, ack: str = "REPLACE MY DATA"):
@@ -1272,13 +1246,6 @@ class TrackerMonth:
         """The line this answer flashed, or ""."""
         found = re.search(r'<div class="toast [^"]*"[^>]*>(.*?)</div>', self.html, re.S)
         return unescape((found.group(1) if found else "").strip())
-
-    @property
-    def asks(self) -> list[str]:
-        """The text of each question drawn above the list."""
-        return [unescape(re.sub(r"<[^>]+>", "", block)).strip()
-                for block in re.findall(
-                    r'<span class="distrakt-unknown-text">(.*?)</span>', self.html, re.S)]
 
     def posts_to(self) -> list[str]:
         """Every address this fragment's controls post to."""

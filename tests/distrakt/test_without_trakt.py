@@ -21,7 +21,6 @@ the sync entry points are patched at their module objects.
 from __future__ import annotations
 
 import asyncio
-import json
 import re
 import unittest
 from datetime import date, timedelta

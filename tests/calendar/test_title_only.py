@@ -20,7 +20,6 @@ from zoneinfo import ZoneInfo
 
 from app import db
 from app.calendar import cache as calendar_cache
-from app.calendar import entries
 from app.calendar import query
 from app.calendar import resolve as calendar_resolve
 from app.calendar import search as calendar_search

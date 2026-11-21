@@ -19,7 +19,7 @@ import asyncio
 from datetime import date
 from pathlib import Path
 from unittest.mock import patch
-from urllib.parse import parse_qs, parse_qsl, urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from app import auth, cache, db
 from app.endpoints import get_endpoint

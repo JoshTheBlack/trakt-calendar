@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import unittest
 import uuid
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from unittest import mock
 from zoneinfo import ZoneInfo
 

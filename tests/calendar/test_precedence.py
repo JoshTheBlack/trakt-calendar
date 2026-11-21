@@ -72,23 +72,6 @@ def _group(*records: Record) -> dict:
     return groups[0]
 
 
-def _forced_group(*records: Record) -> dict:
-    """The same shape, assembled without asking the matcher.
-
-    For the cases where the SHAPE is what is under test and the matcher would
-    (correctly) refuse to merge the records — two different seasons of one title
-    is two airings, and the matcher exists to keep them apart. Resolution still
-    has to have an answer for a group holding both, because that is what a group
-    holding two coordinates looks like from here.
-    """
-    group = {"key": "forced", "ids": {}, "by_source": {}}
-    for record in records:
-        group["by_source"][str(record.source)] = record
-        for namespace, value in (record.ids or {}).items():
-            group["ids"].setdefault(namespace, value)
-    return group
-
-
 def _prefs(*order) -> source_prefs.SourcePrefs:
     """An account preferring `order`, most preferred first. No arguments is an
     account that has stated nothing, which is what almost every one is."""

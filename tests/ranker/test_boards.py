@@ -30,14 +30,12 @@ from PIL import Image
 from app import auth, authz, db, distrakt
 from app.ranker import core as ranker, exports as ranker_export
 from app.ranker import imports as ranker_import, routes as ranker_routes
-from app.ranker import sources as ranker_sources
 from app.providers.base import proxied_image
 from app.providers.trakt import TraktError
 from app.providers.trakt import detail as trakt_detail
 from app.media import posters, user_images
-from app.config import Settings
 from app.main import app
-from app.ranker.sources import Media, TitleRef
+from app.ranker.sources import Media
 from tests.support import AppTestCase, STATIC_DIR, migrated_db, new_db_path, store_film_play
 
 

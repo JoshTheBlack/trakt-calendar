@@ -31,7 +31,7 @@ from datetime import date
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from app import assets, db, distrakt
+from app import assets, db
 from app.distrakt import (counts, discord_fmt, history_passes, lifecycle, live,
                           routes as distrakt_routes, store, watch_history as wh)
 from app.providers.base import ItemKey, TitleFacts
@@ -56,7 +56,6 @@ from tests.support import (AppTestCase, ORIGIN, mark_swept, migrated_db, store_w
 _CATALOGUE = {"trakt_catalogue_configured": True, "simkl_catalogue_configured": True,
               "tmdb_configured": False}
 TRAKT_ONLY = SimpleNamespace(trakt_configured=True, simkl_configured=False, tmdb_account_configured=False, **_CATALOGUE)
-SIMKL_ONLY = SimpleNamespace(trakt_configured=False, simkl_configured=True, tmdb_account_configured=False, **_CATALOGUE)
 BOTH = SimpleNamespace(trakt_configured=True, simkl_configured=True, tmdb_account_configured=False, **_CATALOGUE)
 
 LABELS = {"trakt": "Trakt", "simkl": "Simkl"}

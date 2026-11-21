@@ -13,7 +13,7 @@ from __future__ import annotations
 from datetime import date
 
 from app import db
-from app.calendar import cache as calendar_cache, entries
+from app.calendar import entries
 from app.metadata import rows as title_rows
 from app.providers.base import Media, Record, Source
 from tests import support
@@ -157,8 +157,8 @@ class EnrichmentThatTeachesAHigherIdTests(DatabaseTestCase):
     async def test_the_title_and_its_listings_are_re_keyed_when_the_answer_lands(self):
         await store(listing(Source.SIMKL, {"simkl": 55}, source_id="55"))
         self.assertEqual([listed["title_key"] for listed in await listings()], ["simkl:55"])
-        await title_rows.apply_enrichment("simkl", 55, "show",
-                                          {"ids": {"tvdb": 4321}, "network": "HBO"}, db.now())
+        await title_rows.apply_enrichment_many(
+            "simkl", [(55, "show", {"ids": {"tvdb": 4321}, "network": "HBO"})], db.now())
         self.assertEqual([listed["title_key"] for listed in await listings()],
                          ["show:tvdb:4321"])
         self.assertEqual([group["title_key"] for group in await title_groups()],

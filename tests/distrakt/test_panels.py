@@ -17,7 +17,6 @@ consults it.
 """
 from __future__ import annotations
 
-import unittest
 import asyncio
 from datetime import date
 from unittest.mock import AsyncMock, patch
@@ -25,10 +24,8 @@ from unittest.mock import AsyncMock, patch
 from fastapi.responses import Response
 
 from app import distrakt as distrakt_store
-from app.calendar import state as calendar_state
 from app.providers.base import Item, ItemKey, Media, Source
 from app.config import Settings
-from tests.support import load_settings
 from tests.support import AppTestCase, ORIGIN, import_everything_offered, restore_backup
 
 

@@ -84,7 +84,6 @@ import logging
 import zlib
 from typing import Any, NamedTuple
 
-from . import cache as calendar_cache
 from . import entries
 from .. import after_response, db
 from .. import perftrace

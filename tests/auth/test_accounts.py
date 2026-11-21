@@ -12,7 +12,6 @@ No network.
 from __future__ import annotations
 
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
 
 from argon2 import PasswordHasher

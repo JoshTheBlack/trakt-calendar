@@ -16,7 +16,7 @@ import dataclasses
 import re
 from unittest.mock import patch
 
-from app import auth, cache, chrome, db
+from app import auth, chrome, db
 from app.main import app
 from app.config import Settings
 from tests.support import load_settings, save_settings

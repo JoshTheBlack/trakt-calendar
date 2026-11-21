@@ -34,7 +34,7 @@ from zoneinfo import ZoneInfo
 
 from app import db
 from app.calendar import cache as calendar_cache
-from app.calendar import entries as calendar_entries, enrich as calendar_enrich
+from app.calendar import enrich as calendar_enrich
 from app.calendar import filter as calendar_filter
 from app.config import Settings
 from app.endpoints import get_endpoint

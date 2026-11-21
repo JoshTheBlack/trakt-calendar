@@ -17,7 +17,6 @@ No network.
 from __future__ import annotations
 
 import asyncio
-import re
 import unittest
 from datetime import date
 from unittest.mock import patch

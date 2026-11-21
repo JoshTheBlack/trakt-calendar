@@ -17,15 +17,14 @@ tracker stays usable through a rate-limit window instead of showing 0/0.
 """
 from __future__ import annotations
 
-import asyncio
 import calendar as _calendar
 import hashlib
 import json
 import logging
 from collections.abc import Mapping, Sequence
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from typing import NamedTuple
-from urllib.parse import quote, urlencode
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
@@ -58,14 +57,14 @@ from ..perftrace import span
 # a chosen result back out of it. What a result DOES once chosen is this file's.
 from ..providers import detail_source, season_choices, title_search
 from ..providers.base import (ItemKey, Media, Source, SourceUnavailable,
-                              parse_item_key, parse_media, proxied_image, resolve_key)
+                              parse_item_key, proxied_image, resolve_key)
 from ..providers.trakt import TraktError
 # Reached through the MODULE rather than by importing the functions off it. A name
 # bound at import time is a second reference to the same function that patching
 # the owning module cannot reach, so a test double installed on
-# app.providers.trakt.detail would leave this file calling the real one — a live
+# app.providers.trakt.sync would leave this file calling the real one — a live
 # network call in a test that then passes for the wrong reason.
-from ..providers.trakt import detail as trakt_detail, sync as trakt_sync
+from ..providers.trakt import sync as trakt_sync
 from ..sources import prefs as source_prefs
 from ..templating import templates
 

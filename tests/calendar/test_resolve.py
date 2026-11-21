@@ -23,7 +23,7 @@ from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from app import db
-from app.calendar import cache as calendar_cache, entries as calendar_entries, resolve as calendar_resolve
+from app.calendar import cache as calendar_cache, entries as calendar_entries
 from app.config import Settings
 from app.endpoints import get_endpoint
 from app.providers.base import Record, Source, render
