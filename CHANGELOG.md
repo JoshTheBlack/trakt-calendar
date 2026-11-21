@@ -4,6 +4,9 @@ All notable changes to this project are documented here. Format loosely follows 
 
 ## 🏷️ [1.3.1] - UNRELEASED
 
+### ⚠️ Upgrading
+- 🗄️ **Start 1.3.0 once before upgrading, and back up `data/app.db` first.** This release's first start drops the old copies of each title's name that 1.3.0 moves into the title store on its own first start — the app refuses to start on a database 1.3.0 never ran on, and drops nothing. The drop can't be undone.
+
 ### Added
 - 🔗 **Unlinking a service can also delete the watch history read from it**, after a second "are you sure?". Left unticked, the history stays — and unlinking stops every call to the service either way.
 
@@ -23,6 +26,10 @@ All notable changes to this project are documented here. Format loosely follows 
 - A month gone by is filled in from what you watched in it, one month at a time and from the month itself: what it would gain is listed first — new, replacing, or seen through again — and only what you tick is kept. A film it can't name yet names itself while you look.
 - You can say you watched something yourself, with no other account needed — an episode, every one up to it you haven't seen, the next one straight from your list, or a film — and say when: just now, the day it aired, a day you don't remember, a moment you pick, or between two things you watched. And take it back: that press at once, any one viewing, or all of a season's after being asked.
 - A past month's first notice shows what is known about each premiere today, rather than what was known when the month ended — and something that can't be looked up for a moment stays exactly where it was, marked as not known, instead of being moved.
+- Everything you've watched is read once more from scratch after the upgrade, and nothing is decided from half of it: until it's done, the month shows what it had, and how the reading is going.
+
+### Under the hood
+- 🧹 The tables and columns earlier releases kept only as copies are gone — about 36 MB of a 250 MB database, reused as it grows.
 
 ## 🏷️ [1.3.0] - 2026-11-11
 

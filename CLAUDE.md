@@ -648,9 +648,9 @@ entry's title and the ids that named another title are taught to neither, its
 group's ids included (`identity.Planner.named_apart` / `agreeing`); a listing
 still re-keys its entry's title up the waterfall, and files an entry the store
 has not met where its ids say. `tests/metadata/test_holders.py`
-fails when the schema grows a table neither holder list classifies (a table the
-store retired is `tables.RETIRED`'s), and SQL naming the store's tables lives in
-`app/metadata/` or names them through `tables.py`'s constants.
+fails when the schema grows a table neither holder list classifies, and SQL
+naming the store's tables lives in `app/metadata/` or names them through
+`tables.py`'s constants.
 READERS READ THE STORE, AND A FEATURE'S ROW KEEPS NO WORDS OF ITS OWN. A tracker
 row's and a board row's name, network, year and counts are columns their own
 SELECT adds (`app/metadata/labels.py`): each word from the first service in the
@@ -717,10 +717,10 @@ logged — and no listing is lost: two services' listings of one episode are one
 row, one service's two a listing and its repeat, and a listing naming no full
 episode is re-decided against the merged title. THE CONVERSION AND THE WRITERS
 ARE ONE RULE: migration 49 built this shape from the per-service tables, which it
-kept whole and nothing reads (`tables.RETIRED`, dropped in a later release once a
-production copy has been checked against them), and
-tests/metadata/test_conversion_agreement.py holds its frozen fold and the live
-writers to the same rows on the same input.
+kept whole until migration 53 dropped them, once a production copy had been
+checked against them row for row — and an instance upgrading from below 49 still
+converts through it, so tests/metadata/test_conversion_agreement.py goes on
+holding its frozen fold and the live writers to the same rows on the same input.
 
 **Every play a history source reports is ONE ROW, written by one of TWO writes.**
 `app/metadata/plays.py` owns `watch_plays` (migration 52): a source's own spelling
@@ -822,7 +822,9 @@ MOST HALF A PERSON'S TRAKT READS (`trakt/history.py`'s pass pacer, half of
 `transport.GET_LIMIT` and of its burst); Simkl's calls are one at a time and its
 `400 max_items` a failed read (sync.read_whole_library). `fresh`: a NEWS pass
 writes news, a WHOLE one history, a FIRST one history except plays from the day
-the tracker's old cursor had reached (`distrakt_watch_state.cursors_json`). A
+the tracker's old record had read up to (`watch_sweeps.handed_until`, which
+migration 53 carried from that record's cursor for each linked service before
+dropping it, and which goes when the first read finishes). A
 whole read naming NONE of the stored titles removes nothing (`_Sink.
 retire_absent`), and a different account linked at a service is never read over
 the stored one. THE TRIGGER is `app/distrakt/history_trigger.py`, PURE ASGI between
@@ -881,10 +883,20 @@ chose; an answer naming no run is asked again). A PLAY'S DAY IS THE
 VIEWER'S on every reader (`local_day` — the per-service days and the floor
 included; a day cut from the UTC instant drew an evening's season finish a day
 late beside its own "finished"). A SOURCE WHOSE FIRST READ HAS
-NOT FINISHED (`watch_sweeps.completed_at` NULL, or no row) is read from the
-tables the plays replaced, which nothing writes any more and which go in the
-deferred-drop release; the app's own plays (`LOCAL_HISTORY`), which no pass
-reads, are always read from their plays. A source read whole SPEAKS about a title
+NOT FINISHED (`watch_sweeps.completed_at` NULL, or no row) IS NOT YET READ — in
+no state at all, never zero and never an older copy — and WHILE ONE RUNS NOTHING
+IS DECIDED (`history_passes.FirstReads.holds`, which `current_state` stamps on
+the state and every deciding reader asks): the month under way is drawn as it
+stood, saying so, its rows' last counts kept, the read's progress beside it
+(the settings dialog's status block, asking for itself every two seconds and
+fetching the month again once the read ends); no finish, no question, no verdict
+questioned, no backfill offered, no catch-up, no reopening; and a month the
+calendar has passed does not freeze while any first read is owed, a failed one
+included, since a closed month never recomputes its films. A first read that
+FAILED holds the month only while no other service has been read: beside one
+that has, the month is decided without it and names it (`unreadable`). The
+app's own plays (`LOCAL_HISTORY`), which no pass reads, are always read from
+their plays. A source read whole SPEAKS about a title
 it holds a play of — every season asked about gets its zero — and a play-log
 source about one whose record carries its own id too; a library-date source
 (Simkl) does not speak about a title it holds nothing of, and the module says
@@ -995,9 +1007,8 @@ the tracker's; `identities.unlink_identity` — every unlink, the admin's too �
 calls each declaration's `stop`, which stops a running pass
 (`history_passes.stop`). The delete runs in bounded turns of ONE statement
 (`metadata.plays.forget`, rows read before the lock), then one last fixed turn
-taking the source's pass row, its old cursor and its old record
-(`history_passes.drop_sweep`, `watch_history.forget_old_record`) — the old record
-too, or a source with no pass row would be read from it again; it holds the source
+taking the source's pass row (`history_passes.drop_sweep`), and the old record's
+cursor with it; it holds the source
 (`history_passes.forgetting`) so no pass writes meanwhile, and cut short it leaves
 the rest for the next press. MEASURED on a copy of dev: 26,362 plays in 0.39 s,
 27 turns, median 6.8 ms and at most 92 ms each. A DIFFERENT ACCOUNT linked at a
