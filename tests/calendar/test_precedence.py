@@ -28,6 +28,7 @@ from app.calendar import state as calendar_state
 from app.providers import base as providers_base
 from app.config import Settings
 from app.endpoints import get_endpoint
+from app.metadata import tables
 from app.providers.base import Record, Source
 from app.sources import prefs as source_prefs
 from tests.support import CardTestCase, listings, migrated_db, read_card, stored_groups
@@ -482,20 +483,22 @@ class ChangingAPreferenceInvalidatesNothingTests(unittest.IsolatedAsyncioTestCas
 
         The claim is unchanged — a preference change must rewrite nothing — but
         there is no longer a blob whose bytes can be compared. What stands in for
-        it is every row the span owns, INCLUDING each row's `stored_at`, so a
-        rewrite that happened to produce identical values is still caught.
+        it is every row the span owns, WHOLE — each episode row with every
+        listing's own `listed_at` in it, each title row with every group's
+        `fetched_at` — so a rewrite that happened to produce identical values is
+        still caught. Read from the title store's own tables: the per-service
+        tables this once read are retired, written by nothing, and compared
+        empty with empty.
         """
-        airings = await db.fetch_all(
-            "SELECT source, source_id, air_ts, stored_at FROM calendar_airings "
-            "WHERE endpoint = ? ORDER BY source, source_id, air_ts", (SHOWS.key,))
+        episodes = await db.fetch_all(
+            f"SELECT * FROM {tables.EPISODES} ORDER BY title_key, unit")
         coverage = await db.fetch_all(
             "SELECT source, asked, answered, stored_at FROM calendar_coverage "
             "WHERE endpoint = ? AND span_start = ? ORDER BY source",
             (SHOWS.key, self.window.isoformat()))
-        titles = await db.fetch_all(
-            "SELECT source, source_id, fetched_at FROM title_metadata "
-            "ORDER BY source, source_id")
-        return ([tuple(r) for r in airings], [tuple(r) for r in coverage],
+        titles = await db.fetch_all(f"SELECT * FROM {tables.TITLES} ORDER BY title_key")
+        self.assertTrue(episodes and titles, "the fill stored nothing to compare")
+        return ([tuple(r) for r in episodes], [tuple(r) for r in coverage],
                 [tuple(r) for r in titles])
 
     async def test_a_new_preference_needs_no_fetch_and_rewrites_no_row(self):
