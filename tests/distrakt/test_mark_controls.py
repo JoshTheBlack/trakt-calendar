@@ -24,6 +24,7 @@ import json
 import re
 from datetime import datetime, timezone
 from html import unescape
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from app import db, distrakt as distrakt_store, providers
@@ -39,6 +40,8 @@ from tests.support import statements_per_transaction, store_watches
 
 LOCAL = providers.LOCAL_HISTORY
 SHOW = str(KEY)
+STYLESHEET = (Path(__file__).resolve().parents[2] / "app" / "static" / "css"
+              / "style.css").read_text(encoding="utf-8")
 
 
 def _describe_show(aired=("2020-01-02", "2020-01-09", "2020-01-16", "2020-01-23", "")):
@@ -344,6 +347,36 @@ class TheBetweenListTests(_ControlsCase):
         self.assertNotIn("After your latest viewing", second)
         self.assertIn('"before_play"', second)
         self.assertNotIn("mark-between", second)
+
+    def test_thousands_of_plays_are_asked_for_a_page_at_a_time(self):
+        """The popup asks for one page, and every page carries exactly one row
+        asking for the next: what a browser loads is what is scrolled to, never
+        the history whole."""
+        start = int(datetime(2020, 1, 1, tzinfo=timezone.utc).timestamp())
+        asyncio.run(stored_plays.upsert(self.user_id, LOCAL, [
+            stored_plays.Play(marks.play_id("show:tmdb:801", marks.Item(1, n), start + n * 3600),
+                              "show", start + n * 3600, ids={"tmdb": 801}, season=1, number=n,
+                              title_key="show:tmdb:801")
+            for n in range(1, 2501)], news=False))
+        popup = unescape(self.client.get(
+            f"/distrakt/fragments/mark-when?key={SHOW}&season=1&number=1").text)
+        self.assertEqual(popup.count('hx-trigger="intersect once"'), 1)
+        address = re.search(r'hx-get="(/distrakt/fragments/mark-between[^"]+)"', popup).group(1)
+        for _page in range(3):
+            html = unescape(self.client.get(address).text)
+            self.assertEqual(html.count('class="mw-play"'), distrakt_routes.BETWEEN_PAGE)
+            self.assertEqual(html.count('hx-trigger="intersect once"'), 1)
+            address = re.search(r'hx-get="(/distrakt/fragments/mark-between[^"]+)"',
+                                html).group(1)
+
+    def test_the_list_scrolls_in_a_box_of_its_own(self):
+        """A row below the list's fold is out of view in every engine only where
+        the list is its own scroll box — style.css's `.mw-between` says what
+        Firefox did without one."""
+        rule = re.search(r"\.mark-when \.mw-between \{([^}]*)\}", STYLESHEET)
+        self.assertIsNotNone(rule)
+        self.assertIn("max-height:", rule.group(1))
+        self.assertIn("overflow-y: auto", rule.group(1))
 
 
 class TheRowsNextEpisodeTests(_ControlsCase):

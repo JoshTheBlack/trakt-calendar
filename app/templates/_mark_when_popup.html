@@ -18,7 +18,10 @@
    BETWEEN VIEWINGS is the viewer's dated plays, newest first, ten at a time:
    the first page is asked as the list comes into view (`intersect once`) and
    each page ends in a row asking for the next the same way
-   (_mark_between.html), so a popup nobody scrolls costs one page.
+   (_mark_between.html), so a popup nobody scrolls costs one page. The list is
+   a scroll box of its own (style.css's `.mw-between` says why): a row below
+   its fold is out of view in every engine, so a history of thousands is never
+   asked for whole.
 
    Context: `target`, `on`, `month_query`, `heading`, `aired_label`,
    `aired_known`, `now_local`, `between_url` — or `refusal`, a sentence and

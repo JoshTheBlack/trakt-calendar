@@ -2835,7 +2835,23 @@ a.ep-check:hover .ep-mark { opacity: 1; filter: none; }
 .mark-when .mw-save { cursor: pointer; font: inherit; border-radius: 6px; padding: 3px 10px;
     border: 1px solid var(--card-border); background: rgba(255,255,255,0.06); color: var(--text); }
 .mark-when .mw-between-head { color: var(--text-dim); font-weight: 700; padding: 6px 4px 2px; }
-.mark-when .mw-between { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+/* BETWEEN VIEWINGS SCROLLS IN A BOX OF ITS OWN, AND THAT IS WHAT KEEPS IT TO A
+   PAGE AT A TIME. Each page ends in a row asking for the next as it comes into
+   view (`intersect once`, _mark_between.html), so a row the reader has not
+   scrolled to must not count as in view. Left to the popover's own scroll box it
+   did in Firefox: an observer there clips a top-layer popover's contents by the
+   WINDOW alone, so every row inside the window read as seen, each page landing
+   asked for the next, and a tall window loaded the whole history at once.
+   MEASURED on 43 plays (five pages): Firefox 155 at 1280x2160 asked for all five
+   on opening; Chromium 153 and WebKit 26.6 for one. With the list a scroll box of
+   its own, every engine asks for one page on opening and one more for each scroll
+   to its end, at 1280x900 and 1280x2160 alike. Sized so the popover's choices and
+   this list fit inside the popover's own height, so a desktop draws one scroll
+   bar, not two. */
+.mark-when .mw-between {
+    list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column;
+    max-height: 16em; overflow-y: auto; overscroll-behavior: contain;
+}
 .mark-when .mw-play { display: flex; gap: 8px; padding: 3px 8px; color: var(--text-dim); }
 .mark-when .mw-play-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mark-when .mw-play .p-source { color: var(--text-faint); white-space: nowrap; }
