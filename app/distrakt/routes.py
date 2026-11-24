@@ -1809,6 +1809,10 @@ def _month_context(request: Request, payload: dict, year: int, month: int,
         "request": request,
         "sections": discord_fmt.page_sections(shows),
         "films": discord_fmt.page_films(payload.get("movies")),
+        # Whether any row draws a "watched the next one" control, so every other
+        # row holds its room and the columns before it line up
+        # (_distrakt_rows.html's `next_room`).
+        "next_room": any(show.get("next_episode") for show in shows),
         "asks": _ask_rows(payload),
         "import_due": bool(payload.get("import_due")),
         "empty_note": payload.get("empty_note") or "",
@@ -3880,11 +3884,14 @@ async def distrakt_mark_between(request: Request):
     plays = []
     for play in page.plays:
         title = (words.get(play.title_key) or ("", None))[0] or "Untitled"
-        label = (title if play.season is None or play.number is None
-                 else f"{title} S{play.season:02d}E{play.number:02d}")
+        # The episode apart from the title, so a long title is the part cut short
+        # and the episode always shows (_mark_between.html).
+        episode = ("" if play.season is None or play.number is None
+                   else f"S{play.season:02d}E{play.number:02d}")
         day = watch_history.local_day(
             datetime.fromtimestamp(play.watched_at, timezone.utc).isoformat(), tz)
-        plays.append({"source": play.source, "play_id": play.play_id, "label": label,
+        plays.append({"source": play.source, "play_id": play.play_id, "title": title,
+                      "episode": episode,
                       "day": watch_history.day_label(day),
                       "source_label": providers.history_source(play.source).label,
                       "above": above})

@@ -13,15 +13,19 @@
    The last row asks for the next page as it comes into view (`intersect once`)
    and is replaced by it, so the list grows only as far as somebody scrolls.
 
-   Context: `plays` (each with `source`, `play_id`, `label`, `day`,
-   `source_label` and `above`, the references of the play above it or {}),
-   `next_url`, `first`, `target`, `on`, `month_query`. #}
+   A PLAY NAMES ITS TITLE AND ITS EPISODE APART, and only the title is cut short
+   when the popup is too narrow for both: "The Body S01…" named no episode.
+
+   Context: `plays` (each with `source`, `play_id`, `title`, `episode` — ""
+   for a film — `day`, `source_label` and `above`, the references of the play
+   above it or {}), `next_url`, `first`, `target`, `on`, `month_query`. #}
 {%- for play in plays %}
 <li class="mw-gap"><button type="button" class="mw-choice"
     {{ mark.post(target, on, dict(when='between', after_source=play.source,
                                   after_play=play.play_id, **play.above)) }}>
     {{- 'Here — between these two' if play.above else 'After your latest viewing' }}</button></li>
-<li class="mw-play"><span class="mw-play-title">{{ play.label }}</span>
+<li class="mw-play"><span class="mw-play-title"><span class="mw-play-name">{{ play.title }}</span>
+    {%- if play.episode %}<span class="mw-play-ep">{{ play.episode }}</span>{% endif %}</span>
     <span class="p-day">{{ play.day }}</span><span class="p-source">{{ play.source_label }}</span></li>
 {%- endfor %}
 {%- if next_url %}

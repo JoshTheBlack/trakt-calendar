@@ -262,6 +262,16 @@ hx-post="{{ url }}{{ month_query }}" hx-json-enc hx-vals='{{ vals | tojson }}'
 </div>
 {%- endmacro %}
 
+{# ROOM FOR A "WATCHED THE NEXT ONE" CONTROL A ROW DOES NOT HAVE, wherever any
+   row of the month draws one (`next_room`, routes' month context) — a season
+   with nothing left to mark, a completed row, a film — so every column before
+   the buttons sits in the same place on every row. The control is a fixed
+   width (style.css's `.distrakt-next`), so "＋ E01" and "＋ E10" hold the same
+   room as this. #}
+{% macro next_room_placeholder() -%}
+<span class="btn-ghost small mark-act distrakt-next is-placeholder" aria-hidden="true">＋ E00</span>
+{%- endmacro %}
+
 {# ROOM FOR AN ABANDON BUTTON A ROW DOES NOT HAVE (a completed row, a closed
    month, a film), so its ✕ and every column before it line up with the rows
    that do. Invisible, unreachable and the same markup as the real one, so it is
@@ -348,6 +358,8 @@ hx-post="{{ url }}{{ month_query }}" hx-json-enc hx-vals='{{ vals | tojson }}'
         {{ when.control({'key': show.key, 'season': show.season, 'number': show.next_episode},
                         'row', '＋ ' ~ episode, 'Mark ' ~ episode ~ ' watched',
                         query=month_query, cls='btn-ghost small distrakt-next', with_room=false) }}
+        {%- elif next_room %}
+        {{ next_room_placeholder() }}
         {%- endif %}
         {%- if show.key in featurable %}
         {{ feature(show.key) }}
@@ -439,6 +451,7 @@ hx-post="{{ url }}{{ month_query }}" hx-json-enc hx-vals='{{ vals | tojson }}'
     <span class="distrakt-counts">{{ film.year or '' }}</span>
     </span>
     <span class="distrakt-row-actions">
+        {%- if next_room %}{{ next_room_placeholder() }}{% endif %}
         {%- if featurable %}{{ feature_room() }}{% endif %}
         {{ abandon_room() }}
         {%- if film.key %}

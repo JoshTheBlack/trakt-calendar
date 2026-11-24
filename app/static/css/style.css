@@ -1971,11 +1971,46 @@ button.search-row { width: 100%; background: none; font: inherit; text-align: le
    because the picker is directly above it and already separates them. */
 .ep-season-pane .details-section-title { margin-top: 24px; }
 .ep-season-pane > .details-section-title:first-child { margin-top: 4px; }
-.ep-list { display: flex; flex-direction: column; gap: 2px; max-height: 320px; overflow-y: auto; }
-.ep-row { display: flex; align-items: baseline; gap: 10px; padding: 8px 10px; border-radius: 8px; }
+/* A SEASON'S EPISODE ROWS SHARE ONE SET OF COLUMNS. The list is the grid and
+   each row a subgrid of it, with a named column per thing a row may draw
+   (_details_episodes.html) — the ticks, the number, the title, the plays
+   button, the mark, the catch-up, who was asked, the rating and the date — so a
+   row without a rating, a mark or a ×N keeps every column after it in place,
+   and an `auto` column is as wide as its widest cell in ANY row. As a flex row
+   each one sized its own cells: a "×2" beside a 📅, or a row with no catch-up,
+   moved its calendar mark, its "+", its rating and its date sideways.
+   A popover a row carries (its plays, its "when?") is in the top layer when
+   open and not drawn when closed, so it never takes a cell. */
+.ep-list {
+    display: grid; row-gap: 2px; column-gap: 8px; align-content: start;
+    grid-template-columns: [checks] auto [num] auto [title] minmax(0, 1fr) [plays] auto
+                           [mark] auto [catch] auto [source] auto [rating] auto [date] auto;
+    max-height: 320px; overflow-y: auto;
+}
+.ep-row {
+    display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center;
+    padding: 8px 10px; border-radius: 8px;
+}
+.ep-row > * { grid-row: 1; }
+.ep-row > .ep-checks { grid-column: checks; }
+.ep-row > .ep-num { grid-column: num; }
+.ep-row > .ep-title { grid-column: title; }
+.ep-row > .ep-plays { grid-column: plays; justify-self: center; }
+.ep-row > .mark-act { grid-column: mark; }
+.ep-row > .mark-act.catch-up { grid-column: catch; }
+.ep-row > .ep-source { grid-column: source; }
+.ep-row > .ep-rating { grid-column: rating; }
+.ep-row > .ep-date { grid-column: date; justify-self: end; }
 .ep-row:nth-child(odd) { background: rgba(255,255,255,0.02); }
 .ep-row .ep-num { color: var(--accent-blue); font-weight: 700; font-size: 0.8rem; min-width: 34px; }
-.ep-row .ep-title { flex: 1; font-size: 0.85rem; }
+.ep-row .ep-title { font-size: 0.85rem; overflow-wrap: anywhere; }
+/* A PHONE'S PANEL GIVES THE TITLE A LINE OF ITS OWN, from its column to the
+   row's end, under the row's cells: beside them it was left a column a few
+   letters wide, and its words ran under the plays button (MEASURED at 390px in
+   all three engines). The cells keep their shared columns either way. */
+@media (max-width: 600px) {
+    .ep-row > .ep-title { grid-column: title / -1; grid-row: 2; }
+}
 .ep-row .ep-date { color: var(--text-faint); font-size: 0.76rem; white-space: nowrap; }
 .ep-row .ep-rating { color: var(--gold-soft); font-size: 0.76rem; }
 /* AN EPISODE'S PLACE IN ITS SEASON, where the describing service names one that
@@ -2852,9 +2887,16 @@ a.ep-check:hover .ep-mark { opacity: 1; filter: none; }
     list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column;
     max-height: 16em; overflow-y: auto; overscroll-behavior: contain;
 }
-.mark-when .mw-play { display: flex; gap: 8px; padding: 3px 8px; color: var(--text-dim); }
-.mark-when .mw-play-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mark-when .mw-play .p-source { color: var(--text-faint); white-space: nowrap; }
+/* A PLAY IS TWO LINES: what was watched, then when and where. On one line the
+   day and the service took two thirds of the popup and left a title three
+   letters ("The B…", MEASURED at 320px in all three engines). The title gives
+   way and the episode never does (_mark_between.html). */
+.mark-when .mw-play { display: flex; flex-wrap: wrap; column-gap: 8px; padding: 3px 8px; color: var(--text-dim); }
+.mark-when .mw-play-title { flex: 1 1 100%; min-width: 0; display: flex; gap: 0.35em; white-space: nowrap; color: var(--text); }
+.mark-when .mw-play .p-day { font-size: 0.74rem; }
+.mark-when .mw-play-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.mark-when .mw-play-ep { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+.mark-when .mw-play .p-source { color: var(--text-faint); white-space: nowrap; font-size: 0.74rem; margin-left: auto; }
 .mark-when .mw-gap .mw-choice { width: 100%; color: var(--text-faint); font-size: 0.74rem; padding: 2px 8px; }
 .mark-when .mw-gap .mw-choice:hover { color: var(--green); }
 .mark-when .mw-wait, .mark-when .mw-empty { padding: 4px 8px; color: var(--text-faint); }
@@ -3000,6 +3042,14 @@ a.ep-check:hover .ep-mark { opacity: 1; filter: none; }
 .distrakt-feature.is-on { color: var(--gold); border-color: transparent; }
 .distrakt-feature:disabled { opacity: 0.35; cursor: not-allowed; }
 .distrakt-feature.is-placeholder { visibility: hidden; }
+/* "WATCHED THE NEXT ONE" IS ONE WIDTH ON EVERY ROW: tabular digits and a set
+   width, so "＋ E01" and "＋ E12" take the same room, and a row without one
+   holds an invisible copy (_distrakt_rows.html's `next_room_placeholder`)
+   wherever any row of the month draws one. Before, the rows with it had every
+   column from the season on 65px to the left of the rows without it
+   (MEASURED, November at 1280). */
+.distrakt-next { min-width: 4.8em; text-align: center; font-variant-numeric: tabular-nums; }
+.distrakt-next.is-placeholder { visibility: hidden; }
 .distrakt-featured { font-size: 0.8rem; color: var(--text-dim); margin: 0 0 4px 2px; }
 /* A NARROW LIST PUTS A ROW'S FACTS UNDER ITS TITLE. The one-line row gives
    fixed widths to the season, network, counts and dates (about 26em between
@@ -3025,7 +3075,8 @@ a.ep-check:hover .ep-mark { opacity: 1; filter: none; }
     .distrakt-row-actions { grid-column: 4; grid-row: 1; }
     /* A phone's rows do not share columns across the list, so the room held for
        a missing button would only take width from the title. */
-    .distrakt-abandon.is-placeholder, .distrakt-feature.is-placeholder { display: none; }
+    .distrakt-abandon.is-placeholder, .distrakt-feature.is-placeholder,
+    .distrakt-next.is-placeholder { display: none; }
     /* THE FACTS ARE ONE FLEXIBLE LINE UNDER THE TITLE, reaching under the
        buttons. As grid cells they shared columns with the buttons above them,
        so the button column's width (119px with Abandon) was taken out of the

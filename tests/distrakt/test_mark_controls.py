@@ -438,6 +438,48 @@ class TheRowsNextEpisodeTests(_ControlsCase):
                                marks.NOW, settings=self.settings()))
         self.assertIn("＋ E03", self.month(*self.current).html)
 
+    def test_a_row_with_no_next_episode_holds_its_room(self):
+        """So every column before the buttons lines up: a season with nothing
+        left to mark — here finished, so on the month's Completed — draws an
+        invisible copy of the control wherever another row draws one."""
+        self.list_one(season=1)
+        self.list_one(title="Finished Season", season=2)
+        asyncio.run(marks.mark(self.user_id, marks.Episodes(SHOW, 2, tuple(range(1, 11)),
+                                                            {"tmdb": 500}),
+                               marks.NOW, settings=self.settings()))
+        html = self.month(*self.current).html
+        self.assertIn("＋ E01", html)
+        self.assertEqual(html.count("distrakt-next is-placeholder"), 1)
+
+    def test_no_row_holds_room_where_none_draws_the_control(self):
+        self.list_one()
+        asyncio.run(marks.mark(self.user_id, marks.Episodes(SHOW, 1, tuple(range(1, 11)),
+                                                            {"tmdb": 500}),
+                               marks.NOW, settings=self.settings()))
+        self.assertNotIn("distrakt-next", self.month(*self.current).html)
+
+
+class TheLayoutTests(_ControlsCase):
+    """What keeps columns in line is markup and stylesheet rules; these hold
+    the parts a template or the stylesheet could quietly lose."""
+
+    def test_a_between_play_names_its_episode_apart_from_its_title(self):
+        asyncio.run(marks.mark(self.user_id, marks.Episodes(SHOW, 1, (5,), {"tmdb": 500}),
+                               marks.At(int(datetime(2026, 2, 1, 20, tzinfo=timezone.utc)
+                                            .timestamp())), settings=self.settings()))
+        html = unescape(self.client.get(
+            f"/distrakt/fragments/mark-between?key={SHOW}&season=1&number=1").text)
+        self.assertRegex(html, r'<span class="mw-play-name">[^<]+</span>'
+                               r'<span class="mw-play-ep">S01E05</span>')
+
+    def test_episode_rows_share_the_lists_columns(self):
+        self.assertRegex(STYLESHEET, r"\.ep-row \{[^}]*grid-template-columns: subgrid")
+        for cell, column in (("ep-num", "num"), ("ep-plays", "plays"), ("mark-act", "mark"),
+                             ("mark-act.catch-up", "catch"), ("ep-rating", "rating"),
+                             ("ep-date", "date")):
+            with self.subTest(cell):
+                self.assertRegex(STYLESHEET, rf"\.ep-row > \.{cell} \{{ grid-column: {column};")
+
 
 class AViewerWithAServiceIsOfferedNoNextEpisodeTests(MonthFragmentTestCase):
 
