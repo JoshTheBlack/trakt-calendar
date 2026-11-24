@@ -254,6 +254,78 @@ class TheHourRuleTests(MarkTestCase):
         self.assertEqual(len(marked.inserted_ids), 1)
 
 
+class ADayIsADayTests(MarkTestCase):
+    """A mark with no time of day — a day the viewer named, an air date stated
+    without a time — is the viewing the app's own plays already hold of that
+    thing on the same viewer-local day. Real times keep the hour rule."""
+
+    FILM = marks.Film(FILM, {"tmdb": 603})
+    MARCH_1 = date(2026, 3, 1)
+
+    async def test_just_now_then_the_film_added_for_that_day_is_one_play(self):
+        await self.mark(self.FILM, marks.NOW)
+        added = await self.mark(self.FILM, marks.On(self.MARCH_1))
+        self.assertEqual(added.refused[0].why, marks.ALREADY_MARKED)
+        self.assertEqual(len(await self.plays()), 1)
+
+    async def test_the_film_added_for_a_day_then_just_now_is_one_play(self):
+        await self.mark(self.FILM, marks.On(self.MARCH_1))
+        now = await self.mark(self.FILM, marks.NOW)
+        self.assertEqual(now.refused[0].why, marks.ALREADY_MARKED)
+        self.assertEqual(len(await self.plays()), 1)
+
+    async def test_two_days_are_two_plays(self):
+        await self.mark(self.FILM, marks.On(date(2026, 2, 27)))
+        await self.mark(self.FILM, marks.On(date(2026, 2, 28)))
+        await self.mark(self.FILM, marks.NOW)
+        self.assertEqual(len(await self.plays()), 3)
+
+    async def test_a_real_time_61_minutes_after_another_is_still_a_second_viewing(self):
+        await self.mark(self.FILM, marks.At(NOW - 3660))
+        again = await self.mark(self.FILM, marks.At(NOW))
+        self.assertEqual(len(again.inserted_ids), 1)
+        self.assertEqual(len(await self.plays()), 2)
+
+    async def test_the_day_is_the_viewers(self):
+        """02:00 UTC on 2 March is the evening of 1 March in New York."""
+        settings = Settings(timezone="America/New_York")
+        evening = _at("2026-03-02T02:00:00Z")
+        with mock.patch.object(db, "now", lambda: evening + 60), \
+                mock.patch("app.clock.today", lambda: date(2026, 3, 2)):
+            await marks.mark(self.user_id, self.FILM, marks.At(evening), settings=settings)
+            same = await marks.mark(self.user_id, self.FILM, marks.On(self.MARCH_1),
+                                    settings=settings)
+            next_day = await marks.mark(self.user_id, self.FILM, marks.On(date(2026, 3, 2)),
+                                        settings=settings)
+        self.assertEqual(same.refused[0].why, marks.ALREADY_MARKED)
+        self.assertEqual(len(next_day.inserted_ids), 1)
+
+    def test_only_a_day_reads_as_one(self):
+        self.assertTrue(marks.names_a_day(marks.day_instant(self.MARCH_1)))
+        self.assertFalse(marks.names_a_day(NOW))
+
+
+class AnAirDateIsADayOnlyWithoutATimeTests(MarkTestCase):
+    """An air date stated as a day is a day; one stated with its time is the
+    broadcast's real moment, and keeps the hour rule."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        await descriptions.store(Source.TMDB, "show", "700", _answer(
+            "tmdb", 700, 1, episodes=[(1, "2026-03-01T02:00:00Z"), (2, "2026-03-01")]),
+            asked_season=1, tz=ZoneInfo("UTC"))
+
+    async def test_a_dated_air_date_then_just_now_that_day_is_one_play(self):
+        await self.mark(self.episodes(2), marks.AIRED)
+        now = await self.mark(self.episodes(2), marks.NOW)
+        self.assertEqual(now.refused[0].why, marks.ALREADY_MARKED)
+
+    async def test_a_timed_air_date_then_just_now_hours_later_is_two(self):
+        await self.mark(self.episodes(1), marks.AIRED)
+        now = await self.mark(self.episodes(1), marks.NOW)
+        self.assertEqual(len(now.inserted_ids), 1)
+
+
 class ThePlayIdTests(MarkTestCase):
     async def test_a_films_id_is_the_one_every_hand_added_film_was_stored_with(self):
         """Spelled out literally rather than through marks.play_id, so a change to

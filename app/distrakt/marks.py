@@ -39,13 +39,22 @@ film keeps the spelling every hand-added film was stored with, byte for byte; an
 episode adds its coordinate; an undated play is `@unknown`, one per episode. So a
 retried request, a double tap or "on its air date" pressed again is one play.
 
-ONE VIEWING LOGGED TWICE IS ONE: an item within SAME_VIEWING_SECONDS of another
-of the APP'S OWN plays of the same episode or film, instant to instant, is
-refused "Already marked" and writes nothing — the tracker's own rule for one
-source's log (watch_history.times_watched); a play of a service's history nearby
-does not refuse, because it is another source's log. Later than that is a
-re-watch: a play of its own. The check reads and then writes, so it runs inside
-the viewer's writer lock for the app's own plays (history_passes.writing).
+ONE VIEWING LOGGED TWICE IS ONE (`already_marked`): an item within
+SAME_VIEWING_SECONDS of another of the APP'S OWN plays of the same episode or
+film, instant to instant, is refused "Already marked" and writes nothing — the
+tracker's own rule for one source's log (watch_history.times_watched); a play of
+a service's history nearby does not refuse, because it is another source's log.
+Later than that is a re-watch: a play of its own. AND A DAY IS A DAY: where
+either side names a day and no time of it — a day the viewer picked (On, the
+tracker's "add a film"), an air date stated without a time — the hour means
+nothing, since noon UTC is only where a day is filed (`day_instant`), so any of
+the app's own plays of the same thing on the same VIEWER-LOCAL day
+(watch_history.local_day) is that viewing: "just now" and then the same film
+added for today is one play, either way round. Two days are two plays, and two
+real times an hour apart still two. An air date the service states WITH a time
+is a real time — the broadcast's moment, the one instant the play is filed at —
+and keeps the hour rule. The check reads and then writes, so it runs inside the
+viewer's writer lock for the app's own plays (history_passes.writing).
 
 WHAT THE TRACKER DOES WITH IT is what it does with a service's play: an episode's
 mark is NEWS, raising whatever question a new play raises on the next load
@@ -56,10 +65,11 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import date, datetime, timezone
 from enum import Enum
 from typing import Any, NamedTuple
+from zoneinfo import ZoneInfo
 
 from . import history_passes, watch_history
 from .. import auth, clock, db, providers
@@ -210,6 +220,20 @@ def day_instant(day: date) -> int:
     return int(datetime(day.year, day.month, day.day, 12, tzinfo=timezone.utc).timestamp())
 
 
+def names_a_day(at: int) -> bool:
+    """Whether a stored play's instant is `day_instant`'s spelling of a day —
+    noon UTC exactly — and so says a day and no time of it. What a play already
+    stored has to be read by, since only its instant is kept: a moment pressed
+    or typed at exactly noon UTC reads as a day too, which can only ever make
+    `already_marked` call one more same-day mark the same viewing."""
+    return int(at) % 86400 == 43200
+
+
+def _states_a_day(text: str) -> bool:
+    """A service's stated air date with no time of day: `YYYY-MM-DD`."""
+    return len(text) == 10
+
+
 def aired_instant(stated: str | None) -> int | None:
     """When a service says something aired, as an instant: its own instant where
     it states one, its day filed by `day_instant` where it states only a date,
@@ -217,7 +241,7 @@ def aired_instant(stated: str | None) -> int | None:
     text = (stated or "").strip()
     if not text:
         return None
-    if len(text) == 10:
+    if _states_a_day(text):
         try:
             return day_instant(date.fromisoformat(text))
         except ValueError:
@@ -226,23 +250,28 @@ def aired_instant(stated: str | None) -> int | None:
 
 
 class Resolved(NamedTuple):
-    """One item and the instant it is filed at (None: day unknown), or why not."""
+    """One item and the instant it is filed at (None: day unknown), or why not;
+    `day_only` where the instant stands for a day with no time of it (a day the
+    viewer named, an air date stated without a time)."""
     item: Item
     at: int | None
     why: str = ""
+    day_only: bool = False
 
 
 def instants(items: Sequence[Item], when: When, *, now: int, today: date,
              aired: Mapping[Item, int | None] | None = None,
+             aired_days: Collection[Item] = (),
              bounds: tuple[int, int | None] | None = None) -> list[Resolved]:
     """`when` resolved for each item — the one rule, pure: what the store says an
-    item aired (`aired`, for AIRED) and the instants of the plays a Between names
-    (`bounds`: None where either has gone) are read by the caller first.
+    item aired (`aired`, for AIRED; `aired_days` the items whose air date states
+    no time) and the instants of the plays a Between names (`bounds`: None where
+    either has gone) are read by the caller first.
 
     ONE INSTANT FOR A WHOLE MARK unless it is AIRED, which is each item's own;
     see the module docstring for why."""
-    def every(at: int | None, why: str = "") -> list[Resolved]:
-        return [Resolved(item, None if why else at, why) for item in items]
+    def every(at: int | None, why: str = "", day_only: bool = False) -> list[Resolved]:
+        return [Resolved(item, None if why else at, why, day_only) for item in items]
 
     if when is Moment.NOW:
         return every(now)
@@ -257,12 +286,12 @@ def instants(items: Sequence[Item], when: When, *, now: int, today: date,
             elif at > now:
                 out.append(Resolved(item, None, NOT_AIRED))
             else:
-                out.append(Resolved(item, at))
+                out.append(Resolved(item, at, day_only=item in aired_days))
         return out
     if isinstance(when, At):
         return every(int(when.instant), NOT_YET if int(when.instant) > now else "")
     if isinstance(when, On):
-        return every(day_instant(when.day), NOT_YET if when.day > today else "")
+        return every(day_instant(when.day), NOT_YET if when.day > today else "", True)
     if isinstance(when, Between):
         if bounds is None:
             return every(None, VIEWING_GONE)
@@ -285,14 +314,25 @@ def play_id(key: str, item: Item, at: int | None) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"distrakt-hand-play:{key}{episode}@{when}"))
 
 
-def already_marked(at: int | None, held: Sequence[int | None]) -> bool:
+def already_marked(at: int | None, held: Sequence[int | None], *, day_only: bool,
+                   tz: ZoneInfo) -> bool:
     """Whether a play at `at` is one the app's own history already has of the
-    same thing — one within SAME_VIEWING_SECONDS, instant to instant, or with no
-    date beside one with no date (the same `@unknown` play)."""
+    same thing (`held`, its instants): one within SAME_VIEWING_SECONDS, instant
+    to instant; one on the same day in the viewer's zone (`tz`) where either
+    names a day and no time of it — this mark (`day_only`) or the play held
+    (`names_a_day`); or, with no date, one with no date (the same `@unknown`
+    play). The module docstring says why a day is a day."""
     if at is None:
         return any(other is None for other in held)
-    return any(other is not None and abs(at - other) <= watch_history.SAME_VIEWING_SECONDS
+    day = _local_day(at, tz)
+    return any(other is not None and (
+                   abs(at - other) <= watch_history.SAME_VIEWING_SECONDS
+                   or ((day_only or names_a_day(other)) and _local_day(other, tz) == day))
                for other in held)
+
+
+def _local_day(at: int, tz: ZoneInfo) -> str:
+    return watch_history.local_day(datetime.fromtimestamp(at, timezone.utc).isoformat(), tz)
 
 
 # ---------------------------------------------------------------------------
@@ -333,18 +373,20 @@ async def mark(user_id: int, target: Target, when: When, *, settings,
     lookup_ids = (await title_identity.every_id(media, ids, key=str(key))
                   if when is Moment.AIRED else ids)
     now, today = db.now(), clock.today()
+    tz = watch_history.viewer_tz(settings)
 
     def read(conn: db.Connection):
         held = stored_plays.read_titles(conn, user_id, [LOCAL], [str(key)], [])
-        aired = None
+        aired, aired_days = None, frozenset()
         if when is Moment.AIRED:
-            aired = _aired(conn, settings, target, str(key), lookup_ids)
+            aired, aired_days = _aired(conn, settings, target, str(key), lookup_ids)
         bounds = _bounds(conn, user_id, when) if isinstance(when, Between) else None
-        return held, aired, bounds
+        return held, aired, aired_days, bounds
 
     async with history_passes.writing(user_id, LOCAL):
-        held, aired, bounds = await db.run(read)
-        resolved = instants(items, when, now=now, today=today, aired=aired, bounds=bounds)
+        held, aired, aired_days, bounds = await db.run(read)
+        resolved = instants(items, when, now=now, today=today, aired=aired,
+                            aired_days=aired_days, bounds=bounds)
         by_item: dict[Item, list[int | None]] = {}
         for play in held:
             by_item.setdefault(Item(play.season, play.number), []).append(play.watched_at)
@@ -353,7 +395,8 @@ async def mark(user_id: int, target: Target, when: When, *, settings,
         for found in resolved:
             if found.why:
                 refused.append(Refused(found.item, found.why))
-            elif already_marked(found.at, by_item.get(found.item, [])):
+            elif already_marked(found.at, by_item.get(found.item, []),
+                                day_only=found.day_only, tz=tz):
                 refused.append(Refused(found.item, ALREADY_MARKED))
             else:
                 writing.append(stored_plays.Play(
@@ -372,17 +415,21 @@ async def mark(user_id: int, target: Target, when: When, *, settings,
 
 
 def _aired(conn: db.Connection, settings, target: Target, key: str,
-           ids: Mapping[str, Any]) -> dict[Item, int | None]:
+           ids: Mapping[str, Any]) -> tuple[dict[Item, int | None], frozenset[Item]]:
     """When each item aired, as the service that describes it states it — the
     store alone, in the declared order, as every details panel asks it, so a
-    mark made in a panel is filed on the day that panel draws."""
+    mark made in a panel is filed on the day that panel draws — and the items
+    whose stated air date carries no time of day."""
     if isinstance(target, Film):
-        return {Item(None, None): aired_instant(
-            metadata_panel.film_released(conn, settings, ids, order=None))}
-    (times,) = metadata_panel.episode_air_times(
-        conn, settings, [metadata_panel.SeasonWanted(key, str(Media.SHOW), ids,
-                                                     int(target.season))], order=None)
-    return {item: aired_instant((times or {}).get(item.number)) for item in _items(target)}
+        stated = {Item(None, None): metadata_panel.film_released(conn, settings, ids, order=None)}
+    else:
+        (times,) = metadata_panel.episode_air_times(
+            conn, settings, [metadata_panel.SeasonWanted(key, str(Media.SHOW), ids,
+                                                         int(target.season))], order=None)
+        stated = {item: (times or {}).get(item.number) for item in _items(target)}
+    return ({item: aired_instant(text) for item, text in stated.items()},
+            frozenset(item for item, text in stated.items()
+                      if _states_a_day(str(text or "").strip())))
 
 
 def _bounds(conn: db.Connection, user_id: int, when: Between) -> tuple[int, int | None] | None:
