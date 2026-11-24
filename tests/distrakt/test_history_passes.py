@@ -25,7 +25,6 @@ No network: the ports are doubles, or Trakt's real pass over an in-memory Trakt.
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 from unittest.mock import patch
 
@@ -134,6 +133,86 @@ class PassesTestCase(DatabaseTestCase):
     async def first_read(self):
         await self.ensure()
         await self.settle()
+
+
+class TheWriterLockTests(PassesTestCase):
+    """`writing`: the writes of a viewer's source that no pass makes run one at a
+    time, and the lock is held in process only while somebody holds or waits."""
+
+    async def _two(self, first: tuple[int, str], second: tuple[int, str]) -> list[str]:
+        """Two writers entering together, the first holding until told: the order
+        their steps happen in."""
+        steps: list[str] = []
+        release = asyncio.Event()
+
+        async def hold():
+            async with history_passes.writing(*first):
+                steps.append("first in")
+                await release.wait()
+                steps.append("first out")
+
+        async def follow():
+            async with history_passes.writing(*second):
+                steps.append("second in")
+
+        holding = asyncio.ensure_future(hold())
+        await asyncio.sleep(0)
+        following = asyncio.ensure_future(follow())
+        for _ in range(5):
+            await asyncio.sleep(0)
+        release.set()
+        await asyncio.gather(holding, following)
+        return steps
+
+    async def test_a_second_write_of_the_same_source_waits_for_the_first(self):
+        self.assertEqual(await self._two((self.user_id, "local"), (self.user_id, "local")),
+                         ["first in", "first out", "second in"])
+
+    async def test_another_viewer_or_another_source_does_not_wait(self):
+        for second in ((self.user_id + 1, "local"), (self.user_id, "trakt")):
+            with self.subTest(second=second):
+                self.assertEqual(await self._two((self.user_id, "local"), second),
+                                 ["first in", "second in", "first out"])
+
+    async def test_nothing_is_held_once_the_last_writer_lets_go(self):
+        writers = history_passes._state().writers
+        await self._two((self.user_id, "local"), (self.user_id, "local"))
+        self.assertEqual(writers, {})
+        async with history_passes.writing(self.user_id, "local"):
+            self.assertEqual(writers[(self.user_id, "local")].users, 1)
+        self.assertEqual(writers, {})
+
+    async def test_a_writer_that_raises_still_lets_go(self):
+        with self.assertRaises(RuntimeError):
+            async with history_passes.writing(self.user_id, "local"):
+                raise RuntimeError("the write failed")
+        self.assertEqual(history_passes._state().writers, {})
+        async with history_passes.writing(self.user_id, "local"):
+            pass
+
+    async def test_a_forget_holds_the_writer(self):
+        steps: list[str] = []
+        release = asyncio.Event()
+
+        async def forget():
+            async with history_passes.forgetting(self.user_id, "local"):
+                steps.append("forget in")
+                await release.wait()
+                steps.append("forget out")
+
+        async def mark():
+            async with history_passes.writing(self.user_id, "local"):
+                steps.append("mark in")
+
+        forgetting = asyncio.ensure_future(forget())
+        for _ in range(3):
+            await asyncio.sleep(0)
+        marking = asyncio.ensure_future(mark())
+        for _ in range(5):
+            await asyncio.sleep(0)
+        release.set()
+        await asyncio.gather(forgetting, marking)
+        self.assertEqual(steps, ["forget in", "forget out", "mark in"])
 
 
 class AFirstReadTests(PassesTestCase):
@@ -298,13 +377,17 @@ class TheHourlyPassTests(PassesTestCase):
 
 class WhatAPassWritesAsNewsTests(PassesTestCase):
     async def test_a_first_read_is_news_only_from_where_the_old_record_had_reached(self):
-        await db.execute("INSERT INTO distrakt_watch_state (user_id, cursors_json) VALUES (?, ?)",
-                         (self.user_id, json.dumps({"trakt": "2026-05-28"})))
+        """The old record's cursor, as migration 53 carried it onto the row the
+        first read starts from: plays from that day on are news, the rest
+        history — and the line goes once the read has finished."""
         cursor = 1_779_926_400                   # 2026-05-28T00:00:00Z
+        await db.execute("INSERT INTO watch_sweeps (user_id, source, account_id, handed_until) "
+                         "VALUES (?, 'trakt', 'acct-1', ?)", (self.user_id, cursor))
         self.port.plays = [trakt_play(1, 7, 1, cursor - 1), trakt_play(2, 7, 2, cursor),
                            trakt_play(3, 7, 3, cursor + 3600), trakt_play(4, 7, 4, None)]
         await self.first_read()
         self.assertEqual(await self.fresh(), {"1": 0, "2": 1, "3": 1, "4": 0})
+        self.assertIsNone((await self.row()).handed_until)
 
     async def test_a_first_read_with_no_old_record_is_history(self):
         self.port.plays = [trakt_play(1, 7, 1, T + 99_999)]

@@ -4981,6 +4981,131 @@ CREATE TABLE distrakt_month_film_hides (
 """
 
 
+# 53 — the copies the title store and the stored plays made unnecessary, dropped;
+# and the index the list of a viewer's recent viewings pages by.
+#
+# THE WORDS A TRACKER ROW AND A BOARD ROW KEPT. Both stopped keeping their
+# title's name, network, year and counts when the title store began answering
+# them in the same query (app/metadata/labels.py), and nothing has read or written
+# these columns since. What makes dropping them safe is that 1.3.0, at its first
+# start, copied every word they held into the store where no service stated one,
+# and recorded that in app_meta (`title_store_words_seeded`). An instance that
+# never ran 1.3.0 has not had that copy made, and the code that made it is gone —
+# so such an instance is REFUSED, not dropped: its rows would draw no name until
+# each title was described again, which on a production copy taken before the
+# copy was made was 26 of 55 tracker rows and 72 of 81 board rows. The refusal
+# asks only where the columns still HOLD a word the copy would have carried (it
+# never carried a whole show's season count, which only a service's description
+# states): a new database, or one whose rows carried nothing, loses nothing. Nor
+# does it make the copy itself: a migration that called the store's writers would
+# run, years from now, whatever those writers had become by then.
+#
+# A SEASON'S FACTS ON A TRACKER RECORD — cadence, premiere and finale, and the
+# two airing flags — are the title store's (app/distrakt/store.py's
+# SEASON_FACTS), and no record has written or read its copies since. `total`
+# stays on both tables: a settled record's x/y is what the viewer's verdict was
+# reached on. An abandoned record is drawn from `abandoned_form`, the line frozen
+# when it was given up, and fell back to these columns only where that was NULL
+# — which no writer leaves any more (lifecycle.give_up requires the line, and a
+# restore of an older backup works it out from the file's own row). A record that
+# has none anyway is refused, never dropped: its line would lose the fields it is
+# drawn from.
+#
+# THE TABLES MIGRATION 49 RETIRED, kept whole so that a production copy could be
+# checked against the one store row for row before they went; that check passed
+# on a copy taken after 1.3.0's first start. Their indexes go with them, and so
+# do the TMDB rows in them, which no sweep reached and which TMDB's six-month
+# ceiling would otherwise have outlived.
+#
+# THE TRACKER'S OLD WATCH TABLES — distrakt_show_progress, distrakt_movie_watches
+# and distrakt_watch_state — held a copy of what each service had last said, and
+# nothing has written them since the stored plays (migration 52) replaced them;
+# each source's first pass reads its whole history again. Two things were still
+# read from them, and neither survives the drop as it was:
+#   - a source whose first read had not finished was drawn from its old copy.
+#     It is now NOT YET READ — in no state, never zero — and the tracker decides
+#     nothing while one runs (app/distrakt/history_passes.py's FirstReads);
+#   - the old record's per-source cursor said from which day a first read's plays
+#     are NEWS (they raise the tracker's questions) rather than history. It is
+#     carried into the source's pass row as `watch_sweeps.handed_until`, the start
+#     of that UTC day, before the table goes: for each (viewer, service) the
+#     viewer has linked, as history_passes reads the account it is (the linked
+#     identity's own id and name), a first read not yet finished. A cursor for a
+#     service not linked is not carried — its next link reads everything as
+#     history, where the cursor would have made months of plays questions.
+#
+# ix_watch_plays_when serves the list of a viewer's dated plays, newest first,
+# keyset-paged (app/metadata/plays.py's `recent`) with no sort. Without it the
+# planner sorts one viewer's plays on every page — MEASURED on a copy of dev,
+# 45,791 plays: 18.5 ms a page, 0.09 ms with the index, built in 29 ms.
+#
+# BOTH REFUSALS COME BEFORE ANY DROP, and a refusal raises, which rolls this step
+# back (the runner wraps each in its own transaction): the database stays at 52,
+# which 1.3.0 starts on, and the app does not start.
+_M53_HELD_WORDS = (
+    "SELECT EXISTS (SELECT 1 FROM tier_items WHERE title != '' OR network != '' "
+    "OR year IS NOT NULL OR runtime IS NOT NULL OR IFNULL(season_name, '') != '' "
+    "OR episode_count IS NOT NULL) "
+    "OR EXISTS (SELECT 1 FROM distrakt_user_seasons WHERE title != '' OR network != '')")
+_M53_BOARD_WORDS = ("title", "year", "network", "season_count", "episode_count", "runtime",
+                    "season_name")
+_M53_TRACKER_WORDS = ("title", "network")
+_M53_SEASON_FACTS = ("cadence", "premiere", "finale", "started_airing", "finished_airing")
+_M53_RETIRED = ("title_metadata", "season_metadata", "episode_metadata", "calendar_airings",
+                "titles_v47")
+_M53_OLD_WATCH = ("distrakt_show_progress", "distrakt_movie_watches", "distrakt_watch_state")
+# Each linked (viewer, service)'s old cursor, as the start of its UTC day, onto
+# its pass row — made where none exists, filled only where the first read has not
+# finished. `json_each` is handed '{}' for a document that will not parse.
+_M53_CURSORS = """
+INSERT INTO watch_sweeps (user_id, source, account_id, account_label, handed_until)
+SELECT s.user_id, c.key, i.provider_user_id, i.display_name,
+       CAST(strftime('%s', substr(c.value, 1, 10)) AS INTEGER)
+  FROM distrakt_watch_state s
+  JOIN json_each(CASE WHEN json_valid(s.cursors_json) THEN s.cursors_json ELSE '{}' END) c
+  JOIN linked_identities i ON i.user_id = s.user_id AND i.provider = c.key
+ WHERE c.type = 'text' AND date(substr(c.value, 1, 10)) IS NOT NULL
+ON CONFLICT (user_id, source) DO UPDATE SET handed_until = excluded.handed_until
+ WHERE watch_sweeps.completed_at IS NULL
+"""
+
+
+def MIGRATION_53(conn: sqlite3.Connection) -> None:
+    seeded = conn.execute(
+        "SELECT value FROM app_meta WHERE key = 'title_store_words_seeded'").fetchone()
+    if (seeded is None or seeded[0] != "1") and conn.execute(_M53_HELD_WORDS).fetchone()[0]:
+        raise RuntimeError(
+            "This database has not yet been started on version 1.3.0, which copies the "
+            "names the tracker's and rankings boards' rows carry into the title store, "
+            "once, at start-up. This version drops those copies and cannot make that "
+            "one, so nothing has been dropped. Start the previous release (1.3.0) once "
+            "and leave it running for a few minutes, then upgrade.")
+    unformed = conn.execute(
+        "SELECT COUNT(*) FROM distrakt_month_records "
+        "WHERE kind = 'abandoned' AND abandoned_form IS NULL").fetchone()[0]
+    if unformed:
+        raise RuntimeError(
+            f"{unformed} abandoned tracker record(s) have no frozen line "
+            "(distrakt_month_records.abandoned_form is NULL), and this version drops the "
+            "columns such a line is drawn from, so nothing has been dropped. No version "
+            "of the app writes such a record any more; please report it rather than "
+            "working around it.")
+    for column in _M53_BOARD_WORDS:
+        conn.execute(f"ALTER TABLE tier_items DROP COLUMN {column}")
+    for column in (*_M53_TRACKER_WORDS, *_M53_SEASON_FACTS):
+        conn.execute(f"ALTER TABLE distrakt_user_seasons DROP COLUMN {column}")
+    for column in _M53_SEASON_FACTS:
+        conn.execute(f"ALTER TABLE distrakt_month_records DROP COLUMN {column}")
+    for table in _M53_RETIRED:
+        conn.execute(f"DROP TABLE {table}")
+    conn.execute("ALTER TABLE watch_sweeps ADD COLUMN handed_until INTEGER")
+    conn.execute(_M53_CURSORS)
+    for table in _M53_OLD_WATCH:
+        conn.execute(f"DROP TABLE {table}")
+    conn.execute("CREATE INDEX IF NOT EXISTS ix_watch_plays_when "
+                 "ON watch_plays(user_id, watched_at)")
+
+
 MIGRATIONS: list[tuple[int, str | Callable[[sqlite3.Connection], None]]] = [
     (1, MIGRATION_1),
     (2, MIGRATION_2),
@@ -5034,6 +5159,7 @@ MIGRATIONS: list[tuple[int, str | Callable[[sqlite3.Connection], None]]] = [
     (50, MIGRATION_50),
     (51, MIGRATION_51),
     (52, MIGRATION_52),
+    (53, MIGRATION_53),
 ]
 
 

@@ -16,11 +16,10 @@ from __future__ import annotations
 import re
 import unittest
 import asyncio
-import json
 from datetime import date
 from pathlib import Path
 from unittest.mock import patch
-from urllib.parse import parse_qs, parse_qsl, urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from app import auth, cache, db
 from app.endpoints import get_endpoint
@@ -31,7 +30,7 @@ from app.providers.trakt import transport as trakt_transport
 from app.config import Settings
 from tests.support import save_settings
 from app.media import posters
-from tests.support import AppTestCase, DetailsPanel, ORIGIN, calendar_records
+from tests.support import AppTestCase, DetailsPanel, ORIGIN, calendar_records, store_watches
 
 
 async def _no_poster_warm(settings, refs) -> int:
@@ -1084,13 +1083,10 @@ class SharePageHasNoSeasonPickerTests(_ShareDetailsTestCase):
     def _owner_watched(self, episodes, season: int = 2) -> None:
         """What the OWNER has watched of this season, as their tracker recorded
         it. Keyed on the identity the card resolves to, which is what the share
-        route looks it up by."""
-        asyncio.run(db.execute(
-            "INSERT OR REPLACE INTO distrakt_show_progress "
-            "(user_id, media, match_source, match_id, season, source, "
-            "watched_episodes_json, trakt_id) VALUES (?,?,?,?,?,?,?,?)",
-            (self.user_id, "show", "tmdb", "789", season, "trakt",
-             json.dumps({str(e): "2026-07-16T00:00:00Z" for e in episodes}), 123)))
+        route looks it up by — as the owner's finished first read stored it."""
+        asyncio.run(store_watches(self.user_id, "show:tmdb:789",
+                                  {season: {e: "2026-07-16T00:00:00Z" for e in episodes}},
+                                  "trakt", ids={"trakt": 123}))
 
     def test_the_panel_shows_the_owners_watched_episodes(self):
         """WHOSE PROGRESS THIS IS has an answer: the same person whose calendar,
@@ -1191,6 +1187,22 @@ class TheOwnersTicksAndNothingMoreTests(_ShareDetailsTestCase):
         self.assertNotIn("library date", panel.html)
         for day in self.PLAYED_ON:
             self.assertNotIn(day, panel.html)
+
+    def test_an_episode_marked_here_ticks_like_any_other(self):
+        """The app's own history is no service: its tick links nowhere and wears
+        no service's mark, and drawing it must not fail the pane."""
+        from app import providers
+        from app.metadata import plays as stored_plays
+        asyncio.run(stored_plays.upsert(self.user_id, providers.LOCAL_HISTORY, [
+            stored_plays.Play("mine-2-5", "show", 1784649600, ids={"tmdb": "789"},
+                              season=2, number=5, title_key="show:tmdb:789")], news=False))
+        self._seed_detail_cache()
+        with self._no_network():
+            panel = self._panel("media=show&trakt=123&season=2")
+        self.assertEqual(panel.watched, [5])
+        self.assertEqual(panel.by_source[providers.LOCAL_HISTORY], [5])
+        self.assertNotIn(f'<a class="ep-check svc-{providers.LOCAL_HISTORY}', panel.html)
+        self.assertFalse(panel.draws_plays)
 
     def test_the_switch_off_draws_no_tick_at_all(self):
         self._seed_detail_cache()

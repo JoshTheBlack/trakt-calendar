@@ -18,7 +18,6 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 import dataclasses
-import json
 import re
 import unittest
 from datetime import date
@@ -32,7 +31,7 @@ from app import auth, db, providers
 from app.calendar import cache as calendar_cache, routes as calendar_routes
 from app.calendar import entries as calendar_entries, state as calendar_state
 from app.calendar import vocab
-from app.endpoints import ENDPOINTS, get_endpoint
+from app.endpoints import get_endpoint
 from app.metadata import refresh as metadata_refresh
 from app.providers.base import Capabilities, Reach, Source
 from app.providers.trakt import TraktError

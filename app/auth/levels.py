@@ -79,24 +79,20 @@ async def require_calendar(request: Request) -> CurrentUser:
 
 
 async def require_distrakt(request: Request) -> CurrentUser:
-    """Signed in, approved for distrakt, and linked to a service that can read a
-    watch history.
+    """Signed in and approved for distrakt — the grant alone, like the ranker's.
 
-    The link is not decoration: distrakt reads the requesting user's own viewing
-    using their own token, so an account that only ever signed in with a password
-    or with Plex has nothing for it to read. WHICH service supplies it is not
-    this gate's business — Trakt and Simkl both can, either one is enough, and
-    having both is neither required nor a problem. The refusal keeps its
-    `trakt_link_required` code, because that string is what the front end already
-    branches on and renaming it would change an answer nobody's account depends
-    on for a word.
+    NO LINKED SERVICE IS ASKED FOR. A viewer can mark what they watched here, and
+    those plays (the app's own history) are a whole history on their own, so an
+    account that signed in with a password and linked nothing has a tracker that
+    works. Linking a service ADDS its history, read for the viewer; it is no
+    longer what makes the page work. What still asks for a link is what has a
+    service to read: the history pass a page load starts
+    (app/distrakt/history_trigger.py) — with nothing linked it has nothing to
+    read, so it starts nothing.
     """
     user = await require_session(request)
     if not user.distrakt_approved:
         raise AuthError(403, "distrakt_not_approved", "distrakt access not yet approved.")
-    if not user.has_tracker_identity:
-        raise AuthError(403, "trakt_link_required",
-                        "Link your Trakt or Simkl account to use distrakt.")
     return user
 
 

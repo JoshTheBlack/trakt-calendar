@@ -26,6 +26,14 @@
    `highlight_key`/`highlight_season`, `message`/`message_ok`, plus what
    _distrakt_rows.html and _distrakt_modals.html need. #}
 
+{#- A MONTH HELD FOR A FIRST READ asks for the read's progress as it is drawn —
+    the status block the settings dialog shows, which asks for itself while the
+    read runs and fetches the month again once it has ended
+    (routes.distrakt_history_reading). A `load` GET, which carries no body. -#}
+{%- if history_reading %}
+<div id="monthReading" hidden hx-get="/distrakt/fragments/history-reading{{ month_query }}&amp;where=month"
+     hx-trigger="load" hx-swap="outerHTML"></div>
+{%- endif %}
 {#- The questions stand on an otherwise empty month: they come from viewing,
     not from anything the month holds. -#}
 {%- for question in replacing or () %}{{ row.replace_row(question) }}{% endfor %}
@@ -96,4 +104,15 @@
     _distrakt_import.html). -#}
 {{ imports.button(month_query, import_due, past=as_finished, oob=true) }}
 {% include '_distrakt_naming.html' %}
+{#- A ROW'S MARK SAYS WHAT IT DID WITH ITS UNDO IN THE LINE — a toast with
+    something to press, holding the one signed token that names the plays that
+    press inserted (app/distrakt/mark_undo.py); its answer is the month again. -#}
+{%- if undo_token is defined and undo_token %}
+<div id="toastHost" hx-swap-oob="beforeend">
+    {%- call toast.line(message, message_ok, offer=true) %} <button type="button" class="btn-ghost small"
+        {{ row.month_post('/api/distrakt/undo', {'token': undo_token, 'on': 'row'}) }}>Undo</button>
+    {%- endcall %}
+</div>
+{%- else %}
 {{ toast.flash(message, message_ok) }}
+{%- endif %}

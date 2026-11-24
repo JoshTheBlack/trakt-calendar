@@ -15,7 +15,6 @@ underneath it (transport.cached_get already has its own coverage).
 """
 from __future__ import annotations
 
-import asyncio
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch

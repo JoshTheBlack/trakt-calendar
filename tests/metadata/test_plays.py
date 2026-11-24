@@ -19,7 +19,12 @@ WHAT HOLDS:
   - a play of an entry that is one season of its title is filed in the TITLE's
     numbering — stated, or named by the store — and held with no season where
     neither is known, until the store learns it;
-  - the admin wipe clears the three tables, and deleting an account cascades.
+  - the admin wipe clears the three tables, and deleting an account cascades;
+  - the app's own plays are taken back one play or one season at a time, each
+    delete exactly its scope in one statement, a service's refused; a write
+    names the plays it inserted and no other;
+  - the recent viewings page newest first with no gap and no repeat when a play
+    arrives between pages, and a reference reads back the viewer's own play only.
 
 No network.
 """
@@ -27,6 +32,7 @@ from __future__ import annotations
 
 import calendar
 from datetime import date
+from typing import Any
 from unittest.mock import patch
 
 from app import auth, db, providers
@@ -555,6 +561,260 @@ class RetentionAndWipeTests(PlaysTestCase):
         return tuple([await db.fetch_value(f"SELECT COUNT(*) FROM {table} WHERE user_id = ?",
                                            (self.user_id,))
                       for table in ("watch_plays", "watch_sweeps", "distrakt_month_film_hides")])
+
+
+# ---------------------------------------------------------------------------
+# the app's own plays taken back, and what a write inserted
+# ---------------------------------------------------------------------------
+
+LOCAL = providers.LOCAL_HISTORY
+SHOW, FILM = "show:tmdb:70", "movie:tmdb:603"
+
+
+def local_play(play_id: str, season: int | None, number: int | None, *,
+               at: int | None = T, key: str = SHOW) -> plays.Play:
+    """One of the app's own plays: an episode of the show, or the film where no
+    episode is given."""
+    media = "show" if number is not None else "movie"
+    return plays.Play(play_id, media, at, ids={"tmdb": int(key.rsplit(":", 1)[1])},
+                      title_key=key, season=season, number=number)
+
+
+class _OwnPlaysTestCase(PlaysTestCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        now = db.now()
+        self.other_id = (await db.execute(
+            "INSERT INTO users (username, created_at, updated_at) VALUES ('other', ?, ?)",
+            (now, now))).lastrowid
+
+    async def left(self, user_id: int | None = None) -> set[tuple]:
+        return {(row["source"], row["play_id"]) for row in await db.fetch_all(
+            "SELECT source, play_id FROM watch_plays WHERE user_id = ?",
+            (self.user_id if user_id is None else user_id,))}
+
+    async def executed(self, action) -> tuple[Any, int]:
+        """What `action` returns, and how many statements it sent through
+        db.execute — a delete here is one, however many plays it takes."""
+        with patch.object(db, "execute", wraps=db.execute) as sent:
+            found = await action()
+        return found, sent.call_count
+
+
+class OneOfTheAppsOwnPlaysTakenBackTests(_OwnPlaysTestCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        await plays.upsert(self.user_id, LOCAL, [
+            local_play("e1", 1, 1), local_play("e2", 1, 2), local_play("e1-later", 1, 1, at=T + DAY),
+            local_play("u1", 1, 1, at=None), local_play("u2", 1, 2, at=None),
+            local_play("film", None, None, key=FILM)], news=False)
+        await plays.upsert(self.user_id, "trakt", [trakt_play(1, 7, 1, 1, tmdb=70)], news=False)
+        await plays.upsert(self.other_id, LOCAL, [local_play("e1", 1, 1)], news=False)
+
+    async def test_an_episode_is_named_by_its_coordinate_and_instant(self):
+        """Episode 2 watched at the same instant stays; so does a later viewing
+        of episode 1, the service's play and the other viewer's."""
+        gone, statements = await self.executed(lambda: plays.remove_held(
+            self.user_id, LOCAL, SHOW, T, season=1, number=1))
+        self.assertEqual((gone, statements), (1, 1))
+        self.assertEqual(await self.left(), {(LOCAL, "e2"), (LOCAL, "e1-later"), (LOCAL, "u1"),
+                                             (LOCAL, "u2"), (LOCAL, "film"), ("trakt", "1")})
+        self.assertEqual(await self.left(self.other_id), {(LOCAL, "e1")})
+
+    async def test_a_films_call_names_a_films_play_and_nothing_else(self):
+        self.assertEqual(await plays.remove_held(self.user_id, LOCAL, SHOW, T), 0,
+                         "a call with no episode named the show's episodes")
+        self.assertEqual(await plays.remove_held(self.user_id, LOCAL, FILM, T), 1)
+        self.assertNotIn((LOCAL, "film"), await self.left())
+
+    async def test_an_undated_play_is_named_by_its_play_id(self):
+        gone, statements = await self.executed(lambda: plays.remove_held(
+            self.user_id, LOCAL, SHOW, None, season=1, number=1, play_id="u1"))
+        self.assertEqual((gone, statements), (1, 1))
+        self.assertEqual({play for _source, play in await self.left()},
+                         {"e1", "e2", "e1-later", "u2", "film", "1"})
+        with self.assertRaises(ValueError):
+            await plays.remove_held(self.user_id, LOCAL, SHOW, None, season=1, number=2)
+        self.assertEqual(await plays.remove_held(self.user_id, LOCAL, SHOW, None, season=1,
+                                                 number=1, play_id="u2"), 0,
+                         "a play id names its own episode only")
+
+    async def test_a_services_play_is_refused(self):
+        with self.assertRaises(plays.NotHeldHere):
+            await plays.remove_held(self.user_id, "trakt", SHOW, T, season=1, number=1)
+        self.assertIn(("trakt", "1"), await self.left())
+
+
+class ASeasonOfTheAppsOwnPlaysTakenBackTests(_OwnPlaysTestCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        await plays.upsert(self.user_id, LOCAL, [
+            local_play("s1e1", 1, 1), local_play("s1e2", 1, 2, at=None),
+            local_play("s1e1-again", 1, 1, at=T + DAY), local_play("s2e1", 2, 1)], news=False)
+        await plays.upsert(self.user_id, "trakt", [trakt_play(1, 7, 1, 1, tmdb=70)], news=False)
+        await plays.upsert(self.other_id, LOCAL, [local_play("s1e1", 1, 1)], news=False)
+
+    async def test_it_takes_the_viewers_own_plays_of_that_season_alone(self):
+        self.assertEqual(await plays.count_held_season(self.user_id, LOCAL, SHOW, 1), 3)
+        gone, statements = await self.executed(lambda: plays.remove_held_season(
+            self.user_id, LOCAL, SHOW, 1))
+        self.assertEqual((gone, statements), (3, 1))
+        self.assertEqual(await self.left(), {(LOCAL, "s2e1"), ("trakt", "1")})
+        self.assertEqual(await self.left(self.other_id), {(LOCAL, "s1e1")})
+        self.assertEqual(await plays.count_held_season(self.user_id, LOCAL, SHOW, 1), 0)
+
+    async def test_one_statement_however_many(self):
+        await plays.upsert(self.user_id, LOCAL, [local_play(f"many-{n}", 3, n % 20 + 1,
+                                                            at=T + n) for n in range(60)],
+                           news=False)
+        gone, statements = await self.executed(lambda: plays.remove_held_season(
+            self.user_id, LOCAL, SHOW, 3))
+        self.assertEqual((gone, statements), (60, 1))
+
+    async def test_a_services_plays_are_refused(self):
+        for asked in (lambda: plays.count_held_season(self.user_id, "trakt", SHOW, 1),
+                      lambda: plays.remove_held_season(self.user_id, "trakt", SHOW, 1)):
+            with self.subTest(asked=asked), self.assertRaises(plays.NotHeldHere):
+                await asked()
+        self.assertIn(("trakt", "1"), await self.left())
+
+
+class AWriteSaysWhichPlaysItInsertedTests(PlaysTestCase):
+    async def test_only_the_plays_a_write_inserted(self):
+        first = await plays.upsert(self.user_id, LOCAL, [local_play("a", 1, 1),
+                                                         local_play("b", 1, 2)], news=True)
+        self.assertEqual(first.inserted_ids, ("a", "b"))
+        again = await plays.upsert(self.user_id, LOCAL, [
+            local_play("a", 1, 1), local_play("b", 1, 2, at=T + DAY), local_play("c", 1, 3)],
+            news=True)
+        self.assertEqual((again.inserted_ids, again.inserted, again.updated), (("c",), 1, 1))
+        unchanged = await plays.upsert(self.user_id, LOCAL, [local_play("c", 1, 3)], news=True)
+        self.assertEqual(unchanged.inserted_ids, ())
+
+    async def test_across_turns(self):
+        with patch.object(plays, "TURN_PLAYS", 2):
+            written = await plays.upsert(self.user_id, LOCAL, [
+                local_play(f"p{n}", 1, n) for n in range(1, 6)], news=False)
+        self.assertEqual(written.inserted_ids, ("p1", "p2", "p3", "p4", "p5"))
+
+
+# ---------------------------------------------------------------------------
+# a viewer's recent viewings, a page at a time
+# ---------------------------------------------------------------------------
+
+class TheRecentViewingsTests(_OwnPlaysTestCase):
+    SOURCES = ("trakt", LOCAL)
+
+    async def page(self, after=None, *, limit=4, sources=SOURCES, user_id=None):
+        return await db.run(lambda conn: plays.recent(
+            conn, self.user_id if user_id is None else user_id, sources, after=after,
+            limit=limit))
+
+    async def every_page(self, *, between=None) -> list[str]:
+        seen, after, pages = [], None, 0
+        while True:
+            found = await self.page(after)
+            seen += [play.play_id for play in found.plays]
+            pages += 1
+            if between is not None and pages == 1:
+                await between()
+            if found.after is None:
+                return seen
+            after = found.after
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        # Ten dated plays, three of them at one instant, two sources; one undated,
+        # one of a source not asked about, one of another viewer.
+        await plays.upsert(self.user_id, LOCAL, [
+            *(local_play(f"l{n}", 1, n, at=T + n * DAY) for n in range(1, 6)),
+            local_play("same-a", 2, 1, at=T + 3 * DAY), local_play("same-b", 2, 2, at=T + 3 * DAY),
+            local_play("undated", 3, 1, at=None)], news=False)
+        await plays.upsert(self.user_id, "trakt", [
+            trakt_play(n, 7, 1, n, at=T + n * DAY + 60, tmdb=70) for n in (1, 2, 4)],
+            news=False)
+        await plays.upsert(self.user_id, "simkl", [simkl_play(9, 1, 1, at=T + 9 * DAY)],
+                           news=False)
+        await plays.upsert(self.other_id, LOCAL, [local_play("theirs", 1, 1, at=T + 9 * DAY)],
+                           news=False)
+
+    async def test_newest_first_dated_only_and_only_the_sources_asked(self):
+        seen = await self.every_page()
+        self.assertEqual(len(seen), 10)
+        self.assertEqual(seen[:3], ["l5", "4", "l4"])
+        self.assertNotIn("undated", seen)
+        self.assertFalse({"9:S1E1", "theirs"} & set(seen))
+        stamps = [play.watched_at for play in (await self.page(limit=20)).plays]
+        self.assertEqual(stamps, sorted(stamps, reverse=True))
+
+    async def test_each_play_carries_its_source_and_play_id_as_its_reference(self):
+        first = (await self.page()).plays[0]
+        self.assertEqual((first.source, first.play_id, first.title_key, first.season,
+                          first.number, first.watched_at), (LOCAL, "l5", SHOW, 1, 5, T + 5 * DAY))
+
+    async def test_no_gaps_and_no_repeats_when_a_play_arrives_between_pages(self):
+        async def arrive():
+            await plays.upsert(self.user_id, LOCAL, [
+                local_play("newest", 4, 1, at=T + 30 * DAY),
+                local_play("backdated", 4, 2, at=T + DAY // 2)], news=True)
+        seen = await self.every_page(between=arrive)
+        self.assertEqual(len(seen), len(set(seen)), "a play was drawn twice")
+        self.assertNotIn("newest", seen, "a play above the cursor moved what came after it")
+        self.assertIn("backdated", seen)
+        self.assertEqual(len(seen), 11)
+
+    async def test_plays_of_one_instant_are_paged_through_whole(self):
+        """Three plays share an instant; a page boundary between them loses none."""
+        seen, after = [], None
+        while True:
+            found = await self.page(after, limit=1)
+            seen += [play.play_id for play in found.plays]
+            if found.after is None:
+                break
+            after = found.after
+        self.assertEqual(len(seen), 10)
+        self.assertTrue({"l3", "same-a", "same-b"} <= set(seen))
+
+    async def test_a_page_is_one_statement_however_many_plays(self):
+        statements: list[str] = []
+
+        def traced(conn):
+            conn.set_trace_callback(statements.append)
+            try:
+                return plays.recent(conn, self.user_id, self.SOURCES,
+                                    after=plays.Cursor(T + 4 * DAY, 10 ** 9), limit=3)
+            finally:
+                conn.set_trace_callback(None)
+
+        found = await db.run(traced)
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(len(found.plays), 3)
+
+    async def test_a_page_is_read_off_the_viewer_and_instant_index_with_no_sort(self):
+        """ix_watch_plays_when's whole point: the order and the cursor are the
+        index's own, so neither page sorts a viewer's plays (MEASURED on a copy of
+        dev, 45,791 plays: 18.5 ms a page sorting, 0.09 ms off the index)."""
+        def plan(sql, **extra):
+            return db.run(lambda conn: [row[3] for row in conn.execute(
+                f"EXPLAIN QUERY PLAN {sql}",
+                {"user": self.user_id, "sources": '["trakt"]', "limit": 11, **extra})])
+
+        for steps in (await plan(plays._RECENT_FIRST_SQL),
+                      await plan(plays._RECENT_AFTER_SQL, at=T, rowid=1)):
+            with self.subTest(steps=steps):
+                self.assertTrue(any("USING INDEX ix_watch_plays_when" in step
+                                    for step in steps))
+                self.assertFalse([step for step in steps if "TEMP B-TREE" in step])
+
+    async def test_a_reference_reads_back_only_the_viewers_own_dated_play(self):
+        def read(user_id, source, play_id):
+            return db.run(lambda conn: plays.viewed(conn, user_id, source, play_id))
+        mine = await read(self.user_id, LOCAL, "l2")
+        self.assertEqual((mine.play_id, mine.watched_at), ("l2", T + 2 * DAY))
+        self.assertIsNone(await read(self.user_id, LOCAL, "theirs"))
+        self.assertIsNone(await read(self.other_id, LOCAL, "l2"), "another viewer's was read")
+        self.assertIsNone(await read(self.user_id, "trakt", "l2"), "the source is part of it")
+        self.assertIsNone(await read(self.user_id, LOCAL, "undated"))
 
 
 class APlayIdSpellingTests(PlaysTestCase):

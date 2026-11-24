@@ -25,7 +25,11 @@ one answer built by one rule:
     `live.title_facts` otherwise. The same question, answered from disk or asked,
     so the answer cannot depend on which.
   - THE SEASON — total, cadence, premiere, finale and the airing flags — is that
-    service's season lookup.
+    service's season lookup, handed back BESIDE the record (`Arrival.detail`)
+    and never copied onto it: a record keeps no season facts
+    (store.SEASON_FACTS), so each path decides from the answer itself —
+    whether the season has started is what files it as a premiere or a listed
+    season — and writes only what its own record is.
 What stays the path's is what is genuinely about the viewer or the act: which
 kind of record it becomes, how much has been watched, and who added it.
 
@@ -48,14 +52,15 @@ from ..metadata import ids as id_rules
 from ..metadata import rows as title_rows
 from ..providers.base import MATCH_SOURCES, Media, Source, SourceUnavailable, TitleFacts
 from . import live, store
-from .lifecycle import CATALOGUE_FIELDS
 from .store import record_key
 
 logger = logging.getLogger(__name__)
 
-# What a record's DESCRIPTION is: the fields `describe` decides and no path may
-# decide for itself. The conformance test holds every path to exactly this set.
-DESCRIPTION_FIELDS = ("title", "network", "ids", *CATALOGUE_FIELDS)
+# What a record's DESCRIPTION is: the fields `describe` FILES on the record and
+# no path may decide for itself. The conformance test holds every path to
+# exactly this set. The season answer is not among them: it travels beside the
+# record, as `Arrival.detail`.
+DESCRIPTION_FIELDS = ("title", "network", "ids")
 
 
 class Arrival(NamedTuple):
@@ -153,7 +158,6 @@ async def describe(settings, records: list[dict], *, strict: bool = False,
                 logger.info("tracker arrival: no season answer for %s S%s (%r)",
                             record_key(rec), rec.get("season"), detail)
             continue
-        rec.update({field: detail.get(field) for field in CATALOGUE_FIELDS})
         found[id(rec)] = dict(detail)
 
     # THE SEASON IS LOOKED UP BEFORE THE NAME IS ASKED FOR, because the service

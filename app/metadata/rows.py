@@ -896,23 +896,18 @@ def _enrichment_row(source: str, fields: dict) -> list:
             json.dumps(id_rules.canonical(value["ids"]))]
 
 
-async def apply_enrichment(source: str, service_id: int, media: str, fields: dict,
-                           now: int) -> None:
-    """Write what a per-title lookup learned onto the stored title, and mark it
-    answered.
-
-    THE DRAIN IS A WRITER OF THE GROUP, WHICH IS THE WHOLE POINT. Enrichment used
-    to be a side table overlaid at read; the objection to storing it was that a
-    value baked in at fill would be frozen for the window's whole TTL and would
-    make `enriched` a lie about what was stored. Maintained here, `enriched`
-    records what the group ACTUALLY CONTAINS, and the value is never older than
-    the last drain pass rather than as old as the window.
-
-    ADDRESSED BY THE SERVICE'S NUMERIC ID — its entry's own id.
-    """
-    await apply_enrichment_many(source, [(service_id, media, fields)], now)
-
-
+# WHAT A PER-TITLE LOOKUP LEARNED IS WRITTEN ONTO THE STORED TITLE, AND IT IS
+# MARKED ANSWERED (`apply_enrichment_many`).
+#
+# THE DRAIN IS A WRITER OF THE GROUP, WHICH IS THE WHOLE POINT. Enrichment used
+# to be a side table overlaid at read; the objection to storing it was that a
+# value baked in at fill would be frozen for the window's whole TTL and would
+# make `enriched` a lie about what was stored. Maintained here, `enriched`
+# records what the group ACTUALLY CONTAINS, and the value is never older than
+# the last drain pass rather than as old as the window.
+#
+# ADDRESSED BY THE SERVICE'S NUMERIC ID — its entry's own id.
+#
 # A PASS'S ANSWERS ARE WRITTEN IN BOUNDED TURNS of this many titles: every write
 # in the process waits its turn behind the one writing (app/db.py's
 # `_writer_queue`), and the Simkl drain's whole pass in one turn held the lock

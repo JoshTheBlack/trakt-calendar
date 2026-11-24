@@ -24,7 +24,7 @@ from dataclasses import replace
 from unittest.mock import AsyncMock, patch
 
 from app.config import Settings
-from app.distrakt import arrival, backfill, calendar_import, rollover, store
+from app.distrakt import arrival, backfill, calendar_import, live, rollover, store
 from app.metadata import ids as id_rules
 from app.providers.base import ItemKey, Media, SourceUnavailable, TitleFacts
 from tests.distrakt.test_naming import a_calendar_record, store_calendar
@@ -38,8 +38,9 @@ from tests.distrakt.test_store import DistraktTestCase
 # is no longer enough to make find_by_shared_id askable.
 SETTINGS = Settings(trakt_client_id="cid", simkl_client_id="scid",
                    simkl_access_token="viewer-simkl-token")
+# A season lookup's answer, stamped known as live.season_detail stamps it.
 SEASON = {"total": 10, "cadence": "w", "premiere": "2026-01-05", "finale": "2026-03-09",
-          "started_airing": True, "finished_airing": True}
+          "started_airing": True, "finished_airing": True, "season_known": True}
 
 
 def a_filing(*, ids=None, season=1, title="Path Title", network="") -> dict:
@@ -198,7 +199,7 @@ class TheWordsTests(DistraktTestCase):
             arrived, = await arrival.describe(SETTINGS, [a_filing(
                 ids={"tmdb": 900, "trakt": 111, "simkl": 222}, season=4)])
         self.assertEqual(arrived.record["title"], "Monster")
-        self.assertEqual(arrived.record["total"], 8)
+        self.assertEqual(arrived.detail["total"], 8)
         self.assertEqual(arrived.detail["described_by"], "simkl")
 
     async def test_a_season_the_describing_service_holds_is_named_by_it_as_before(self):
@@ -222,10 +223,17 @@ class TheSeasonTests(DistraktTestCase):
     async def test_the_season_facts_come_from_the_describing_services_lookup(self):
         with _season() as lookup:
             arrived, = await arrival.describe(SETTINGS, [a_filing(season=2)])
-        for field in ("total", "cadence", "premiere", "finale", "started_airing"):
-            self.assertEqual(arrived.record[field], SEASON[field])
-        self.assertEqual(arrived.detail["total"], 10)
+        for field, value in SEASON.items():
+            self.assertEqual(arrived.detail[field], value, field)
         self.assertEqual(lookup.await_args.args[1]["season"], 2)
+
+    async def test_the_season_travels_beside_the_record_and_is_not_copied_onto_it(self):
+        """A record keeps no season facts (store.SEASON_FACTS): a copy would
+        be the answer at the moment of filing, and the season moves on."""
+        with _season():
+            arrived, = await arrival.describe(SETTINGS, [a_filing(season=2)])
+        for field in SEASON:
+            self.assertNotIn(field, arrived.record, field)
 
     async def test_a_failed_lookup_degrades_to_no_detail(self):
         with patch("app.distrakt.live.season_detail",
@@ -414,21 +422,32 @@ class WritingTheMissingPremiereTests(DistraktTestCase):
 
 CANON_IDS = {"tmdb": 1396, "trakt": 1396, "simkl": 42, "simkl_slug": "canon",
              "tvdb": 81189, "imdb": "tt0903747"}
-CANON = {"title": "Canonical Title", "network": "Canonical Net", **SEASON}
-
-
-async def _canonical_describe(settings, records, *, strict=False, order=None):
-    """`describe` as the one authority: whatever a path hands in, the
-    description comes back canonical. A path that writes anything else for a
-    description field has decided that field for itself."""
-    return [arrival.Arrival({**rec, **CANON, "ids": {**(rec.get("ids") or {}), **CANON_IDS}},
-                            dict(SEASON))
-            for rec in records]
+CANON = {"title": "Canonical Title", "network": "Canonical Net"}
+# Three answers about the season, each pointing a path that decides by it a
+# different way: one still to start (a premiere), one airing (kept up with) and
+# one over (caught up on).
+NOT_STARTED = {"total": 8, "cadence": "Mon", "premiere": "2026-12-07", "finale": None,
+               "started_airing": False, "finished_airing": False, "season_known": True}
+AIRING = {"total": 8, "cadence": "Mon", "premiere": "2026-09-07", "finale": "2026-10-26",
+          "started_airing": True, "finished_airing": False, "season_known": True}
 
 
 @contextmanager
-def _canonical():
-    with patch("app.distrakt.arrival.describe", _canonical_describe):
+def _canonical(season=None):
+    """`describe` as the one authority: whatever a path hands in, the
+    description comes back canonical, with `season` as the season's answer
+    beside it. A path that writes anything else for a description field has
+    decided that field for itself; one that files a kind the answer does not
+    point to has decided THAT for itself."""
+    answer = dict(season or SEASON)
+
+    async def _describe(settings, records, *, strict=False, order=None):
+        return [arrival.Arrival({**rec, **CANON,
+                                 "ids": {**(rec.get("ids") or {}), **CANON_IDS}},
+                                dict(answer))
+                for rec in records]
+
+    with patch("app.distrakt.arrival.describe", _describe):
         yield
 
 
@@ -439,10 +458,11 @@ class _FilesTheDescription:
             if field == "ids":
                 for name, value in CANON_IDS.items():
                     self.assertEqual(record["ids"].get(name), value, f"ids[{name}]")
-            elif field in ("started_airing", "finished_airing"):
-                self.assertEqual(bool(record.get(field)), bool(CANON[field]), field)
             else:
                 self.assertEqual(record.get(field), CANON[field], field)
+        # NOTHING OF THE SEASON IS FILED: the record keeps no copy of it.
+        for field in ("cadence", "premiere", "finale", "started_airing", "finished_airing"):
+            self.assertNotIn(field, record, field)
 
 
 class EveryPathOfItsOwnFilesTheDescriptionTests(_FilesTheDescription, DistraktTestCase):
@@ -451,36 +471,61 @@ class EveryPathOfItsOwnFilesTheDescriptionTests(_FilesTheDescription, DistraktTe
     FILING = {"media": Media.SHOW, "ids": {"tmdb": 1396, "trakt": 1396},
               "title": "What the path had", "season": 1, "network": ""}
 
-    async def test_the_calendar_import(self):
+    async def _import(self, season=None) -> dict:
         await store.save_month(self.user_id, store.new_month_doc("2026-09"))
-        with _canonical(), patch.object(calendar_import, "premiere_records",
-                                        AsyncMock(return_value=calendar_import.Premieres(
-                                            [dict(self.FILING)]))):
+        with _canonical(season), patch.object(
+                calendar_import, "premiere_records",
+                AsyncMock(return_value=calendar_import.Premieres([dict(self.FILING)]))):
             added = await calendar_import.import_premieres(
                 self.user_id, "2026-09", SETTINGS,
                 {calendar_import.candidate_ref(self.FILING)})
         self.assertEqual(added, 1)
-        doc = await store.load_month(self.user_id, "2026-09")
-        self.assert_filed_as_described(doc["shows"][0])
+        return (await store.load_month(self.user_id, "2026-09"))["shows"][0]
 
-    async def test_the_rollover(self):
+    async def _rollover(self, season=None) -> dict:
         progress = [{**self.FILING, "watched": 3}]
         port = AsyncMock()
         port.fetch_watched_progress = AsyncMock(return_value=progress)
-        with _canonical(), patch("app.distrakt.watch_history.tracker_ports",
-                                 AsyncMock(return_value=[("trakt", port)])):
+        with _canonical(season), patch("app.distrakt.watch_history.tracker_ports",
+                                       AsyncMock(return_value=[("trakt", port)])):
             got, = await rollover.history_records(self.user_id, SETTINGS, set())
-        self.assert_filed_as_described(got)
+        return got
 
-    async def test_the_backfill(self):
+    async def _backfill(self, season=None) -> dict:
         from tests.support import store_watches
         await store_watches(self.user_id, "show:tmdb:1396",
                             {1: {n: f"2026-01-{n + 10:02d}T20:00:00Z" for n in range(1, 11)}},
                             ids={"trakt": 1396})
-        with _canonical(), patch("app.distrakt.watch_history.tracker_ports",
-                                 AsyncMock(return_value=[("trakt", AsyncMock())])):
+        with _canonical(season), patch("app.distrakt.watch_history.tracker_ports",
+                                       AsyncMock(return_value=[("trakt", AsyncMock())])):
             found = await backfill.survey(self.user_id, SETTINGS, "2026-01")
-        self.assert_filed_as_described(found.offers[0].record)
+        return found.offers[0].record
+
+    async def test_the_calendar_import(self):
+        self.assert_filed_as_described(await self._import())
+
+    async def test_the_calendar_import_files_a_premiere_whatever_the_season_says(self):
+        """The calendar listed it as a premiere, which is the import's whole
+        statement: a season answer saying it has begun does not move it."""
+        filed = await self._import(SEASON)
+        self.assertEqual(filed["kind"], store.premiere_kind(1))
+
+    async def test_the_rollover(self):
+        self.assert_filed_as_described(await self._rollover())
+
+    async def test_the_rollover_lists_the_season_by_the_described_season(self):
+        for answer, kind in ((AIRING, store.RecordKind.KEEPUP),
+                             (SEASON, store.RecordKind.CATCHUP)):
+            with self.subTest(finished=answer["finished_airing"]):
+                self.assertEqual((await self._rollover(answer))["kind"], kind)
+
+    async def test_the_backfill(self):
+        self.assert_filed_as_described(await self._backfill())
+
+    async def test_the_backfill_completes_by_the_described_seasons_total(self):
+        filed = await self._backfill(SEASON)
+        self.assertEqual((filed["kind"], filed["total"]),
+                         (store.RecordKind.COMPLETED, SEASON["total"]))
 
 
 class EveryRouteFilesTheDescriptionTests(_FilesTheDescription, _RosterAddCase):
@@ -493,19 +538,61 @@ class EveryRouteFilesTheDescriptionTests(_FilesTheDescription, _RosterAddCase):
         self.assertEqual(resp.status_code, 200, resp.text[:300])
         self.assert_filed_as_described(self._row())
 
+    def test_a_season_the_answer_says_has_started_is_listed(self):
+        with _canonical(AIRING):
+            resp = self._search_add(detail=AIRING)
+        self.assertEqual(resp.status_code, 200, resp.text[:300])
+        self.assertEqual(self._row()["kind"], store.RecordKind.KEEPUP)
+        self.assertIsNone(self._premiere())
+
+    def test_a_season_the_answer_says_has_not_started_is_a_premiere(self):
+        with _canonical(NOT_STARTED):
+            resp = self._search_add(detail=NOT_STARTED)
+        self.assertEqual(resp.status_code, 200, resp.text[:300])
+        self.assert_filed_as_described(self._premiere())
+        self.assertIsNone(self._row())
+
+    def test_a_season_nothing_knows_is_listed_and_files_no_premiere(self):
+        """A premiere record is the month's for good — a wrong one stays in its
+        first notice — so a lookup that is NOT KNOWN (no service could be asked)
+        lists the season instead, which a later load that knows corrects."""
+        not_known = {"season": 1, "total": 0, "air_dates": [], **live.NOT_KNOWN}
+        with _canonical(not_known):
+            resp = self._search_add(detail=not_known)
+        self.assertEqual(resp.status_code, 200, resp.text[:300])
+        self.assertIsNone(self._premiere())
+        self.assertIsNotNone(self._row())
+
     def test_the_prompt(self):
         with _canonical():
             resp = self._prompt_add()
         self.assertEqual(resp.status_code, 200, resp.text[:300])
         self.assert_filed_as_described(self._row())
 
+    def test_the_prompt_lists_the_season_by_the_described_season(self):
+        for answer, kind in ((AIRING, store.RecordKind.KEEPUP),
+                             (SEASON, store.RecordKind.CATCHUP)):
+            with self.subTest(finished=answer["finished_airing"]):
+                asyncio.run(store.remove_user_record(self.user_id, KEY, 1))
+                with _canonical(answer):
+                    resp = self._prompt_add(detail=answer)
+                self.assertEqual(resp.status_code, 200, resp.text[:300])
+                self.assertEqual(self._row()["kind"], kind)
+
     def test_a_finished_season_stated_by_hand(self):
         with _canonical(), self._services(), self._picked():
             resp = self.client.post("/api/distrakt/add-completed?year=2020&month=1",
                                     json={"q": "breaking bad", "i": 0, "season": 1})
         self.assertEqual(resp.status_code, 200, resp.text[:300])
-        self.assert_filed_as_described(asyncio.run(store.find_month_record(
-            self.user_id, "2020-01", store.RecordKind.COMPLETED, KEY, 1)))
+        filed = asyncio.run(store.find_month_record(
+            self.user_id, "2020-01", store.RecordKind.COMPLETED, KEY, 1))
+        self.assert_filed_as_described(filed)
+        # Completed at the described season's total, every episode watched.
+        self.assertEqual((filed["watched"], filed["total"]), (SEASON["total"],) * 2)
+
+    def _premiere(self):
+        return asyncio.run(store.find_month_record(
+            self.user_id, "2026-09", store.premiere_kind(1), KEY, 1))
 
 
 class OnlyAHandAddWritesTheCalendarTests(_RosterAddCase):
@@ -541,3 +628,6 @@ class TheBulkPathsWriteNoCalendarTests(DistraktTestCase):
 
     FILING = EveryPathOfItsOwnFilesTheDescriptionTests.FILING
     assert_filed_as_described = _FilesTheDescription.assert_filed_as_described
+    _import = EveryPathOfItsOwnFilesTheDescriptionTests._import
+    _rollover = EveryPathOfItsOwnFilesTheDescriptionTests._rollover
+    _backfill = EveryPathOfItsOwnFilesTheDescriptionTests._backfill

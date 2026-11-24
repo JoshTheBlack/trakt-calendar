@@ -579,12 +579,6 @@ _RATINGS: dict[str, RatingsSource | None] = {
 }
 
 
-def has_ratings(service: str) -> bool:
-    """Whether `service` keeps ratings this app reads. Raises KeyError for a
-    name the table does not hold — the table is the registry's, whole."""
-    return _RATINGS[service] is not None
-
-
 async def ratings_services(user_id: int) -> list[tuple[str, str]]:
     """(service, label) for every service this viewer has LINKED that keeps
     ratings, in the declared order — what the seed control offers, one press
@@ -606,11 +600,3 @@ async def ratings_source(user_id: int, service: str) -> RatingsSource:
     if source is None or str(service) not in offered:
         raise UnknownRatingsService(f"There are no {service or 'such'} ratings to seed from.")
     return source
-
-
-async def ratings_available(user_id: int) -> bool:
-    """Whether to OFFER a ratings seed at all. False hides the action rather
-    than showing one that fails: an account with no linked service that keeps
-    ratings has nothing to seed from, and a disabled button it can never enable
-    is just noise."""
-    return bool(await ratings_services(user_id))

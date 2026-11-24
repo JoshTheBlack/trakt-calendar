@@ -86,7 +86,6 @@ SCALAR_FIELDS = (
 # the other service stands behind. It is a statement about one listing, not a
 # fact about the title.
 SOURCE_FIELD = "source"
-SOURCE_CARRIES = ("id", "detail_url", "anime_type")
 
 # THE EPISODE COORDINATE, RESOLVED AS ONE THING. `season`, `episode_number` and
 # the `episode_label` derived from them are a single answer, and the reason they
@@ -96,7 +95,6 @@ SOURCE_CARRIES = ("id", "detail_url", "anime_type")
 # separately would pair one source's season with another's episode number; taking
 # the label separately would print a label from one coordinate beside another.
 COORDINATE_FIELD = "coordinate"
-COORDINATE_FIELDS = ("season", "episode_number", "episode_label")
 
 # WHEN IT AIRS — `air_ts` and the flag saying whether that instant is really an
 # instant, resolved as one by `resolve_airing`. One unit because `date_only`

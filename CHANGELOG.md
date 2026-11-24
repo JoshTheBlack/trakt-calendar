@@ -4,6 +4,10 @@ All notable changes to this project are documented here. Format loosely follows 
 
 ## 🏷️ [1.3.1] - UNRELEASED
 
+### ⚠️ Upgrading
+- 🗄️ **Start 1.3.0 once before upgrading, and back up `data/app.db` first.** This release's first start drops the old copies of each title's name that 1.3.0 moves into the title store on its own first start — the app refuses to start on a database 1.3.0 never ran on, and drops nothing. The drop can't be undone.
+- 🧽 **Optional, once: give the dropped space back to the disk.** The file keeps its size after the drop and reuses the space as it grows. To shrink it now — about 47 MB off a 250 MB database, in about 3 seconds — stop the app after its first 1.3.1 start, back up `data/app.db`, and run from the folder holding `data/`: `python -c "import sqlite3; sqlite3.connect('data/app.db').execute('VACUUM')"`
+
 ### Added
 - 🔗 **Unlinking a service can also delete the watch history read from it**, after a second "are you sure?". Left unticked, the history stays — and unlinking stops every call to the service either way.
 
@@ -17,10 +21,16 @@ All notable changes to this project are documented here. Format loosely follows 
 ### 🥚
 - Letting something go no longer has it ask, on a fresh look, about what you'd watched before you did.
 - When a list elsewhere is full, what didn't fit is tried again each day, so making room is enough.
-- Everything you've watched is now kept close at hand, caught up as you wander about, and is what it counts from — readable again from scratch whenever you like, with a little running commentary while it reads. A film you add yourself is yours rather than borrowed from elsewhere, taking one off a month only takes it off that month, and a backup carries just what nothing else could give back. Any title you've watched now shows it wherever you look closer — how many times, and on which days, and one you added yourself can be taken back from there — while a calendar you share still shows only which episodes. A history from a service you've left can be let go of, and one from a newly linked account waits for you to say it replaces the old.
+- Everything you've watched is now kept close at hand, caught up as you wander about, and is what it counts from — readable again from scratch whenever you like, with a little running commentary while it reads. A film you add yourself is yours rather than borrowed from elsewhere, taking one off a month only takes it off that month, and a backup carries just what nothing else could give back. Any title you've watched now shows it wherever you look closer — how many times, and on which days — while a calendar you share still shows only which episodes. A history from a service you've left can be let go of, and one from a newly linked account waits for you to say it replaces the old.
 - An evening's watching is dated that evening everywhere, rather than the next morning in some places.
 - Something is finished the day you'd seen all of it — watching a bit again later no longer moves it — and when you pick it up again you're shown each time through to choose from, rather than a date to type; an episode seen again on the way through doesn't count as starting over. One evening noted twice — or noted by two places at different hours — now counts once, while different days add up wherever they were noted.
 - A month gone by is filled in from what you watched in it, one month at a time and from the month itself: what it would gain is listed first — new, replacing, or seen through again — and only what you tick is kept. A film it can't name yet names itself while you look.
+- You can say you watched something yourself, with no other account needed — an episode, every one up to it you haven't seen, the next one straight from your list, or a film — and say when: just now, the day it aired, a day you don't remember, a moment you pick, or between two things you watched. And take it back: that press at once, any one viewing, or all of a season's after being asked.
+- A past month's first notice shows what is known about each premiere today, rather than what was known when the month ended — and something that can't be looked up for a moment stays exactly where it was, marked as not known, instead of being moved.
+- Everything you've watched is read once more from scratch after the upgrade, and nothing is decided from half of it: until it's done, the month shows what it had, and how the reading is going.
+
+### Under the hood
+- 🧹 The tables and columns earlier releases kept only as copies are gone — about 36 MB of a 250 MB database, reused as it grows.
 
 ## 🏷️ [1.3.0] - 2026-11-11
 

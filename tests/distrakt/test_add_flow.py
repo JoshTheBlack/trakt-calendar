@@ -35,7 +35,7 @@ from app import cache, distrakt as distrakt_store
 from app.distrakt import watch_history
 from app.config import Settings
 from app.providers import title_search
-from app.providers.base import ItemKey, Media
+from app.providers.base import Media
 from app.providers.trakt import detail as trakt_detail
 from tests.support import AppTestCase, ORIGIN
 

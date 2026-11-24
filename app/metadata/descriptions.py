@@ -1216,8 +1216,9 @@ def plan_failures(conn: db.Connection,
     `prepare`.
 
     ON THE GROUPS IT WAS FOR (`service_rows`): the title's own for the title,
-    the season's for a season, so a view leaves them alone for a while
-    (app/metadata/refresh.py's backoff), each failure counted.
+    the season's for a season — a bare one made where the service has none of
+    that season (`_season_failures_sql`) — so a view leaves them alone for a
+    while (app/metadata/refresh.py's backoff), each failure counted.
 
     AND WHERE THE SERVICE HAS NO GROUP FOR THE TITLE, A BARE ONE CARRIES IT —
     filed under the title's key, described by nothing, as `_title_rows` makes
@@ -1266,6 +1267,29 @@ def plan_failures(conn: db.Connection,
     return Failures(planner.plan(), titles, seasons, by_source, keyed, created, now)
 
 
+def _season_failures_sql(source: str) -> str:
+    """Count each failure in `:rows` — [title key, season] pairs, a pair once per
+    failure — on `source`'s group of that season, at `:now`.
+
+    WHERE THE SERVICE HAS NO GROUP OF THE SEASON, A BARE ONE CARRIES IT, as a
+    bare title group does (`plan_failures`): its clock and its failure, and the
+    schema's empties for every word — a group no reader counts as describing the
+    season (`season_described`) or listing it (`_LISTED`). Marking only groups
+    that already existed recorded nothing for a season the service had never
+    listed, so its backoff never held and every view queued it again
+    (refresh's `_backed_off` reads these two columns)."""
+    return (f"INSERT INTO {tables.SEASONS} (title_key, season, {source}_fetched_at, "
+            f"{source}_failed_at, {source}_fail_count) "
+            "SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), :now, :now, "
+            "COUNT(*) FROM json_each(:rows) WHERE true GROUP BY 1, 2 "
+            "ON CONFLICT(title_key, season) DO UPDATE SET "
+            f"{source}_fetched_at = COALESCE({tables.SEASONS}.{source}_fetched_at, "
+            f"excluded.{source}_fetched_at), "
+            f"{source}_failed_at = excluded.{source}_failed_at, "
+            f"{source}_fail_count = COALESCE({tables.SEASONS}.{source}_fail_count, 0) "
+            f"+ excluded.{source}_fail_count")
+
+
 def mark_failures(conn: db.Connection, planned: Failures) -> None:
     """Write what `plan_failures` decided, inside the caller's transaction — a
     statement per service and kind, each failure counted once per group it
@@ -1281,16 +1305,8 @@ def mark_failures(conn: db.Connection, planned: Failures) -> None:
             f"WHERE {tables.TITLES}.title_key = f.title_key AND {tables.TITLES}.{source}_id IS NOT NULL",
             {"now": planned.now, "rows": json.dumps(marked)})
     for source, marked in planned.seasons.items():
-        conn.execute(
-            f"UPDATE {tables.SEASONS} SET {source}_failed_at = :now, "
-            f"{source}_fail_count = {source}_fail_count + f.times "
-            "FROM (SELECT json_extract(value, '$[0]') AS title_key, "
-            "json_extract(value, '$[1]') AS season, COUNT(*) AS times "
-            "FROM json_each(:rows) GROUP BY 1, 2) f "
-            f"WHERE {tables.SEASONS}.title_key = f.title_key "
-            f"AND {tables.SEASONS}.season = f.season "
-            f"AND {tables.SEASONS}.{source}_fetched_at IS NOT NULL",
-            {"now": planned.now, "rows": json.dumps(marked)})
+        conn.execute(_season_failures_sql(source),
+                     {"now": planned.now, "rows": json.dumps(marked)})
     for source, values in planned.bare.items():
         conn.execute(_bare_sql(source), {
             "rows": json.dumps(values), "now": planned.now,

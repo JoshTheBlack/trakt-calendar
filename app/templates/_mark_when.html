@@ -1,0 +1,42 @@
+{# THE CONTROL EVERY MARK IS MADE FROM — an episode's mark and its catch-up in a
+   details panel, a tracker row's next episode, a film's mark — one macro with a
+   parameter, so the four are one control and the "when?" they ask is one popup
+   (_mark_when_popup.html, which every one of them fetches).
+
+   A BUTTON WITH A POPOVER OF ITS OWN, EMPTY UNTIL FIRST PRESSED (the rankings
+   board's season button is the shape): `popovertarget` opens it — the browser's
+   own light dismiss and Escape — and the same press asks for its contents
+   `click once` into it. A popover shared by a list would make "which button
+   opened it" the browser's question, which is the mistake that shape replaced.
+   The request is on the button and on no ancestor of the popup's form, because
+   htmx's attribute inheritance is on (static/js/boost.js).
+
+   `target` names what is marked, by REFERENCE only — the title store's key, and
+   a season and episode (a catch-up adds `upto`) — and `on` where the answer
+   lands: `panel` (the block the control sits in) or `row` (the tracker's month).
+   Nothing the mark is filed by comes from here: the server reads the title, its
+   ids and its air dates back from the store.
+
+   `room` IS THE POPOVER ITSELF, drawn apart from the button where the button
+   sits inside something that opens a details panel on a click (a tracker row): a
+   click in a popover's padding would bubble to the row and open the panel, so
+   the row draws the room after itself (`next .mark-when` finds it forward in the
+   document). Everywhere else `control` draws both. #}
+
+{% macro _id(target, on) -%}
+mw-{{ on }}-{{ target.key | replace(':', '-') }}-{{ target.get('season', 'f') }}-{{ target.get('number', 'f') }}{{ '-u' if target.get('upto') }}
+{%- endmacro %}
+
+{% macro room(target, on) -%}
+<div class="mark-when" id="{{ _id(target, on) }}" popover></div>
+{%- endmacro %}
+
+{% macro control(target, on, label, title, query='', cls='', with_room=true) -%}
+{%- set address = '/distrakt/fragments/mark-when' ~ (query ~ '&' if query else '?')
+                  ~ (dict(target, on=on) | urlencode) -%}
+<button type="button" class="mark-act{{ ' ' ~ cls if cls }}" title="{{ title }}" aria-label="{{ title }}"
+        popovertarget="{{ _id(target, on) }}"
+        hx-get="{{ address }}" hx-trigger="click once"
+        hx-target="next .mark-when" hx-swap="innerHTML">{{ label }}</button>
+{%- if with_room %}{{ room(target, on) }}{% endif %}
+{%- endmacro %}

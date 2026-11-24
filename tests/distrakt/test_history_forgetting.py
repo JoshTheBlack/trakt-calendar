@@ -2,8 +2,8 @@
 deleting a source's stored history, stopping, relinking and a changed account.
 
 WHAT HOLDS:
-  - a forget deletes ONE source's plays and its pass row, cursor and old record,
-    and nothing of any other source — the app's own plays included;
+  - a forget deletes ONE source's plays and its pass row, and nothing of any
+    other source — the app's own plays included;
   - it deletes in bounded turns of one statement each, the same however many plays,
     and its last turn is a fixed count;
   - cut short, it leaves the rest and running it again finishes;
@@ -20,7 +20,6 @@ No network: the ports are doubles.
 from __future__ import annotations
 
 import asyncio
-import json
 from unittest.mock import patch
 
 from app import auth, db
@@ -55,32 +54,11 @@ class ForgettingOneSourceTests(ForgettingTestCase):
         await store_watches(self.user_id, "show:tmdb:900", {1: {1: "2026-01-02"}}, "simkl",
                             ids={"simkl": "55"})
         await store_watches(self.user_id, "show:tmdb:901", {1: {1: "2026-01-03"}}, "local")
-        for source in ("trakt", "simkl"):
-            for table, columns in (("distrakt_show_progress", "media, match_source, match_id, "
-                                    "season, watched_episodes_json"),
-                                   ("distrakt_movie_watches", "media, match_source, match_id, "
-                                    "watched_at")):
-                values = ("'show', 'tmdb', '1', 1, '{}'" if table == "distrakt_show_progress"
-                          else "'movie', 'tmdb', '2', '2026-01-01'")
-                await db.execute(f"INSERT INTO {table} (user_id, source, {columns}) "
-                                 f"VALUES (?, ?, {values})", (self.user_id, source))
-        await db.execute("INSERT INTO distrakt_watch_state (user_id, cursors_json) VALUES (?, ?)",
-                         (self.user_id, json.dumps({"trakt": "2026-05-01", "simkl": "2026-05-02"})))
-
-    async def old_rows(self, table: str) -> dict[str, int]:
-        return {row["source"]: row["n"] for row in await db.fetch_all(
-            f"SELECT source, COUNT(*) AS n FROM {table} WHERE user_id = ? GROUP BY source",
-            (self.user_id,))}
 
     async def test_it_takes_one_source_and_nothing_of_any_other(self):
         self.assertEqual(await history_forgetting.forget(self.user_id, "trakt"), 5)
         self.assertEqual([await self.count(s) for s in ("trakt", "simkl", "local")], [0, 1, 1])
         self.assertEqual(set(await history_passes.sweeps(self.user_id)), {"simkl"})
-        for table in ("distrakt_show_progress", "distrakt_movie_watches"):
-            self.assertEqual(await self.old_rows(table), {"simkl": 1}, table)
-        cursors = await db.fetch_value("SELECT cursors_json FROM distrakt_watch_state "
-                                       "WHERE user_id = ?", (self.user_id,))
-        self.assertEqual(json.loads(cursors), {"simkl": "2026-05-02"})
 
     async def test_a_source_left_with_no_row_reads_nothing_of_what_it_held(self):
         await history_forgetting.forget(self.user_id, "trakt")
@@ -107,8 +85,8 @@ class AForgetsTurnsTests(ForgettingTestCase):
 
     async def test_a_turn_is_one_statement_however_many_plays(self):
         few, many = await self.forget_counted(7), await self.forget_counted(95)
-        self.assertEqual((few[:-1], few[-1]), ([1], 4))
-        self.assertEqual((many[:-1], many[-1]), ([1] * 10, 4))
+        self.assertEqual((few[:-1], few[-1]), ([1], 1))
+        self.assertEqual((many[:-1], many[-1]), ([1] * 10, 1))
 
     async def test_cut_short_it_leaves_the_rest_and_running_again_finishes(self):
         await plays.upsert(self.user_id, "trakt",

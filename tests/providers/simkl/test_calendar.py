@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import unittest
 from datetime import date, datetime, timezone
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 from app import cache, db
 from app.endpoints import get_endpoint

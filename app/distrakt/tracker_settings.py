@@ -156,15 +156,27 @@ class Panel:
 
 
 def _entries(names) -> list[dict]:
+    """Catalogues as the dialog lists them, each by its service's own label."""
     return [{"source": name, "label": providers.registered()[name].label} for name in names]
 
 
-def _linked_trackers(linked: set[str]) -> list[str]:
-    """The tracker services this account has linked, in declared order. Only
-    these are offered in the "which decides" list: the choice is between services
-    that actually answer, and a service with no identity here decides nothing."""
-    return [str(source) for source in providers.registered()
-            if str(source) in providers.tracker_sources() and str(source) in linked]
+def _history_entries(names) -> list[dict]:
+    """History sources as the dialog lists them, each by the label its history
+    goes by (providers.history_source) — which names the app's own history too,
+    where a service's label would refuse it."""
+    return [{"source": name, "label": providers.history_source(name).label} for name in names]
+
+
+def _deciding(linked: set[str], local_counts: bool) -> list[str]:
+    """The history sources offered in the "which decides" list, in declared
+    order: the tracker services this account has linked, and the app's own
+    history where it counts for the account (watch_history.history_sources).
+    The choice is between sources that actually answer — a service with no
+    identity here decides nothing, and the app's own plays decide only where
+    they are counted."""
+    services = [str(source) for source in providers.registered()
+                if str(source) in providers.tracker_sources() and str(source) in linked]
+    return [*services, providers.LOCAL_HISTORY] if local_counts else services
 
 
 def _askable_catalogues(settings) -> list[str]:
@@ -178,11 +190,13 @@ def _askable_catalogues(settings) -> list[str]:
 
 def build(prefs: source_prefs.SourcePrefs, linked: set[str], settings, *,
           withheld: frozenset[str] = frozenset(),
-          forgettable: list[tuple[str, int]] = ()) -> Panel:
+          forgettable: list[tuple[str, int]] = (),
+          local_counts: bool = False) -> Panel:
     """The dialog's context from the account's preferences, the services it has
     linked, the settings its catalogues are asked under, the linked services
-    withheld until the Replace question is answered (history_passes.withheld)
-    and the unlinked ones still holding plays (history_forgetting.forgettable).
+    withheld until the Replace question is answered (history_passes.withheld),
+    the unlinked ones still holding plays (history_forgetting.forgettable) and
+    whether the app's own history counts for the account (`local_counts`).
 
     EACH LIST IS ORDERED THROUGH THE FUNCTION THAT ACTS ON IT
     (`SourcePrefs.tracker_order`, `totals_order`) rather than by reading the
@@ -197,12 +211,13 @@ def build(prefs: source_prefs.SourcePrefs, linked: set[str], settings, *,
     CONTRIBUTED — that fact is the tracker's own watch state, and a switch over a
     service that contributed nothing simply does nothing.
     """
-    trackers = _linked_trackers(linked)
+    trackers = _deciding(linked, local_counts)
     catalogues = _askable_catalogues(settings)
     return Panel(
         prefs=prefs,
         orders={
-            "tracker_order": _entries(prefs.tracker_order(trackers)) if len(trackers) > 1 else [],
+            "tracker_order": (_history_entries(prefs.tracker_order(trackers))
+                              if len(trackers) > 1 else []),
             "season_totals": (_entries(prefs.totals_order(catalogues))
                               if len(catalogues) > 1 else []),
         },
@@ -212,9 +227,9 @@ def build(prefs: source_prefs.SourcePrefs, linked: set[str], settings, *,
             for source, provider in providers.registered().items()
             if str(source) in providers.tracker_sources()
         ],
-        rereadable=_entries(name for name, source in providers.history_sources().items()
-                            if source.declared.has_remote_pass and name in linked
-                            and name not in withheld),
+        rereadable=_history_entries(name for name, source in providers.history_sources().items()
+                                    if source.declared.has_remote_pass and name in linked
+                                    and name not in withheld),
         forgettable=[{"source": source, "label": providers.history_sources()[source].label,
                       "count": count} for source, count in forgettable],
     )
@@ -238,9 +253,11 @@ def reread_sentence(started: list[str], busy: list[str]) -> str:
 async def load(user_id: int, settings) -> Panel:
     """The dialog's context for `user_id`, from what is stored now."""
     linked = {row["provider"] for row in await auth.list_identities(user_id)}
+    counting = await watch_history.history_sources(settings, user_id)
     panel = build(await source_prefs.load(user_id), linked, settings,
                   withheld=await history_passes.withheld(user_id),
-                  forgettable=await history_forgetting.forgettable(user_id, linked))
+                  forgettable=await history_forgetting.forgettable(user_id, linked),
+                  local_counts=providers.LOCAL_HISTORY in counting)
     return dataclasses.replace(panel, progress=reading_now(user_id, settings))
 
 

@@ -10,9 +10,10 @@ than as a group, so a gap names the exact endpoint.
 
 Four actors run against every route:
   - signed out
-  - distrakt-approved but with NO linked Trakt identity (nothing to read)
   - Trakt-linked and calendar-approved but NOT distrakt-approved
-  - distrakt-approved AND Trakt-linked — the only one admitted
+  - distrakt-approved AND Trakt-linked — admitted
+  - distrakt-approved with NO linked service — admitted too: the gate is the
+    grant alone, and what such a viewer marks watched here is their history
 
 No network: the app-wide Trakt credentials are left unset for the gating pass,
 so admitted requests take their existing "not configured" paths, and the token
@@ -35,8 +36,7 @@ from app.auth import viewer as auth_viewer
 from app.calendar import share_code, share_links
 from app.config import Settings
 from tests.support import save_settings
-from app.main import app
-from tests.support import AppTestCase, ORIGIN, tracker_month
+from tests.support import AppTestCase, ORIGIN, mark_swept, tracker_month
 
 # The tracker's read-only endpoints and its page. Enumerated one by one rather
 # than discovered from the router: a route that silently loses its declaration
@@ -131,9 +131,11 @@ class DistraktTestCase(AppTestCase):
 
     def tracker_user(self, username: str = "tracker", token: str = "USER-OWN-TOKEN") -> int:
         """The one actor who is allowed in: approved for the tracker and holding
-        a Trakt identity for it to read through."""
+        a Trakt identity for it to read through, its history read once already —
+        a month is decided only from a history whose first read has finished."""
         user_id = self._make_user(username, calendar_approved=True, distrakt_approved=True)
         self._link_trakt(user_id, provider_user_id=1000 + user_id, access_token=token)
+        asyncio.run(mark_swept(user_id, "trakt"))
         return user_id
 
 
@@ -159,13 +161,6 @@ class RefusedActorTests(DistraktTestCase):
         self.sign_out()
         self._assert_all_refused(401, "login_required")
 
-    def test_approval_without_a_linked_trakt_account_reaches_nothing(self):
-        """Approval alone is not enough: the tracker reads this person's own Trakt
-        history, and an account with no link has nothing for it to read."""
-        user_id = self._make_user("unlinked", calendar_approved=True, distrakt_approved=True)
-        self.sign_in_as(user_id)
-        self._assert_all_refused(403, "trakt_link_required")
-
     def test_a_linked_unapproved_account_reaches_nothing(self):
         """The mirror case: a fully linked, calendar-approved account that was
         never granted tracker access."""
@@ -174,14 +169,14 @@ class RefusedActorTests(DistraktTestCase):
         self.sign_in_as(user_id)
         self._assert_all_refused(403, "distrakt_not_approved")
 
-    def test_a_plex_link_does_not_stand_in_for_a_trakt_one(self):
-        """Plex proves control of a Plex account and says nothing about Trakt, so
-        it cannot satisfy the half of the gate that exists to find a token."""
-        user_id = self._make_user("plexonly", calendar_approved=True, distrakt_approved=True)
+    def test_a_link_without_the_grant_reaches_nothing_whatever_it_links(self):
+        """No link stands in for the grant: a Plex link, a Trakt one, both."""
+        user_id = self._make_user("plexonly", calendar_approved=True)
         asyncio.run(db.run(lambda conn: auth.insert_linked_identity(
             conn, user_id=user_id, provider="plex", provider_user_id=77, access_token="plex-tok")))
+        self._link_trakt(user_id, provider_user_id=78, access_token="t")
         self.sign_in_as(user_id)
-        self._assert_all_refused(403, "trakt_link_required")
+        self._assert_all_refused(403, "distrakt_not_approved")
 
     def test_an_admin_without_the_grant_reaches_nothing(self):
         """Being an administrator is not the tracker grant. The two are separate
@@ -198,6 +193,23 @@ class AdmittedActorTests(DistraktTestCase):
 
     def test_an_approved_and_linked_user_is_admitted_everywhere(self):
         self.sign_in_as(self.tracker_user())
+        for path in DISTRAKT_GETS:
+            with self.subTest(method="GET", path=path):
+                resp = self.client.get(path)
+                self.assertNotIn(resp.status_code, (401, 403), f"{path} refused an admitted user")
+        for path in DISTRAKT_POSTS:
+            with self.subTest(method="POST", path=path):
+                resp = self.client.post(path, json={})
+                self.assertNotIn(resp.status_code, (401, 403), f"{path} refused an admitted user")
+
+    def test_an_approved_account_with_no_linked_service_is_admitted_everywhere(self):
+        """The grant alone: an account that signed in with a password and linked
+        nothing has a tracker of what it marks here — and a Plex link, which keeps
+        no watch history, changes nothing either way."""
+        user_id = self._make_user("unlinked", calendar_approved=True, distrakt_approved=True)
+        asyncio.run(db.run(lambda conn: auth.insert_linked_identity(
+            conn, user_id=user_id, provider="plex", provider_user_id=77, access_token="plex-tok")))
+        self.sign_in_as(user_id)
         for path in DISTRAKT_GETS:
             with self.subTest(method="GET", path=path):
                 resp = self.client.get(path)
@@ -260,9 +272,21 @@ class RequestingUsersTokenTests(DistraktTestCase):
             trakt_refresh_token="APP-WIDE-REFRESH",
         ))
 
+    # THE MONTH UNDER WAY, because it is the month a read asks the services
+    # about: a month that is over draws from its own records and the title
+    # store, and its freeze asks nothing about its premieres.
+    THIS_MONTH = date.today()
+
+    def _month_key(self) -> str:
+        return f"{self.THIS_MONTH.year}-{self.THIS_MONTH.month:02d}"
+
+    def _month_url(self) -> str:
+        return (f"/distrakt/fragments/month?year={self.THIS_MONTH.year}"
+                f"&month={self.THIS_MONTH.month}")
+
     def test_every_trakt_call_a_month_read_makes_carries_the_users_token(self):
         user_id = self.tracker_user(token="USER-A-TOKEN")
-        asyncio.run(distrakt_routes.distrakt_store.add_month_record(user_id, "2026-07", {
+        asyncio.run(distrakt_routes.distrakt_store.add_month_record(user_id, self._month_key(), {
             "ids": {"trakt": 7, "tmdb": 1, "slug": "show"}, "season": 2, "title": "Show",
             "network": "HBO", "media": "show",
             "kind": distrakt_routes.distrakt_store.RecordKind.SEASON_PREMIERE,
@@ -270,7 +294,7 @@ class RequestingUsersTokenTests(DistraktTestCase):
         recorder = RecordingClient()
         self.sign_in_as(user_id)
         with patch("app.providers.trakt.transport.shared_client", return_value=recorder):
-            resp = self.client.get("/distrakt/fragments/month?year=2026&month=7")
+            resp = self.client.get(self._month_url())
         self.assertEqual(resp.status_code, 200)
         self.assertTrue(recorder.authorizations, "the month read made no Trakt call to inspect")
         self.assertEqual(set(recorder.authorizations), {"Bearer USER-A-TOKEN"})
@@ -279,9 +303,12 @@ class RequestingUsersTokenTests(DistraktTestCase):
     def test_two_users_reading_the_same_month_each_use_their_own(self):
         first = self.tracker_user("first", token="FIRST-TOKEN")
         second = self.tracker_user("second", token="SECOND-TOKEN")
-        for user_id in (first, second):
-            asyncio.run(distrakt_routes.distrakt_store.add_month_record(user_id, "2026-07", {
-                "ids": {"trakt": 7, "tmdb": 1, "slug": "show"}, "season": 2, "title": "Show",
+        # A TITLE EACH, because a season one read describes is kept in the title
+        # store, and the second read of the same title would ask nobody.
+        for number, user_id in enumerate((first, second), start=1):
+            asyncio.run(distrakt_routes.distrakt_store.add_month_record(user_id, self._month_key(), {
+                "ids": {"trakt": 6 + number, "tmdb": number, "slug": f"show-{number}"},
+                "season": 2, "title": "Show",
                 "network": "HBO", "media": "show",
                 "kind": distrakt_routes.distrakt_store.RecordKind.SEASON_PREMIERE,
             }))
@@ -291,7 +318,7 @@ class RequestingUsersTokenTests(DistraktTestCase):
             recorder = RecordingClient()
             self.sign_in_as(user_id)
             with patch("app.providers.trakt.transport.shared_client", return_value=recorder):
-                self.client.get("/distrakt/fragments/month?year=2026&month=7")
+                self.client.get(self._month_url())
             seen[name] = set(recorder.authorizations)
 
         self.assertEqual(seen["first"], {"Bearer FIRST-TOKEN"})
@@ -382,11 +409,11 @@ class EasterEggFlagTests(DistraktTestCase):
         self.sign_in_as(self._make_user("plain", calendar_approved=True))
         self.assertFalse(self._reveal_offered())
 
-    def test_approval_without_a_trakt_link_is_still_false(self):
-        """The flag mirrors the real gate, both halves of it — otherwise the
-        easter egg would send someone to a page that refuses them."""
+    def test_approval_without_a_linked_service_is_true(self):
+        """The flag mirrors the real gate, which is the grant alone — a reveal
+        that asked for a link would hide a tracker the account can open."""
         self.sign_in_as(self._make_user("unlinked", calendar_approved=True, distrakt_approved=True))
-        self.assertFalse(self._reveal_offered())
+        self.assertTrue(self._reveal_offered())
 
     def test_a_link_without_approval_is_still_false(self):
         user_id = self._make_user("linked", calendar_approved=True)

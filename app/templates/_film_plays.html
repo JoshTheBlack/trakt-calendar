@@ -1,4 +1,5 @@
-{# The answer to removing one of the app's own plays of a film: the film's block
-   of whichever details panel asked, drawn by the macro the panel drew it with. #}
+{# The answer to marking a film, or to taking one of the app's own plays of it
+   back: the film's block of whichever details panel asked, drawn by the macro the
+   panel drew it with, with what the press did (`notice`) inside it. #}
 {% import '_plays.html' as playlist %}
-{{- playlist.film_watched(plays) -}}
+{{- playlist.film_watched(plays, notice if notice is defined else none) -}}

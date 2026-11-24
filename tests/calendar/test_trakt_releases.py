@@ -13,7 +13,6 @@ bounded drain — no network anywhere; the transport is patched at its own modul
 """
 from __future__ import annotations
 
-import asyncio
 import unittest
 from unittest.mock import AsyncMock, patch
 

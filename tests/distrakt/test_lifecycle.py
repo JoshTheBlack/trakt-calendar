@@ -23,8 +23,9 @@ import unittest
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
-from app import clock, db, distrakt
-from app.distrakt import lifecycle, store, watch_history
+from app import clock, db
+from app.config import Settings
+from app.distrakt import discord_fmt, lifecycle, live, store, watch_history
 from app.providers.base import ItemKey
 
 from tests.support import migrated_db
@@ -53,6 +54,8 @@ def _show(tid: int, season: int = 1, *, kind=None, watched: int = 0, total: int 
         "network": "Net", "watched": watched, "total": total, "cadence": cadence,
         "premiere": "1/6", "finale": "3/1" if finished else None,
         "started_airing": started, "finished_airing": finished,
+        # A live pass's answer, so told it is known (discord_fmt.season_known).
+        discord_fmt.SEASON_KNOWN: True,
     }
     if kind is not None:
         show["kind"] = str(kind)
@@ -237,19 +240,177 @@ class APremiereThatStartsAiringTests(LifecycleTestCase):
         self.assertEqual([s["key"] for s in shape.listed], [str(_key(5))])
         self.assertEqual(await self.month_kinds(self.this_month), {})
 
-    async def test_a_revised_episode_count_corrects_the_premiere_record(self):
-        """A premiere record carries no viewer progress, which is exactly what
-        makes the catalogue half of it safe to correct for ever."""
+    async def test_a_load_writes_nothing_onto_the_premiere_record(self):
+        """What a premiere's season turned out to be is the title store's, laid
+        on as the month is drawn: a load whose answer differs from what the
+        record was filed with leaves the record exactly as it was."""
         await self._announce(3)
-        await lifecycle.advance(
+        before, = await store.month_records(self.user_id, self.this_month)
+        shape = await lifecycle.advance(
             self.user_id, self.this_month,
             premieres=[_show(3, kind=store.RecordKind.SERIES_PREMIERE, total=12,
-                             watched=9)],
+                             watched=9, started=False)],
             listed=[], completed_on={})
 
-        record, = await store.month_records(self.user_id, self.this_month)
-        self.assertEqual(record["total"], 12)
-        self.assertEqual(record["watched"], 0, "viewer progress reached a premiere record")
+        after, = await store.month_records(self.user_id, self.this_month)
+        self.assertEqual(after, before)
+        self.assertEqual([s["total"] for s in shape.series_premieres], [0],
+                         "the shape reported the answer rather than the record")
+
+
+def _not_known(show: dict) -> dict:
+    """`show` as a load draws it when nothing knows its season: no answer this
+    load (its service could not be read) and no shape in the title store."""
+    return {**show, **live.NOT_KNOWN}
+
+
+class NotKnownIsNotFalseTests(LifecycleTestCase):
+    """A season whose facts nothing knows right now moves nowhere. Its flags are
+    None, and read as False they say "has not started": a season half watched
+    would be filed back as the month's announcement, a catch-up moved to keep-up,
+    or a season finished on a total nobody could confirm — because a service was
+    down for one load."""
+
+    def test_a_season_nothing_knows_keeps_its_kind(self):
+        self.assertEqual(
+            lifecycle.listed_kind(_not_known(_show(1, kind=store.RecordKind.CATCHUP))),
+            store.RecordKind.CATCHUP)
+        self.assertEqual(lifecycle.listed_kind(_not_known(_show(1))), store.RecordKind.KEEPUP)
+
+    async def test_it_is_not_announced_moved_or_finished(self):
+        this_month_number = store.parse_month_key(self.this_month)[1]
+        # Every trigger at once: a premiere date in this month (announce
+        # instead), a finished viewing dated to a tracked month (finish), and a
+        # catch-up kind its absent flags would turn into keep-up.
+        listed = _show(1, kind=store.RecordKind.CATCHUP, watched=8, total=8,
+                       premiere=f"{this_month_number}/2", finished=True)
+        await lifecycle.follow(self.user_id, listed)
+        self.assertEqual(await self.listed_kinds(), {_live_key(1): "catchup"})
+
+        shape = await lifecycle.advance(
+            self.user_id, self.this_month, premieres=[],
+            listed=[_not_known({**listed, "premiere": f"{this_month_number}/2"})],
+            completed_on={_live_key(1): f"{self.this_month}-14"})
+
+        self.assertEqual(await self.listed_kinds(), {_live_key(1): "catchup"})
+        self.assertEqual(await self.month_kinds(self.this_month), {})
+        row, = shape.listed
+        self.assertIsNone(row["started_airing"], "not known was written down as an answer")
+
+    async def test_a_premiere_nothing_knows_is_not_copied_onto_the_list(self):
+        await store.add_month_record(self.user_id, self.this_month, _show(
+            2, kind=store.RecordKind.SERIES_PREMIERE, started=False, total=0))
+        await lifecycle.advance(
+            self.user_id, self.this_month,
+            premieres=[_not_known(_show(2, kind=store.RecordKind.SERIES_PREMIERE))],
+            listed=[], completed_on={})
+        self.assertEqual(await self.listed_kinds(), {})
+
+    async def test_the_same_season_known_not_started_still_transitions(self):
+        """The guard is about None, not about False: a season an answer says has
+        not started is filed as its month's announcement, as it always was."""
+        this_month_number = store.parse_month_key(self.this_month)[1]
+        unaired = _show(3, started=False, premiere=f"{this_month_number}/20")
+        await lifecycle.follow(self.user_id, unaired)
+
+        await lifecycle.advance(self.user_id, self.this_month, premieres=[],
+                                listed=[unaired], completed_on={})
+
+        self.assertEqual(await self.listed_kinds(), {})
+        self.assertEqual(await self.month_kinds(self.this_month),
+                         {_live_key(3): store.RecordKind.SERIES_PREMIERE})
+
+    async def test_the_same_season_known_finished_is_finished(self):
+        await lifecycle.follow(self.user_id, _show(4, watched=8, total=8, finished=True))
+        await lifecycle.advance(
+            self.user_id, self.this_month, premieres=[],
+            listed=[_show(4, kind=store.RecordKind.CATCHUP, watched=8, total=8,
+                          finished=True)],
+            completed_on={_live_key(4): f"{self.this_month}-14"})
+        self.assertEqual(await self.month_kinds(self.this_month),
+                         {_live_key(4): store.RecordKind.COMPLETED})
+
+
+def _raw(show: dict) -> dict:
+    """`show` as storage hands it over: its flags, if any, but no marker — a
+    record no answer or overlay has touched."""
+    return {name: value for name, value in show.items()
+            if name != discord_fmt.SEASON_KNOWN}
+
+
+class ARawRecordIsNotKnownTests(LifecycleTestCase):
+    """KNOWN IS SOMETHING A SHOW IS TOLD. A record with no marker — however its
+    flags read — decides nothing: a missing `started_airing` read as known was
+    "not started", the misreading the not-known guard exists to stop."""
+
+    def test_listed_kind_keeps_its_kind(self):
+        self.assertEqual(lifecycle.listed_kind(_raw(_show(
+            1, kind=store.RecordKind.CATCHUP, started=False))), store.RecordKind.CATCHUP)
+        self.assertEqual(lifecycle.listed_kind(_raw(_show(1, finished=True))),
+                         store.RecordKind.KEEPUP)
+        self.assertEqual(lifecycle.listed_kind({"kind": "completed"}),
+                         store.RecordKind.KEEPUP)
+
+    async def test_follow_keeps_its_kind(self):
+        await lifecycle.follow(self.user_id, _show(1, kind=store.RecordKind.CATCHUP,
+                                                   finished=True))
+        await lifecycle.follow(self.user_id, _raw(_show(1, kind=store.RecordKind.CATCHUP,
+                                                        started=False)))
+        self.assertEqual(await self.listed_kinds(), {_live_key(1): "catchup"})
+
+    async def test_advance_neither_announces_moves_nor_finishes_it(self):
+        this_month_number = store.parse_month_key(self.this_month)[1]
+        listed = _show(1, kind=store.RecordKind.CATCHUP, watched=8, total=8,
+                       premiere=f"{this_month_number}/2", finished=True)
+        await lifecycle.follow(self.user_id, listed)
+        await lifecycle.advance(
+            self.user_id, self.this_month, premieres=[],
+            listed=[_raw({**listed, "started_airing": None})],
+            completed_on={_live_key(1): f"{self.this_month}-14"})
+        self.assertEqual(await self.listed_kinds(), {_live_key(1): "catchup"})
+        self.assertEqual(await self.month_kinds(self.this_month), {})
+
+    async def test_a_raw_premiere_is_not_copied_onto_the_list(self):
+        await lifecycle.advance(
+            self.user_id, self.this_month,
+            premieres=[_raw(_show(2, kind=store.RecordKind.SERIES_PREMIERE))],
+            listed=[], completed_on={})
+        self.assertEqual(await self.listed_kinds(), {})
+
+
+class EveryProducerStampsKnownTests(unittest.IsolatedAsyncioTestCase):
+    """Where season facts are PRODUCED, the show is told it is known — so a new
+    producer that forgets fails here, not by filing a season wrongly."""
+
+    ANSWER = {"season": 1, "total": 8, "cadence": "Mon", "premiere": "1/6", "finale": None,
+              "started_airing": True, "finished_airing": False, "air_dates": []}
+
+    async def test_the_season_lookup_stamps_its_answer(self):
+        from unittest import mock
+        from app.providers import detail_source
+        answerer = mock.Mock(source="tmdb")
+        with mock.patch.object(live, "detail_source", return_value="tmdb"),                 mock.patch.object(detail_source, "choose", return_value=answerer),                 mock.patch.object(detail_source, "for_season",
+                                  mock.AsyncMock(return_value=(answerer, dict(self.ANSWER)))):
+            got = await live.season_detail(Settings(), {"season": 1, "ids": {"tmdb": 1}})
+        self.assertTrue(discord_fmt.season_known(got))
+
+    async def test_a_lookup_nobody_could_answer_is_not_known(self):
+        from unittest import mock
+        with mock.patch.object(live, "detail_source", return_value=None):
+            got = await live.season_detail(Settings(), {"season": 1, "ids": {}})
+        self.assertFalse(discord_fmt.season_known(got))
+        self.assertIsNone(got["started_airing"])
+
+    def test_facts_of_and_the_live_merge_stamp_known(self):
+        self.assertTrue(discord_fmt.season_known(live.facts_of(self.ANSWER)))
+        self.assertFalse(discord_fmt.season_known(live.facts_of(None)))
+        merged = live._merge_available(_show(1), dict(self.ANSWER), {}, Settings())
+        self.assertTrue(discord_fmt.season_known(merged))
+
+    def test_the_answered_half_of_month_facts_stamps_known(self):
+        answered = live.answered_facts([live._merge_available(_show(1), dict(self.ANSWER),
+                                                              {}, Settings())])
+        self.assertTrue(all(discord_fmt.season_known(f) for f in answered.values()))
 
 
 class TheViewerFinishesItTests(LifecycleTestCase):
@@ -325,7 +486,8 @@ class TheViewerGivesUpTests(LifecycleTestCase):
         refusing there would make the control do nothing on exactly the rows it is
         most often pressed on."""
         record = await lifecycle.give_up(
-            self.user_id, _show(2, started=False, total=0), month=self.this_month)
+            self.user_id, _show(2, started=False, total=0), month=self.this_month,
+            abandoned_form="`Show 2 S01 (0/0)`")
 
         self.assertEqual(record["kind"], store.RecordKind.ABANDONED)
         self.assertEqual(await self.month_kinds(self.this_month),
@@ -336,7 +498,8 @@ class TheViewerGivesUpTests(LifecycleTestCase):
         month, not a duplicate."""
         await store.add_month_record(self.user_id, self.this_month, _show(
             3, kind=store.RecordKind.SERIES_PREMIERE))
-        await lifecycle.give_up(self.user_id, _show(3), month=self.this_month)
+        await lifecycle.give_up(self.user_id, _show(3), month=self.this_month,
+                                abandoned_form="`Show 3 S01 (0/8)`")
 
         kinds = sorted(r["kind"] for r in
                        await store.month_records(self.user_id, self.this_month))
@@ -346,19 +509,23 @@ class TheViewerGivesUpTests(LifecycleTestCase):
     async def test_taking_it_back_migrates_it_and_the_month_row_does_not_survive(self):
         await lifecycle.follow(self.user_id, _show(4, watched=2, finished=True))
         await lifecycle.give_up(self.user_id, _show(4, watched=2, finished=True),
-                                month=self.this_month)
+                                month=self.this_month, abandoned_form="`Show 4 S01 (2/8)`")
 
         restored = await lifecycle.take_back(self.user_id, _key(4), 1,
-                                             month=self.this_month)
+                                             month=self.this_month, settings=Settings())
 
-        self.assertEqual(restored["kind"], store.RecordKind.CATCHUP,
-                         "the air dates decide which list it comes back onto")
+        # BACK ON THE LIST, as the waiting kind: the abandoned record keeps no
+        # copy of the season's air dates and the title store holds none either,
+        # so the season is NOT KNOWN and claims nothing; the next load's answer
+        # moves it between keepup and catchup (lifecycle.follow).
+        self.assertEqual(restored["kind"], store.RecordKind.KEEPUP)
         self.assertEqual(await self.month_kinds(self.this_month), {},
                          "the month went on recording a verdict just withdrawn")
 
     async def test_taking_back_something_no_month_settled_says_so(self):
         self.assertIsNone(
-            await lifecycle.take_back(self.user_id, _key(5), 1, month=self.this_month))
+            await lifecycle.take_back(self.user_id, _key(5), 1, month=self.this_month,
+                                      settings=Settings()))
 
 
 class WhereASeasonIsHeldTests(LifecycleTestCase):
@@ -938,10 +1105,14 @@ class WhatAMonthHandsItsReadersTests(LifecycleTestCase):
                                      _show(2, kind=store.RecordKind.COMPLETED,
                                            watched=8))
 
-        shape = await lifecycle.announce(self.user_id, self.last_month, [])
+        await store.add_month_record(self.user_id, self.last_month,
+                                     _show(3, kind=store.RecordKind.SERIES_PREMIERE))
+
+        shape = await lifecycle.announce(self.user_id, self.last_month)
 
         self.assertEqual(shape.listed, [])
         self.assertEqual([s["match_id"] for s in shape.settled], ["2"])
+        self.assertEqual([s["match_id"] for s in shape.series_premieres], ["3"])
         self.assertEqual(len(await store.user_records(self.user_id)), 1)
 
 

@@ -17,7 +17,7 @@ import asyncio
 import re
 import unittest
 
-from app import auth, db
+from app import auth
 from app.calendar.filter import merge_token, parse_network_spec, parse_spec
 from tests.support import AppTestCase
 

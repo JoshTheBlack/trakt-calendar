@@ -107,12 +107,15 @@ class Offer(NamedTuple):
 class Survey(NamedTuple):
     """One month's offer. `identical` holds the addresses of what the month
     already records exactly as it would be written; `reading` the labels of the
-    counted sources whose first read of the history has not finished, whose
-    plays this survey therefore could not see yet."""
+    linked services whose first read of the history has not finished, whose
+    plays this survey therefore could not see; and `held` whether that leaves
+    nothing to decide from (history_passes.FirstReads.holds) — then nothing is
+    offered at all, rather than a month judged from part of a history."""
     month: str
     offers: list[Offer]
     identical: list[str]
     reading: list[str]
+    held: bool = False
 
 
 class Applied(NamedTuple):
@@ -161,7 +164,7 @@ def finished_in(state: dict, month_key: str, tz: ZoneInfo, order: Sequence[str],
         if not total:
             continue
         day = became.get((key, season), "")
-        count = counts.primary_count(watched.get((key, season)), order, total)
+        count = counts.primary_count(watched.get((key, season)), order)
         if day[:7] == month_key and count >= total:
             out.append(Finished(key, season, None))
             continue
@@ -220,6 +223,11 @@ async def survey(user_id: int, settings, month_key: str) -> Survey:
     films. Its one decision is `finished_in`.
     """
     distrakt.parse_month_key(month_key)  # a malformed key is refused here, not read as none
+    reads = await history_passes.first_reads(settings, user_id)
+    found = providers.history_sources()
+    reading = [found[name].label for name in reads.owed]
+    if reads.holds:
+        return Survey(month_key, [], [], reading, held=True)
     tz = watch_history.viewer_tz(settings)
     first, last = watch_history.month_bounds(month_key)
     start, end = watch_history.span_epochs(first, last)
@@ -270,7 +278,7 @@ async def survey(user_id: int, settings, month_key: str) -> Survey:
         offers.append(Offer(str(film["key"]), _film_label(film), None, standing, None, film))
 
     offers.sort(key=lambda offer: (offer.film, offer.title.casefold(), offer.season or 0))
-    return Survey(month_key, offers, identical, await _still_reading(user_id, order))
+    return Survey(month_key, offers, identical, reading)
 
 
 async def _described(user_id: int, settings,
@@ -297,17 +305,6 @@ async def _described(user_id: int, settings,
             for address, arrived in zip(wanted, arrivals)}
 
 
-async def _still_reading(user_id: int, order: Sequence[str]) -> list[str]:
-    """The labels of the counted sources whose first read has not finished: a
-    source still being read is read from the tracker's old record, which holds
-    no log to find a month's plays in."""
-    swept = await history_passes.sweeps(user_id)
-    found = providers.history_sources()
-    return [found[name].label for name in order
-            if found[name].declared.has_remote_pass
-            and (swept.get(name) is None or swept[name].completed_at is None)]
-
-
 def _film_label(film: dict) -> str:
     text = str(film.get("title") or "Untitled")
     return f"{text} ({film['year']})" if film.get("year") else text
@@ -322,9 +319,7 @@ def _completed_record(described: dict, total: int) -> dict:
 
     watched == total by construction, for the same reason, and a settled record's
     counts are never recomputed — so writing anything else would render as a
-    part-watched season forever. The airing flags are stated for the same reason
-    they are on a hand-filled past month: it finished, so it had started and
-    ended, whatever a lookup made later says.
+    part-watched season forever.
     """
     return {
         **described,
@@ -332,8 +327,6 @@ def _completed_record(described: dict, total: int) -> dict:
         "abandoned_form": None,
         "watched": total,
         "total": total,
-        "started_airing": True,
-        "finished_airing": True,
         "added_by": distrakt.ADDED_BY_HISTORY,
     }
 
@@ -357,7 +350,29 @@ async def apply(user_id: int, settings, month_key: str, chosen: Collection[str])
     A MONTH THAT GAINS NOTHING IS NOT TOUCHED: a press whose every address has
     gone is no reason to create or close a month nobody tracked.
     """
+    return await _write(user_id, month_key, await survey(user_id, settings, month_key), chosen)
+
+
+async def fill(user_id: int, settings, month_key: str, *,
+               also: Collection[str] = ()) -> Applied:
+    """Backfill `month_key` with everything its dialog would draw ticked, and the
+    addresses `also` names whatever their tick — the dialog's press without the
+    dialog, made by a finished season's "Fill in that month" on the tracker's
+    list (routes' api_distrakt_fill_month).
+
+    THAT SEASON RIDES IN `also` because it is the reason for the press: the
+    dialog draws a season watched right through again unticked, and the season
+    the row names is written either way. Everything else is the dialog's own
+    default, so filling a month from a row and from its page's dialog, ticks
+    untouched, write the same records. One survey, as the dialog's press makes."""
     found = await survey(user_id, settings, month_key)
+    return await _write(user_id, month_key, found,
+                        [*(offer.ref for offer in found.offers if offer.ticked), *also])
+
+
+async def _write(user_id: int, month_key: str, found: Survey,
+                 chosen: Collection[str]) -> Applied:
+    """Write what `chosen` names of `found` onto `month_key` — `apply`'s rules."""
     offered = {offer.ref: offer for offer in found.offers}
     picked = [offered[ref] for ref in dict.fromkeys(chosen) if ref in offered]
     unmatched = set(chosen) - set(offered)

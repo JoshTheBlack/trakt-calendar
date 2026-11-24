@@ -1,4 +1,5 @@
 {# The history section's status block on its own — what it asks for every two
-   seconds while a read runs (_distrakt_settings.html's `reading`). #}
+   seconds while a read runs (_distrakt_settings.html's `reading`), in the
+   settings dialog or, with `month_query`, beside a month held for a first read. #}
 {% import '_distrakt_settings.html' as tracker_settings with context %}
-{{- tracker_settings.reading(panel) -}}
+{{- tracker_settings.reading(panel, month_query or '') -}}

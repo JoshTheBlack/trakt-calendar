@@ -1,0 +1,35 @@
+{% import '_mark_post.html' as mark with context %}
+{# ONE PAGE OF THE VIEWER'S DATED PLAYS, newest first, for "between viewings"
+   (app/distrakt/routes.py's distrakt_mark_between, ten at a time from
+   metadata.plays.recent), in the popup's list.
+
+   EACH GAP IS A CHOICE, drawn ABOVE the play it comes after: it posts the two
+   plays on either side BY REFERENCE — each one's (source, play id), the table's
+   own key — and the server reads both back as this viewer's and files the mark
+   between them (their midpoint; with nothing above, a minute after the latest
+   and never later than now). The play above the first of a page is the last of
+   the page before, which rides on this page's address.
+
+   The last row asks for the next page as it comes into view (`intersect once`)
+   and is replaced by it, so the list grows only as far as somebody scrolls.
+
+   A PLAY NAMES ITS TITLE AND ITS EPISODE APART, and only the title is cut short
+   when the popup is too narrow for both: "The Body S01…" named no episode.
+
+   Context: `plays` (each with `source`, `play_id`, `title`, `episode` — ""
+   for a film — `day`, `source_label` and `above`, the references of the play
+   above it or {}), `next_url`, `first`, `target`, `on`, `month_query`. #}
+{%- for play in plays %}
+<li class="mw-gap"><button type="button" class="mw-choice"
+    {{ mark.post(target, on, dict(when='between', after_source=play.source,
+                                  after_play=play.play_id, **play.above)) }}>
+    {{- 'Here — between these two' if play.above else 'After your latest viewing' }}</button></li>
+<li class="mw-play"><span class="mw-play-title"><span class="mw-play-name">{{ play.title }}</span>
+    {%- if play.episode %}<span class="mw-play-ep">{{ play.episode }}</span>{% endif %}</span>
+    <span class="p-day">{{ play.day }}</span><span class="p-source">{{ play.source_label }}</span></li>
+{%- endfor %}
+{%- if next_url %}
+<li class="mw-wait" hx-get="{{ next_url }}" hx-trigger="intersect once" hx-swap="outerHTML">…</li>
+{%- elif first and not plays %}
+<li class="mw-empty">No dated viewings to put it between yet.</li>
+{%- endif %}

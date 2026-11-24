@@ -309,9 +309,10 @@ class TheQuestionsAboveTheListTests(MonthFragmentTestCase):
 
 
 class EveryConvertedRouteRefusesTests(MonthFragmentTestCase):
-    """The three refusals every converted route owes, asked of all of them at
-    once: a body that is not JSON, another account's row, and a value that
-    cannot be read.
+    """The refusals every converted route owes, asked of all of them at once:
+    another account's row, and a value that cannot be read. (A body that is not
+    JSON is refused before routing, for every route at once — app/authz.py's
+    `request_shape_guard`, held by tests/kernel/test_route_gating.py.)
 
     ENUMERATED RATHER THAN DISCOVERED. A route that quietly stops being covered
     here should fail this file rather than drop out of it.
@@ -330,26 +331,6 @@ class EveryConvertedRouteRefusesTests(MonthFragmentTestCase):
         ("/api/distrakt/remove-movie", {"key": "movie:tmdb:7"}),
         ("/api/distrakt/feature", {"key": str(KEY), "on": True}),
     )
-    OTHER_ROUTES = (
-        # A DISMISSAL IS NOT A ROW ROUTE, and that is the point of it being here
-        # instead: it writes a refusal against THIS account and reads nobody
-        # else's records at all, so naming a season somebody else tracks changes
-        # nothing for them. It still owes the other two refusals.
-        ("/api/distrakt/unknown-dismiss", {"key": str(KEY), "season": 1}),
-        ("/api/distrakt/unknown-snooze", {"key": str(KEY), "season": 1}),
-        ("/api/distrakt/refresh", {}),
-        ("/api/distrakt/import", {}),
-        ("/api/distrakt/add", {"q": "x", "i": 0, "season": 1}),
-        ("/api/distrakt/add-completed", {"q": "x", "i": 0, "season": 1}),
-        ("/api/distrakt/add-movie", {"q": "x", "i": 0, "watched_on": "2026-01-01"}),
-        ("/api/distrakt/emoji", {"network": "HBO", "code": ":hbo:"}),
-        ("/api/distrakt/emoji-default", {"code": ":tv:"}),
-        ("/api/distrakt/network-logo", {"network": "HBO"}),
-        ("/api/distrakt/backfill", {"pick:show:tmdb:1|1": "1"}),
-        ("/api/distrakt/share-link", {"kind": ""}),
-        ("/api/distrakt/restore", {"payload": "{}", "ack": "REPLACE MY DATA"}),
-    )
-
 
     def test_a_row_on_another_account_is_refused_and_left_alone(self):
         """The key is a flat string the page was handed, so a caller can spell

@@ -1,17 +1,25 @@
 """The live computation: a stored roster record plus what the provider says
 about it right now, merged into the flat shape the renderers read.
 
-ONE JOB — turn records into shows. It reads (watch history, season detail) and
-writes nothing, which is what lets the month payload, the freeze pass and the
-rollover bucketing all call it without any of them knowing about the others.
+ONE JOB — turn records into shows. It reads (watch history, season detail, the
+title store) and writes nothing, which is what lets the month payload, the add
+routes and the held-row drain all call it without any of them knowing about the
+others.
+
+AND WHAT A SEASON IS, FOR EVERY ROW A MONTH DRAWS (`month_facts`): this load's
+answer where it has one, the title store's otherwise, NOT KNOWN where neither
+says — one mapping the month's payload lays onto its rows, whatever the month's
+standing.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Iterable, Mapping
+from types import MappingProxyType
 
-from . import counts, discord_fmt
-from .. import providers
+from . import counts, discord_fmt, store
+from .. import clock, db, providers
 from ..metadata import panel as store_panel
 from ..perftrace import span
 from ..providers.base import Media, SourceUnavailable, TitleFacts
@@ -20,11 +28,94 @@ from .store import Bucket, record_key
 
 logger = logging.getLogger(__name__)
 
-# The fields a stored record carries a LAST-KNOWN copy of, and that a live pass
-# normally replaces. Named once because the degraded path below falls back to
-# exactly this set — a list that drifted would render a mix of live and stale
-# numbers with nothing saying which was which.
-_LIVE_FIELDS = ("total", "cadence", "premiere", "finale", "started_airing", "finished_airing")
+# The fields a season's answer lays onto a row for this pass: what the page
+# draws and the list's transitions decide by. A stored record keeps none of
+# them but `total` (store.SEASON_FACTS) — they are facts about the show, and
+# the answer is where they come from.
+_LIVE_FIELDS = ("total", *store.SEASON_FACTS)
+
+# A SEASON NOTHING KNOWS: no answer this load and no shape in the title store.
+# Every flag None and the marker False (discord_fmt.season_known), so no reader
+# can take it for "has not started". It carries NO total, and that is the
+# difference between the two kinds of row it is laid on: a listed row keeps the
+# total its record last read (the counts note says they are the last ones read),
+# and a premiere — whose record's total nothing writes any more — draws none
+# (routes' overlay).
+NOT_KNOWN: Mapping = MappingProxyType({**dict.fromkeys(store.SEASON_FACTS),
+                                       discord_fmt.SEASON_KNOWN: False})
+
+
+def facts_of(summary: Mapping | None) -> dict:
+    """A season's facts as a row lays them on, from a summary — a season
+    lookup's answer, or the title store's (panel.season_summaries) — or
+    NOT_KNOWN where there is none."""
+    if summary is None:
+        return dict(NOT_KNOWN)
+    return {**{field: summary.get(field) for field in _LIVE_FIELDS},
+            discord_fmt.SEASON_KNOWN: True}
+
+
+def answered_facts(shows: Iterable[Mapping]) -> dict[tuple[str, int], dict]:
+    """{live key: facts} for rows this load has merged (`compute_live_shows`):
+    what each row now says about its season, an answer or NOT_KNOWN."""
+    return {live_key(show): (facts_of(show) if discord_fmt.season_known(show)
+                             else dict(NOT_KNOWN))
+            for show in shows}
+
+
+async def store_summaries(settings, records: Iterable[Mapping], *,
+                          order) -> dict[tuple[str, int], store_panel.SeasonSummary]:
+    """{live key: what the title store says} for each show record's season, FROM
+    THE STORE ALONE — asking nobody — in ONE read on a worker thread.
+
+    THE WALK IS panel.season_summaries', in `order`: the viewer's totals order,
+    the order a live load asks in (`totals_order`), so a row drawn from the store
+    is the service's answer the same row would have been drawn from live. A
+    record's live key is its title's key in the store: a tracker record is filed
+    by the title store's key, and moved with it when the title is re-keyed
+    (app/metadata/holders.py)."""
+    wanted = [store_panel.SeasonWanted(str(record_key(rec)), str(rec.get("media") or Media.SHOW),
+                                       dict(rec.get("ids") or {}), int(rec["season"]))
+              for rec in records
+              if str(rec.get("media") or Media.SHOW) == str(Media.SHOW)
+              and rec.get("season") is not None]
+    if not wanted:
+        return {}
+    today = clock.today()
+    found = await db.run(lambda conn: store_panel.season_summaries(
+        conn, settings, wanted, order=order, today=today))
+    return {(item.title_key, int(item.season)): answer for item, answer in zip(wanted, found)}
+
+
+async def month_facts(settings, records: Iterable[Mapping], *, order,
+                      answered: Iterable[Mapping] = ()) -> dict[tuple[str, int], dict]:
+    """{live key: facts} for every row a month draws a season's facts for — its
+    premieres and the viewer's list: THIS LOAD'S ANSWER where `answered` (the
+    rows `compute_live_shows` merged) holds the season, and the title store's for
+    every other record (`store_summaries`) — a closed month, a month whose
+    services could not be reached, a row the load did not ask about.
+
+    LIVE FIRST, because the two can differ for a season this load has just
+    answered: the live walk ASKS a service whose description the store does not
+    hold yet, and keeps an answer only where its own days give it back — so a
+    store read could draw another service's facts, or none, beside an answer the
+    transitions have just acted on. One mapping, so what a row is drawn with is
+    what decided where it went."""
+    facts = answered_facts(answered)
+    rest = [rec for rec in records if live_key(rec) not in facts]
+    found = await store_summaries(settings, rest, order=order)
+    facts.update({key: facts_of(answer.summary) for key, answer in found.items()})
+    return facts
+
+
+def bucket(show: Mapping) -> Bucket:
+    """The bucket a merged show is drawn in: worked out from its season's facts
+    (discord_fmt.bucket_of) — or, where those are NOT KNOWN, the bucket its
+    record's kind already says. A season nobody can describe right now has not
+    stopped airing or not started; it is wherever it was."""
+    if discord_fmt.season_known(show) or not show.get("kind"):
+        return discord_fmt.bucket_of(show, show)
+    return store.bucket_of_kind(show["kind"])
 
 
 def live_key(rec: dict) -> tuple[str, int]:
@@ -42,7 +133,7 @@ async def totals_order(user_id: int) -> tuple[str, ...]:
 
     READ ONCE BY WHOEVER KNOWS THE VIEWER and handed down, because a season's
     total is catalogue data every other function here computes without an
-    account in hand (the freeze pass, a premiere correction, a title arriving).
+    account in hand (a title arriving, a reopening's lookup).
     The default for a viewer who has stated nothing is the registry's declared
     order, so a caller that passes none keeps exactly the behaviour every row had
     before an account could state one.
@@ -362,8 +453,11 @@ async def season_detail(settings, rec: dict, *, fresh: bool = False, order=None)
     ids = rec.get("ids") or {}
     season = int(rec["season"])
     media = Media(rec.get("media") or Media.SHOW)
+    # NOBODY COULD BE ASKED: the empty season's keys, every fact NOT KNOWN — its
+    # `started_airing` False would otherwise say "not started" about a season
+    # nothing was asked about.
     if detail_source(rec, settings, order) is None:
-        return season_rules.empty_season(season)
+        return {**season_rules.empty_season(season), **NOT_KNOWN}
 
     async def ask(answerer) -> dict:
         # By the row's own id for that service, as stored, rather than the
@@ -381,7 +475,11 @@ async def season_detail(settings, rec: dict, *, fresh: bool = False, order=None)
     answered, detail = await catalogue_answerer.for_season(
         settings, ids, catalogue_answerer.choose(settings, ids, order), ask,
         lambda summary: int((summary or {}).get("total") or 0) > 0, order)
-    return {**detail, "described_by": str(answered.source)}
+    # AN ANSWER IS KNOWN, AND SAYS SO HERE, where it is produced: every path that
+    # spreads a lookup onto a show (an add, an arrival, a reopen, the rollover)
+    # reads it through this function, and a show with no marker is NOT KNOWN
+    # (discord_fmt.season_known).
+    return {**detail, "described_by": str(answered.source), discord_fmt.SEASON_KNOWN: True}
 
 
 async def title_facts(settings, rec: dict, *, service: str | None = None) -> TitleFacts:
@@ -479,8 +577,8 @@ async def fetch_season_details(settings, records: list[dict], *, fresh: bool,
     itself before the retry — but neither is it a season with no episodes. The
     old shape asked anyway, the unconfigured service answered nothing, and a
     zeroed season landed in a frozen month as though it were measured. None says
-    "nobody was asked" and every caller renders or stores its record's own
-    last-known fields instead.
+    "nobody was asked" and every caller renders what the title store holds about
+    the season instead (`store_summaries`), NOT KNOWN where it holds nothing.
 
     `sources` is `detail_source`'s answer per record when the caller has already
     worked it out (compute_live_shows needs it again, to say which service went
@@ -511,6 +609,7 @@ def _merge_available(rec: dict, detail: dict, watched: dict[str, int], settings,
     show = {**rec, "key": str(record_key(rec)), "unavailable": False,
             "unavailable_source": "", "unavailable_reason": ""}
     show.update({field: detail[field] for field in _LIVE_FIELDS})
+    show[discord_fmt.SEASON_KNOWN] = True
     _apply_counts(show, rec, watched, settings, asked, dates, retired,
                   described_by=detail.get("described_by"), order=order)
     # AFTER the counts, not before: the note names the services the numbers came
@@ -552,17 +651,21 @@ def _merge_available(rec: dict, detail: dict, watched: dict[str, int], settings,
 
 
 def _merge_unavailable(rec: dict, watched: dict[str, int], settings, asked=(), *,
-                       source: str | None, dates=None, retired=frozenset(),
-                       order=None) -> dict:
-    """This one title's totals are not this pass's. Render it from its stored
-    record's last-known fields and flag it, rather than presenting a fabricated
-    0/0 as real.
+                       source: str | None, facts: Mapping, dates=None,
+                       retired=frozenset(), order=None) -> dict:
+    """This one title's totals are not this pass's. Render it from what the
+    title store holds about its season (`facts`, `facts_of` a store summary) and
+    flag it, rather than presenting a fabricated 0/0 as real.
+
+    `facts` IS NOT_KNOWN where the store holds no shape of the season either,
+    and then the row's total is its record's last-known one and its flags stay
+    None — see discord_fmt.season_known for why never False.
 
     TWO WAYS TO GET HERE AND THE ROW SAYS WHICH. `source` is the service that was
     asked and could not answer — a rate limit, an outage — or None when no source
     this record names could be asked at all, which is a settings problem and not
     an outage. Both render identically otherwise, because the record's last-known
-    numbers are the best answer in either case; what differs is
+    counts and the store's facts are the best answer in either case; what differs is
     `unavailable_reason`, which is what lets the page state each cause once, in
     its own words (see unavailable_notices).
 
@@ -579,21 +682,18 @@ def _merge_unavailable(rec: dict, watched: dict[str, int], settings, asked=(), *
             "unavailable_source": wanted,
             "unavailable_reason": unavailable_reason(rec, asked=source),
             "counts_note": unavailable_note(rec, settings, asked=source)}
-    show.update({
-        "total": int(rec.get("total") or 0),
-        "cadence": rec.get("cadence"),
-        "premiere": rec.get("premiere"),
-        "finale": rec.get("finale"),
-        "started_airing": bool(rec.get("started_airing")),
-        "finished_airing": bool(rec.get("finished_airing")),
-    })
+    show.update(facts)
+    show["total"] = int((facts["total"] if "total" in facts else rec.get("total")) or 0)
     _apply_counts(show, rec, watched, settings, asked, dates, retired, order=order)
     return show
 
 
-def stored_shows(records: list[dict], settings, order=None) -> list[dict]:
-    """Every record rendered from what it already holds, with NO provider call at
-    all — the whole-page version of what one degraded row does.
+def stored_shows(records: list[dict], settings, *, order,
+                 facts: Mapping[tuple[str, int], Mapping], note: str = "") -> list[dict]:
+    """Every record rendered from what it already holds and what the title store
+    holds about its season (`facts`, `month_facts` with nothing answered), with
+    NO provider call at all — the whole-page version of what one degraded row
+    does.
 
     FOR THE FALLBACK THAT USED TO DROP THE VIEWER'S LIST ENTIRELY. When a shared
     prerequisite fails there is no per-title answer to be had, and the page used
@@ -606,14 +706,19 @@ def stored_shows(records: list[dict], settings, order=None) -> list[dict]:
     which are real, and are the numbers the row had either way.
 
     Every row comes back marked not-current, with the sentence saying so, because
-    that is exactly what they are.
+    that is exactly what they are. `note`, where the caller knows the reason is
+    not a service going quiet — a history still being read for the first time —
+    is that sentence instead, the same on every row.
     """
     shows = []
     for rec in records:
         source = detail_source(rec, settings, order)
         show = _merge_unavailable(rec, {source or "": int(rec.get("watched") or 0)},
-                                  settings, (), source=source, order=order)
-        show["bucket"] = discord_fmt.bucket_of(show, show)
+                                  settings, (), source=source,
+                                  facts=facts.get(live_key(rec), NOT_KNOWN), order=order)
+        if note:
+            show["counts_note"] = note
+        show["bucket"] = bucket(show)
         # No history was read on this pass, so nothing can say when a season was
         # finished; the stored record's own bucket is what it was last time.
         show.setdefault("completed_on", "")
@@ -633,8 +738,15 @@ def source_order() -> tuple[str, ...]:
     on a path that knows whose page it is receives that instead, so this answers
     only where there is genuinely nobody to ask: a shared surface, a pre-warm, a
     default before a preference exists.
+
+    EVERY HISTORY SOURCE IS IN IT, the app's own history last
+    (providers.history_sources): a row's counts can come from what the viewer
+    marked here, and an order that left it out made a row's sentence about where
+    its counts were read from drop it — "read from Trakt" over a count only the
+    viewer's own marks made.
     """
-    return tuple(str(source) for source in providers.registered())
+    services = [str(source) for source in providers.registered()]
+    return (*services, *(name for name in providers.history_sources() if name not in services))
 
 
 def unreadable_detail_sources(shows) -> list[str]:
@@ -667,9 +779,15 @@ def unreadable_detail_sources(shows) -> list[str]:
 
 def source_labels() -> dict[str, str]:
     """What to call each source on screen, read off the providers themselves so a
-    badge can never spell a service differently from the rest of the app."""
-    return {str(source): provider.label
-            for source, provider in providers.registered().items()}
+    badge can never spell a service differently from the rest of the app — and
+    every HISTORY source by the label its history goes by
+    (providers.history_sources), which names the app's own history too: a row's
+    counts are read from it as from a service, and a sentence naming where they
+    came from must not spell it as its stored name."""
+    labels = {str(source): provider.label
+              for source, provider in providers.registered().items()}
+    labels.update({name: source.label for name, source in providers.history_sources().items()})
+    return labels
 
 
 def _apply_counts(show: dict, rec: dict, watched: dict[str, int], settings,
@@ -711,14 +829,7 @@ def _apply_counts(show: dict, rec: dict, watched: dict[str, int], settings,
     """
     counted_in = tuple(str(source) for source in asked) or source_order()
     total = int(show.get("total") or 0)
-    # RESOLVED ONCE, HERE, BEFORE ANY OF THE THREE FORMS IS WRITTEN. A service can
-    # report a title finished without itemizing it, and that answer travels as a
-    # claim rather than a number because only this side holds the season's total
-    # (counts.ALL_EPISODES). This is the point where the total arrives, so it is
-    # the point where the claim becomes a count — and everything downstream, the
-    # bucket rule and a frozen month's stored breakdown included, sees plain
-    # numbers it can compare and store.
-    per_source = counts.resolve(watched, total)
+    per_source = counts.as_numbers(watched)
     # A RETIRED SERVICE'S NUMBER IS KEPT AND NOT COUNTED, and those are two
     # different things done in two different places on purpose. The account has
     # said it has moved off that service, so its stored numbers must stop deciding
@@ -732,7 +843,7 @@ def _apply_counts(show: dict, rec: dict, watched: dict[str, int], settings,
     # `per_source or watched` so a caller holding one bare number instead of a
     # per-source map still gets it back, exactly as before.
     show["watched"] = counts.primary_count(counting or (watched if not retired else {}),
-                                           counted_in, total)
+                                           counted_in)
     show["watched_by_source"] = dict(per_source)
     show["retired_sources"] = [name for name in counted_in if name in retired] or [
         name for name in per_source if name in retired]
@@ -804,12 +915,12 @@ async def compute_live_shows(user_id: int, records: list[dict], settings, fresh:
     one season call per record; `fresh=True` bypasses the 24h season cache.
 
     `allow_degrade` decides what a per-title season-detail failure does. Off (the
-    default, used by the freeze pass and rollover bucketing) a failure propagates
-    so the caller aborts and retries later — never persisting a rate-limited 0/0 as
-    a permanent frozen total. On (the live open-month view) a failed title is
-    marked `unavailable` and rendered from its LAST-KNOWN stored fields instead: a
-    429 on one title must not read as that title genuinely having 0 episodes, and
-    it must not sink the rest of the roster. The shared-prerequisite sync (watched
+    default) a failure propagates so the caller aborts and retries later — never
+    acting on a rate-limited 0/0. On (the live open-month view) a failed title is
+    marked `unavailable` and rendered from what the title store holds about its
+    season instead — NOT KNOWN where it holds nothing (`NOT_KNOWN`): a 429 on one
+    title must not read as that title genuinely having 0 episodes, and it must not
+    sink the rest of the roster. The shared-prerequisite sync (watched
     counts) is NOT degraded here — its failure still propagates for the caller's
     top-level handler, because it can't be pinned on any one title.
 
@@ -890,6 +1001,14 @@ async def compute_live_shows(user_id: int, records: list[dict], settings, fresh:
     # the path that matters. See app/sources/prefs.py's `counts_tracker`.
     retired = prefs.retired_trackers()
 
+    # WHAT THE TITLE STORE HOLDS ABOUT EVERY SEASON THIS LOAD COULD NOT ANSWER,
+    # in one read, so a degraded row draws the store's facts — what "last-known"
+    # means now that a record keeps no copy of them — and NOT KNOWN where it has
+    # none. Read only when a row needs it.
+    unanswered = [rec for rec, detail in zip(records, details)
+                  if detail is None or isinstance(detail, Exception)]
+    stored = await store_summaries(settings, unanswered, order=order) if unanswered else {}
+
     shows = []
     matched = 0
     unreachable = 0
@@ -900,8 +1019,8 @@ async def compute_live_shows(user_id: int, records: list[dict], settings, fresh:
             matched += 1
         # `detail is None` is a record NOBODY COULD BE ASKED ABOUT — it was never
         # fetched (see fetch_season_details) — and an Exception is a service that
-        # was asked and failed. They render the same way, from the record's own
-        # last-known fields, and differ in the sentence the row draws.
+        # was asked and failed. They render the same way, from the title store's
+        # facts about the season, and differ in the sentence the row draws.
         if detail is None or isinstance(detail, Exception):
             failed = isinstance(detail, Exception)  # allow_degrade path only
             unreachable += failed
@@ -914,8 +1033,10 @@ async def compute_live_shows(user_id: int, records: list[dict], settings, fresh:
             # them could not have labelled it.
             fallback = {source or next(iter(named_sources(rec)), ""):
                         int(rec.get("watched") or 0)}
+            found = stored.get(key)
             show = _merge_unavailable(rec, watched_lookup.get(key) or fallback,
                                       settings, asked, source=source if failed else None,
+                                      facts=facts_of(found.summary if found else None),
                                       dates=(dates_lookup or {}).get(key),
                                       retired=retired, order=order)
         else:
@@ -923,7 +1044,7 @@ async def compute_live_shows(user_id: int, records: list[dict], settings, fresh:
                                     settings, asked, missing=unread,
                                     dates=(dates_lookup or {}).get(key),
                                     retired=retired, order=order)
-        show["bucket"] = discord_fmt.bucket_of(show, show)
+        show["bucket"] = bucket(show)
         # WHEN the season was finished, and only for a season that IS finished:
         # on a partly-watched season the same date is just "last time I watched
         # something", which must not read as a completion. "" = not finished, or

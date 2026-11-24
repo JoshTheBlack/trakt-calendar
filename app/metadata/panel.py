@@ -218,8 +218,9 @@ class SeasonLine(NamedTuple):
 
 
 class SeasonWanted(NamedTuple):
-    """One card's season: its title's key in the store, its medium, every id the
-    card carries, and the season."""
+    """One season a reader draws — a calendar card's, a tracker row's: its
+    title's key in the store, its medium, every id the reader carries, and the
+    season."""
     title_key: str
     media: str
     ids: Mapping[str, Any]
@@ -227,51 +228,158 @@ class SeasonWanted(NamedTuple):
 
 
 def season_lines(conn: db.Connection, settings, wanted: Sequence[SeasonWanted], *,
-                 today: date) -> list[SeasonLine]:
+                 today: date, order: Sequence[str] | None = None) -> list[SeasonLine]:
     """The line under each card of `wanted` — how many episodes its season has,
     what aired last, what airs next — FROM THE STORE ALONE, in the reads a
     calendar answer already makes: every service's group of every season asked
     about, in one query.
 
-    WHO DESCRIBES THE SEASON IS detail_source's, as for every season a surface
-    draws: `choose` the title's describing service, and where the store says it
-    holds nothing of the season (`for_season`'s rule — no total), each later
-    service in turn (`later_for_season`), the first holding it answering. ASKING
-    IS NOT THIS FUNCTION'S, so a service whose description of the season the
-    store does not hold yet decides nothing: the line waits for it (`owed`)
-    rather than borrowing a later service's answer that asking would have passed
-    over. The caller queues what is owed behind its page (refresh.viewed), and
-    the next drawing has it."""
+    WHO DESCRIBES THE SEASON IS detail_source's, decided by `_answering` — the
+    walk `season_summaries` makes too. ASKING IS NOT THIS FUNCTION'S, so a
+    service whose description of the season the store does not hold yet decides
+    nothing: the line waits for it (`owed`) rather than borrowing a later
+    service's answer that asking would have passed over. The caller queues what
+    is owed behind its page (refresh.viewed), and the next drawing has it.
+
+    `order` is a viewer's own service order where the question is theirs, None
+    (every calendar card) for the declared one — as `detail_source.choose`
+    takes it."""
+    return [SeasonLine(None if found.days is None else season_rules.tile_summary(
+                _summary_of(item, found.days, today), today), found.owed)
+            for item, found in _walked(conn, settings, wanted, order)]
+
+
+class SeasonSummary(NamedTuple):
+    """What the store says about one season as a tracker row reads it:
+    app/providers/season.py's summary (`derive_season`: the total, cadence,
+    premiere and finale, whether it has started and finished airing) where the
+    walk decides one, and, where it cannot, the service whose description of the
+    season it is still waiting for (`owed`) — SeasonLine's two halves, the
+    summary in place of a card's line."""
+    summary: dict | None
+    owed: detail_source.Answerer | None = None
+
+
+def season_summaries(conn: db.Connection, settings, wanted: Sequence[SeasonWanted], *,
+                     order: Sequence[str] | None, today: date) -> list[SeasonSummary]:
+    """Each season of `wanted` reduced to its summary FROM THE STORE ALONE —
+    what a tracker month's premiere rows draw where no live answer of this
+    load's holds one — in ONE query for every season asked about.
+
+    THE SAME WALK AS A CARD'S LINE (`_answering`), in `order`: the viewer's
+    totals order (app/sources/prefs.py's `totals_order`), or None for the
+    declared one. Required rather than defaulted, because a tracker caller that
+    forgot it would quietly answer in somebody else's order.
+
+    AN ANSWER IS WHAT ASKING WOULD HAVE GIVEN. Where every service the walk
+    reaches holds the season and none counts an episode, the summary is the
+    chosen service's empty one — `for_season` lets the first answer stand — so
+    a season genuinely announced with no episodes reads as not started, not as
+    unknown. None is reserved for a season the walk is still owed (`owed`) or
+    that no service the title names can describe at all; a caller must read it
+    as NOT KNOWN, never as "not started"."""
+    return [SeasonSummary(None if found.days is None else _summary_of(item, found.days, today),
+                          found.owed)
+            for item, found in _walked(conn, settings, wanted, order)]
+
+
+def _summary_of(item: SeasonWanted, days: list, today: date) -> dict:
+    """The summary a described season's days reduce to — the shape
+    descriptions.season_facts reads one service's season into."""
+    return {"season": int(item.season), **season_rules.derive_season(days, today)}
+
+
+class _Answered(NamedTuple):
+    """Where the walk ended for one season: the days of the shape that answers
+    for it and the service whose shape that is, or the service it is still owed
+    by — or neither, where nobody can describe it."""
+    days: list | None
+    owed: detail_source.Answerer | None = None
+    source: str | None = None
+
+
+def film_released(conn: db.Connection, settings, ids: Mapping[str, Any], *,
+                  order: Sequence[str] | None) -> str | None:
+    """When a film was released, as the service that describes it states it
+    (`detail_source.choose`, in `order` — the service its panel is drawn from),
+    FROM THE STORE ALONE; None where that service's description is not held or
+    states no date — NOT KNOWN."""
+    chosen = detail_source.choose(settings, ids, order)
+    if chosen is None:
+        return None
+    described = descriptions.read(conn, str(chosen.source), str(Media.MOVIE),
+                                  chosen.source_id, None, ids=ids)
+    return (described or {}).get("first_aired") or None
+
+
+def episode_air_times(conn: db.Connection, settings, wanted: Sequence[SeasonWanted], *,
+                      order: Sequence[str] | None) -> list[dict[int, str] | None]:
+    """{episode number: when it aired, as its service states it} for each season
+    of `wanted`, FROM THE STORE ALONE — what marking an episode "on its air date"
+    files it at.
+
+    THE SERVICE IS THE ONE THE WALK SAYS ANSWERS FOR THE SEASON (`_answering`,
+    the walk a card's line and a tracker row's summary make), in `order` — so the
+    day an episode is marked on is the day the panel the viewer pressed in says
+    it aired. Its days come from that service's EPISODE rows, not the season's
+    shape: a shape is a count and the days known, and does not say which episode
+    an undated day is. None where the walk ends owed or nowhere — NOT KNOWN; an
+    episode the answering service has not described, or dates nothing for, is
+    left out."""
+    out: list[dict[int, str] | None] = []
+    for item, found in _walked(conn, settings, wanted, order):
+        if found.source is None:
+            out.append(None)
+            continue
+        column = groups.column(tables.EPISODES, found.source, "first_aired", "e")
+        out.append({int(row["number"]): str(row["aired"]) for row in conn.execute(
+            f"SELECT e.number, {column} AS aired FROM {tables.EPISODES} e "
+            "WHERE e.title_key = ? AND e.season = ? AND e.number IS NOT NULL "
+            f"AND {column} <> ''", (item.title_key, int(item.season)))})
+    return out
+
+
+def _walked(conn: db.Connection, settings, wanted: Sequence[SeasonWanted],
+            order: Sequence[str] | None) -> list[tuple[SeasonWanted, _Answered]]:
+    """Every item of `wanted` beside where the walk ended for it, its stored
+    shapes read in one query (`_season_shapes`). A film has no seasons and
+    answers nothing."""
     wanted = list(wanted)
     if not wanted:
         return []
     shapes = _season_shapes(conn, {(item.title_key, int(item.season)) for item in wanted})
-    out = []
-    for item in wanted:
-        chosen = detail_source.choose(settings, item.ids)
-        if chosen is None or str(item.media) != str(Media.SHOW):
-            out.append(SeasonLine(None))
-            continue
-        held = shapes.get((item.title_key, int(item.season)), {})
-        out.append(_line_of(settings, item, chosen, held, today))
-    return out
+    return [(item, _Answered(None) if str(item.media) != str(Media.SHOW) else _answering(
+                settings, item.ids, shapes.get((item.title_key, int(item.season)), {}), order))
+            for item in wanted]
 
 
-def _line_of(settings, item: SeasonWanted, chosen: detail_source.Answerer,
-             held: Mapping[str, dict], today: date) -> SeasonLine:
+def _answering(settings, ids, held: Mapping[str, list],
+               order: Sequence[str] | None) -> _Answered:
+    """WHICH SERVICE ANSWERS FOR A SEASON, decided from what the store holds —
+    detail_source's rule, the one every season a surface draws is decided by,
+    and the only place this module states it: `choose` the title's describing
+    service in `order`, and where the store says that service holds nothing of
+    the season (`for_season`'s question — no episode counted), each later
+    service in turn (`later_for_season`, in the same order), the first holding
+    it answering. A service whose description of the season the store does not
+    hold yet ENDS the walk as `owed`, because asking would have reached it
+    before any service after it. Nobody holding any of it: the chosen
+    service's empty shape, as asking would have let the first answer stand."""
+    chosen = detail_source.choose(settings, ids, order)
+    if chosen is None:
+        return _Answered(None)
     first = held.get(str(chosen.source))
     if first is None:
-        return SeasonLine(None, None if chosen.stored_only else chosen)
-    if not _holds(first):
-        for other in detail_source.later_for_season(settings, item.ids, chosen):
-            found = held.get(str(other.source))
-            if found is None:
-                return SeasonLine(None, other)
-            if _holds(found):
-                first = found
-                break
-    return SeasonLine(season_rules.tile_summary(
-        {"season": int(item.season), **season_rules.derive_season(first, today)}, today))
+        return _Answered(None, None if chosen.stored_only else chosen)
+    if _holds(first):
+        return _Answered(first, source=str(chosen.source))
+    for other in detail_source.later_for_season(settings, ids, chosen, order):
+        found = held.get(str(other.source))
+        if found is None:
+            return _Answered(None, other)
+        if _holds(found):
+            return _Answered(found, source=str(other.source))
+    return _Answered(first, source=str(chosen.source))
 
 
 def _holds(days: list) -> bool:

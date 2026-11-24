@@ -15,10 +15,14 @@ from __future__ import annotations
 import unittest
 from datetime import date, timedelta
 
-from app import distrakt
-from app.distrakt import lifecycle
+from app import clock, db, distrakt
+from app.config import Settings
+from app.distrakt import discord_fmt, lifecycle, live
 from app.distrakt import routes as distrakt_routes
 from app.integrations import routes as integrations_routes
+from app.metadata import descriptions
+from app.providers import season as season_rules
+from tests.support import DatabaseTestCase
 
 EMOJIS = {"HBO": "🟪"}
 DEFAULT_EMOJI = "📺"
@@ -56,11 +60,35 @@ class ClosedMonthPayloadTests(unittest.TestCase):
     """A frozen past month. The snapshot is the record of what that month WAS —
     recomputing it against today's history would rewrite history on every open."""
 
-    def _payload(self, doc, link_url=None):
+    def _payload(self, doc, link_url=None, facts=None):
         # A frozen month is by definition one that is over, and how a month
         # stands decides which sections it may carry (discord_fmt.READER_BUCKETS).
         return distrakt_routes._closed_month_payload(
-            doc, "2026-03", EMOJIS, DEFAULT_EMOJI, link_url, distrakt.MonthStanding.PAST)
+            doc, "2026-03", EMOJIS, DEFAULT_EMOJI, link_url, distrakt.MonthStanding.PAST,
+            facts or {})
+
+    def test_its_first_notice_prints_what_the_store_knows_now(self):
+        """What a month froze is which seasons it premiered; what those seasons
+        turned out to be is the show's. A premiere filed when four episodes were
+        announced, now known to have thirteen, is announced at thirteen — and
+        the record's own total, from the day it was filed, is not drawn."""
+        record = _record(1, "Grew Since", kind="series_premiere", total=4,
+                         premiere="9/27", finale="10/18")
+        facts = {("show:tmdb:1", 1): live.facts_of({
+            "total": 13, "cadence": "Sat", "premiere": "9/27", "finale": "1/3",
+            "started_airing": True, "finished_airing": False})}
+        post1 = self._payload({"month": "2026-03", "closed": True, "shows": [record]},
+                              facts=facts)["post1"]
+        self.assertIn("Grew Since S01 (0/13, Sat)` 9/27 - 1/3", post1)
+
+    def test_a_premiere_nothing_knows_is_drawn_as_unknown(self):
+        """No live answer and no shape in the store: no count, no cadence, no
+        dates — never the record's copy from the day it was filed."""
+        record = _record(1, "Not Described", kind="series_premiere", total=4,
+                         premiere="9/27", finale="10/18")
+        post1 = self._payload({"month": "2026-03", "closed": True, "shows": [record]},
+                              facts={("show:tmdb:1", 1): live.facts_of(None)})["post1"]
+        self.assertIn("Not Described S01 (0/0)` ?/? - ?/?", post1)
 
     def test_it_renders_the_stored_roster_and_says_it_is_closed(self):
         doc = {"month": "2026-03", "closed": True,
@@ -135,6 +163,96 @@ class ClosedMonthPayloadTests(unittest.TestCase):
         self.assertNotIn("rate_limited", payload)
 
 
+class TheOneOverlayTests(unittest.TestCase):
+    """What every month payload lays onto its premieres and its list before it
+    draws either (routes._with_season_facts), read by the page's rows and the
+    first notice alike."""
+
+    STARTED = live.facts_of({"total": 10, "cadence": "Mon", "premiere": "3/2",
+                             "finale": None, "started_airing": True,
+                             "finished_airing": False})
+
+    def _rows(self, premieres, listed, facts):
+        shape = distrakt_routes._with_season_facts(lifecycle.shape_of(premieres, listed), facts)
+        return shape, distrakt_routes._rows_for(shape, distrakt.MonthStanding.CURRENT)
+
+    def test_a_premieres_facts_are_the_mappings_and_its_records_total_is_not_drawn(self):
+        premiere = _record(1, "Began", kind="series_premiere", total=4)
+        shape, rows = self._rows([premiere], [], {("show:tmdb:1", 1): self.STARTED})
+        self.assertEqual(shape.series_premieres[0]["total"], 10)
+        row, = rows
+        self.assertEqual((row["total"], row["cadence"], row["premiere"]), (10, "Mon", "3/2"))
+
+    def test_a_started_premiere_the_list_holds_is_drawn_once(self):
+        premiere = _record(1, "Began", kind="series_premiere")
+        listed = _record(1, "Began", kind="keepup", watched=2, total=10)
+        _shape, rows = self._rows([premiere], [listed], {("show:tmdb:1", 1): self.STARTED})
+        self.assertEqual([row["bucket"] for row in rows], ["keepup"])
+
+    def test_a_premiere_nothing_knows_the_list_holds_is_drawn_once(self):
+        """The list holding it is the evidence it began; a flag nobody could
+        read says nothing against that."""
+        premiere = _record(1, "Began", kind="series_premiere")
+        listed = _record(1, "Began", kind="keepup", watched=2, total=10)
+        _shape, rows = self._rows([premiere], [listed],
+                                  {("show:tmdb:1", 1): live.facts_of(None)})
+        self.assertEqual([row["bucket"] for row in rows], ["keepup"])
+
+    def test_a_listed_season_nothing_knows_keeps_its_last_total_and_is_drawn_unknown(self):
+        listed = _record(1, "Down Today", kind="keepup", watched=2, total=10)
+        shape, rows = self._rows([], [listed], {})
+        row, = rows
+        self.assertEqual(row["total"], 10)
+        self.assertIsNone(row["started_airing"])
+        sections = discord_fmt.page_sections(rows)
+        self.assertEqual([day for day, _rows in sections[0].days], [discord_fmt.UNKNOWN_DAY])
+        post2 = discord_fmt.render_post2(rows, EMOJIS, DEFAULT_EMOJI)
+        self.assertIn(f"*{discord_fmt.UNKNOWN_DAY}*", post2)
+        self.assertIn("Down Today", post2)
+
+
+class TheStalePageDrawsTheStoresFactsTests(DatabaseTestCase):
+    """The whole-page fallback asks nobody, and a record keeps no copy of its
+    season's facts — so a premiere and a listed season draw what the title store
+    holds about them, as every other standing does."""
+
+    @staticmethod
+    def _summary(first: date, episodes: int) -> dict:
+        days = [first + timedelta(weeks=week) for week in range(episodes)]
+        return {"season": 1, **season_rules.derive_season(days, clock.today())}
+
+    async def test_a_premiere_and_a_listed_season_draw_what_the_store_holds(self):
+        now = db.now()
+        user_id = (await db.execute(
+            "INSERT INTO users (username, is_admin, calendar_approved, distrakt_approved, "
+            "created_at, updated_at) VALUES ('stale', 1, 1, 1, ?, ?)", (now, now))).lastrowid
+        today = clock.today()
+        month_key = distrakt.month_key(today.year, today.month)
+        await distrakt.save_month(user_id, distrakt.new_month_doc(month_key))
+        await distrakt.add_month_record(user_id, month_key, {
+            "media": "show", "ids": {"tmdb": 11, "trakt": 11}, "season": 1, "title": "Ahead",
+            "network": "HBO", "kind": "series_premiere", "total": 2})
+        await distrakt.add_user_record(user_id, {
+            "media": "show", "ids": {"tmdb": 12, "trakt": 12}, "season": 1, "kind": "keepup",
+            "watched": 1, "total": 3})
+        ahead, airing = today + timedelta(days=7), today - timedelta(days=14)
+        await db.transaction(lambda conn: [
+            descriptions.write_season_summary(conn, "trakt", "show", own, summary,
+                                              ids={"tmdb": own, "trakt": own}, now=db.now())
+            for own, summary in ((11, self._summary(ahead, 6)), (12, self._summary(airing, 8)))])
+
+        payload = await distrakt_routes._stale_month_payload(
+            user_id, month_key, EMOJIS, DEFAULT_EMOJI, None, rate_limited=False,
+            standing=distrakt.MonthStanding.CURRENT, settings=Settings(trakt_client_id="cid"))
+
+        listed, = [row for row in payload["shows"] if row["kind"] == "keepup"]
+        self.assertEqual((listed["total"], listed["cadence"]),
+                         (8, season_rules.WEEKDAY_ABBR[airing.weekday()]))
+        self.assertTrue(listed["started_airing"])
+        self.assertIn(f"(0/6, {season_rules.WEEKDAY_ABBR[ahead.weekday()]})` "
+                      f"{ahead.month}/{ahead.day}", payload["post1"])
+
+
 def _last_month(today: date | None = None) -> tuple[str, int]:
     """(month key, month number) for a month that is certainly over.
 
@@ -178,7 +296,7 @@ class ClosedMonthNoticesAnswerDifferentQuestionsTests(unittest.TestCase):
         ]}
         self.payload = distrakt_routes._closed_month_payload(
             self.doc, self.month_key, EMOJIS, DEFAULT_EMOJI, None,
-            distrakt.MonthStanding.PAST)
+            distrakt.MonthStanding.PAST, {})
 
     def test_the_first_notice_announces_every_premiere_the_month_had(self):
         """The regression this reproduces: the announcement was being put

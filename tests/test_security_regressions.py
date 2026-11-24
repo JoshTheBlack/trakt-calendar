@@ -44,7 +44,7 @@ from app.config import TRUSTED_PROXY_IPS_DEFAULT, Settings
 from tests.support import load_settings, save_settings, settling
 from app.media import user_images
 from app.main import app
-from tests.support import AppTestCase, DetailsPanel
+from tests.support import AppTestCase, DetailsPanel, mark_swept, store_watches
 
 PASSWORD = "correct-horse-battery"
 LOCK = {"max_attempts": auth.LOGIN_MAX_ATTEMPTS, "window_seconds": auth.LOGIN_WINDOW_SECONDS}
@@ -862,6 +862,8 @@ class DistraktDetailsTests(RegressionTestCase):
         asyncio.run(db.transaction(lambda conn: auth.insert_linked_identity(
             conn, user_id=user_id, provider="trakt", provider_user_id=f"uuid-{name}",
             access_token="user-token")))
+        # Its history read whole once, as every linked account's is.
+        asyncio.run(mark_swept(user_id, "trakt"))
         # On the viewer's own list rather than on a month: that is where a season
         # part-way through lives, and it is the first place the route looks.
         asyncio.run(distrakt.add_user_record(user_id, {
@@ -874,19 +876,13 @@ class DistraktDetailsTests(RegressionTestCase):
     # request names it — NOT by the Trakt id the lookup is then placed with.
     KEY = "show:tmdb:1"
 
-    # The shape the column actually holds since progress started carrying the
-    # date each episode was watched. Writing the pre-dates list here instead is
-    # what let this route return an empty set to every real user while its tests
-    # stayed green.
-    WATCHED = '{"1": "2026-07-01T00:00:00Z", "2": "2026-07-02T00:00:00Z", "3": ""}'
+    # Season 3's plays at Trakt, each episode's day — one of them unknown.
+    WATCHED = {1: "2026-07-01T00:00:00Z", 2: "2026-07-02T00:00:00Z", 3: ""}
 
     def details(self, watched=WATCHED):
         if watched is not None:
-            asyncio.run(db.execute(
-                "INSERT OR REPLACE INTO distrakt_show_progress "
-                "(user_id, media, match_source, match_id, season, watched_episodes_json, "
-                "trakt_id) VALUES (?,?,?,?,?,?,?)",
-                (self.user_id, "show", "tmdb", "1", 3, watched, 7)))
+            asyncio.run(store_watches(self.user_id, self.KEY, {3: watched}, "trakt",
+                                      ids={"trakt": 7}))
         self.login("josh")
         with patch("app.providers.trakt.detail.fetch_details", return_value=self.DETAILS):
             return DetailsPanel(self.client.get(
@@ -897,10 +893,10 @@ class DistraktDetailsTests(RegressionTestCase):
         self.assertEqual(panel.episodes, [1, 2, 3, 4, 5])
         self.assertEqual(panel.watched, [1, 2, 3])
 
-    def test_a_pre_dates_progress_row_still_reads(self):
-        """Rows written before episodes carried dates hold a bare list. They are
-        read as dates-unknown everywhere else; this route is not an exception."""
-        self.assertEqual(self.details(watched="[1,2,3]").watched, [1, 2, 3])
+    def test_plays_with_no_day_still_read(self):
+        """A play whose day nobody knows is still a play: watched, day unknown,
+        everywhere else, and this route is not an exception."""
+        self.assertEqual(self.details(watched=[1, 2, 3]).watched, [1, 2, 3])
 
     def test_the_links_are_built_from_the_roster_and_not_from_the_caller(self):
         """A tick opens the service holding the record, and the caller must not
@@ -1129,30 +1125,30 @@ class AccountPageDisclosureTests(RegressionTestCase):
         self.login("tracker")
         self.assertIn("distrakt", self.me().lower())
 
-    def test_a_tracker_user_with_nothing_linked_is_told_what_to_connect(self):
-        """The exact dead end: approved for the tracker, nothing that can read a
-        watch history linked, so every tracker route refuses and nothing says why.
+    def test_a_tracker_user_with_nothing_linked_is_told_what_linking_adds(self):
+        """Approved for the tracker with nothing that keeps a watch history
+        linked: the tracker works — it keeps what they mark there — and the card
+        says linking is optional and what it adds, rather than calling the
+        tracker unfinished.
 
         THE SERVICES ARE NAMED FROM THE REGISTRY, so the sentence stays true as
-        sources are added. It named Trakt alone while Trakt was the only service
-        that could answer, and that sentence became wrong the moment a second one
-        could: it told somebody signed in with the other service to go and link a
-        service they may have chosen against.
+        sources are added: naming one alone would point somebody signed in with
+        the other at a service they may have chosen against.
         """
         self.make_user("tracker", distrakt_approved=True)
         self.login("tracker")
         body = self.me()
-        self.assertIn("to finish setting up distrakt", body)
+        self.assertIn("Linking is optional", body)
         self.assertIn("Trakt or Simkl", body)
+        self.assertNotIn("finish setting up distrakt", body)
 
     def test_the_notice_is_gone_once_any_of_them_is_linked(self):
-        """It asks for A service, not for a particular one — so linking either
-        answers it. Without this the page would go on demanding a link somebody
-        has already made, from a service that is already answering."""
+        """It speaks of A service, not of a particular one — so linking either
+        answers it."""
         user_id = self.make_user("tracker", distrakt_approved=True)
         self.link_identity(user_id, "simkl", 901, "simkl-token")
         self.login("tracker")
-        self.assertNotIn("to finish setting up distrakt", self.me())
+        self.assertNotIn("Linking is optional", self.me())
 
     def test_administrator_is_not_advertised_to_non_admins(self):
         self.make_user("plain")
@@ -1212,16 +1208,13 @@ class DeviceAuthAdoptsTheTokenTests(RegressionTestCase):
         self.assertEqual([r["provider"] for r in rows], ["trakt"])
         self.assertEqual(rows[0]["provider_user_id"], "424242")
 
-    def test_the_linked_account_unblocks_the_tracker(self):
-        """has_trakt_identity is the half of the distrakt gate that was missing."""
-        # As a browser asks for it: the refusal is a redirect to /me for a
-        # navigation, which is exactly the symptom — the tracker bouncing to the
-        # account page with no explanation.
+    def test_the_tracker_opens_before_and_after_the_link(self):
+        """The tracker's gate is its grant alone, so linking adds a history to
+        read and is never what opens it — the page is there on both sides."""
         browser = {"accept": "text/html"}
         asyncio.run(auth.set_distrakt_approved(self.user_id, True))
         self.login("boss")  # a fresh session, so the flag is re-read
-        resp = self.client.get("/distrakt", headers=browser, follow_redirects=False)
-        self.assertEqual((resp.status_code, resp.headers["location"]), (303, "/me"))
+        self.assertEqual(self.client.get("/distrakt", headers=browser).status_code, 200)
         self.poll()
         self.login("boss")
         self.assertEqual(self.client.get("/distrakt", headers=browser).status_code, 200)

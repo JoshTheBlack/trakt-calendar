@@ -39,6 +39,12 @@ CARDS (`queue_cards`, reason `REASON_CARD`): a service declaring
 Capabilities.describes_every_card (TMDB) is asked about each title on the
 calendars the heartbeat keeps current that it has an id for and no row of,
 within the same minute the sparse listings share (`_background_room`).
+
+A SEASON A CALLER HOLDS IS DESCRIBED BY THE SERVICE ITS WALK WAITS ON
+(`queue_owed_seasons`, reason `REASON_OWED_SEASON`): handed a list of seasons, it
+queues for each the service panel.season_summaries says is still owed its shape,
+within that same minute — so a season held on a page nobody opens is described
+anyway. The caller decides what it holds; this module reads none of its tables.
 """
 from __future__ import annotations
 
@@ -56,7 +62,7 @@ from zoneinfo import ZoneInfo
 from .. import after_response, db, endpoints, providers
 from ..providers import detail_source
 from ..providers.base import Media, SourceUnavailable
-from . import descriptions, episodes, groups, holders, identity, rows, tables
+from . import descriptions, episodes, groups, holders, identity, panel, rows, tables
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +75,7 @@ REASON_CEILING = "ceiling"
 REASON_LISTED = "listed"
 REASON_CARD = "card"
 REASON_MARK = "mark"
+REASON_OWED_SEASON = "owed season"
 
 # HOW MANY ROWS ONE VIEW MAY QUEUE. A panel is one title: every service that
 # knows it, its row and the season on screen. A page of rows is a tracker month
@@ -561,13 +568,14 @@ async def queue_listed(settings, *, now: int | None = None) -> int:
 
 # WHAT THE HEARTBEAT QUEUES ON ITS OWN, rather than for a viewer: sparse listings
 # (`queue_listed`), the calendar's titles a service has no description of yet
-# (`queue_cards`) and the seasons whose episodes a drawn calendar is kept by
-# (`queue_marks`). TOGETHER they keep no more than a service's minute
-# (`PER_MINUTE`) waiting, so whatever a viewer queues is never more than a
+# (`queue_cards`), the seasons whose episodes a drawn calendar is kept by
+# (`queue_marks`) and the seasons a caller holds that a service still owes a
+# shape of (`queue_owed_seasons`). TOGETHER they keep no more than a service's
+# minute (`PER_MINUTE`) waiting, so whatever a viewer queues is never more than a
 # minute's drain behind them; a minute each would put it two minutes behind. The
 # sparse listings, queued first each tick, are the ones a card draws with no
 # words at all.
-_BACKGROUND_REASONS = (REASON_LISTED, REASON_CARD, REASON_MARK)
+_BACKGROUND_REASONS = (REASON_LISTED, REASON_CARD, REASON_MARK, REASON_OWED_SEASON)
 
 
 def _background_room(conn: db.Connection, source: str) -> int:
@@ -774,6 +782,116 @@ async def queue_marks(settings, first: date, last: date, *, today: date,
     if queued:
         logger.info("title store: queued %d season(s) whose episodes keep a calendar", queued)
     return queued
+
+
+# A SEASON A SERVICE WILL NOT DESCRIBE is given up on after this many refreshes
+# that failed or said nothing, over about fifteen hours of the doubling backoff —
+# the sparse listings' ceiling (`LISTED_GIVE_UP_AFTER`), and for the same reason:
+# a season held for years would otherwise be asked about daily for all of them.
+# The walk then waits on that service for good (panel.season_summaries' `owed`),
+# which is what asking would do too — a service that cannot answer is never
+# passed over (detail_source.for_season) — and its readers draw it as not known.
+# A view of it still queues it (`queue_viewed`), once its backoff has passed.
+OWED_SEASON_GIVE_UP_AFTER = LISTED_GIVE_UP_AFTER
+
+
+async def queue_owed_seasons(settings, wanted: Iterable[panel.SeasonWanted], *, today: date,
+                             now: int | None = None) -> int:
+    """Queue, for each season of `wanted` — a list a caller hands in, of seasons
+    it holds and draws from the store — the service the season's walk is still
+    owed by (panel.season_summaries' `owed`), with reason `REASON_OWED_SEASON`,
+    inside what the heartbeat may keep waiting (`_background_room`), in the
+    order handed in. Returns how many were queued.
+
+    WHY: a season's facts are drawn from the store (panel.season_summaries), and a
+    season only gets there when something reads it — a page that draws it, which
+    queues what it is owed (`queue_viewed`). A season held on a page nobody opens
+    would draw "not known" for good; this describes it anyway, on the heartbeat.
+
+    WHAT IS OWED IS THE WALK'S, NOT A SECOND RULE: the first service in the
+    DECLARED order (the instance's settings, no viewer's) that would answer for
+    the season and whose shape of it the store does not hold. An answer that
+    holds none of it is filed as the season described empty
+    (app/metadata/descriptions.py), which hands the season to the next service, so
+    a later tick queues that one — detail_source.for_season's handover, made
+    across ticks. A season some service already answers for is owed nothing.
+    THE PRICE OF THE DECLARED ORDER: a viewer whose totals order puts another
+    service first may be owed a season this never queues; their own view of it
+    queues it (`queue_viewed` with the walk's `owed`, as every season a page
+    draws is).
+
+    A season whose last refresh failed waits out the backoff, and one that has
+    failed `OWED_SEASON_GIVE_UP_AFTER` times is not queued again — both read off
+    the service's group of the season, which a failure always leaves
+    (descriptions.plan_failures). A season already queued is not queued twice.
+    """
+    ts = db.now() if now is None else now
+    askable = {source for source, _port in _askable(settings)}
+    wanted = list(wanted)
+    if not wanted or not askable:
+        return 0
+
+    # READ, THEN WRITE, as every heartbeat queue here does: the walk reads every
+    # season handed in, and a minute's allowance is all a tick may queue.
+    def _owed(conn) -> dict[str, list[Entry]]:
+        found = panel.season_summaries(conn, settings, wanted, order=None, today=today)
+        owing = [(item, answered.owed) for item, answered in zip(wanted, found)
+                 if answered.owed is not None and str(answered.owed.source) in askable]
+        failures = _season_failures(conn, {(item.title_key, int(item.season))
+                                           for item, _owed in owing})
+        owed: dict[str, list[Entry]] = {}
+        for item, owner in owing:
+            source = str(owner.source)
+            failed = failures.get((item.title_key, int(item.season), source))
+            if failed is not None and (failed["fail_count"] >= OWED_SEASON_GIVE_UP_AFTER
+                                       or _backed_off(failed, ts)):
+                continue
+            entries = owed.setdefault(source, [])
+            if len(entries) < PER_MINUTE[source]:
+                entries.append(Entry(source, str(item.media), str(owner.source_id),
+                                     int(item.season)))
+        return owed
+
+    owed = await db.run(_owed)
+    if not owed:
+        return 0
+
+    def _work(conn) -> int:
+        return sum(_queue(conn, entries, now=ts, reason=REASON_OWED_SEASON,
+                          limit=_background_room(conn, source))
+                   for source, entries in owed.items())
+
+    queued = await db.transaction(_work)
+    if queued:
+        logger.info("title store: queued %d held season(s) a service owes a shape of", queued)
+    return queued
+
+
+def _season_failures(conn: db.Connection,
+                     pairs: set[tuple[str, int]]) -> dict[tuple[str, int, str], dict]:
+    """{(title key, season, service): {"failed_at", "fail_count"}} for every
+    service's group of each season in `pairs` that carries a failure — one read
+    for every season asked about."""
+    sources = [source for source in groups.sources()
+               if groups.has(tables.SEASONS, source, "fail_count")]
+    if not pairs or not sources:
+        return {}
+    columns = ", ".join(
+        f"{groups.column(tables.SEASONS, source, 'failed_at', 's')} AS {source}_failed_at, "
+        f"{groups.column(tables.SEASONS, source, 'fail_count', 's')} AS {source}_fail_count"
+        for source in sources)
+    found: dict[tuple[str, int, str], dict] = {}
+    for row in conn.execute(
+            f"SELECT s.title_key, s.season, {columns} FROM json_each(?) w "
+            f"CROSS JOIN {tables.SEASONS} s ON s.title_key = json_extract(w.value, '$[0]') "
+            f"AND s.season = json_extract(w.value, '$[1]')",
+            (json.dumps(sorted(pairs)),)):
+        for source in sources:
+            if row[f"{source}_fail_count"]:
+                found[(str(row["title_key"]), int(row["season"]), source)] = {
+                    "failed_at": row[f"{source}_failed_at"],
+                    "fail_count": int(row[f"{source}_fail_count"])}
+    return found
 
 
 async def listings_owed() -> int:

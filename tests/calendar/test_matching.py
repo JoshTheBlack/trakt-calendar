@@ -23,7 +23,7 @@ import unittest
 from datetime import date
 
 from app import db
-from app.calendar import cache as calendar_cache, enrich as calendar_enrich, entries
+from app.calendar import cache as calendar_cache, enrich as calendar_enrich
 from app.calendar import query as calendar_query
 from app.providers.base import Record, Source
 from tests import support

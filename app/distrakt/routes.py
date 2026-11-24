@@ -17,22 +17,21 @@ tracker stays usable through a rate-limit window instead of showing 0/0.
 """
 from __future__ import annotations
 
-import asyncio
 import calendar as _calendar
 import hashlib
 import json
 import logging
 from collections.abc import Mapping, Sequence
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from typing import NamedTuple
-from urllib.parse import quote
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 from . import (arrival, backfill, counts, discord_fmt, episode_progress, film_snapshots,
                history_forgetting,
-               history_passes, lifecycle, live, post_memo, prefs, rollover, slug_repair, tracker_settings,
+               history_passes, lifecycle, live, mark_undo, marks, post_memo, prefs, rollover, slug_repair, tracker_settings,
                unsettled, watch_history, watchlist_writes)
 # The data layer is reached through this package's own public surface, the same
 # names an outside caller uses, rather than through the six modules those names
@@ -44,6 +43,7 @@ from ..auth import AuthLevel, second_press, viewer
 from ..calendar import share_highlights, share_links
 from ..config import load_settings
 from ..metadata import identity as title_identity
+from ..metadata import labels as title_labels
 from ..metadata import panel as metadata_panel
 from ..metadata import pictures as metadata_pictures
 from ..metadata import plays as stored_plays
@@ -57,14 +57,14 @@ from ..perftrace import span
 # a chosen result back out of it. What a result DOES once chosen is this file's.
 from ..providers import detail_source, season_choices, title_search
 from ..providers.base import (ItemKey, Media, Source, SourceUnavailable,
-                              parse_item_key, parse_media, proxied_image, resolve_key)
+                              parse_item_key, proxied_image, resolve_key)
 from ..providers.trakt import TraktError
 # Reached through the MODULE rather than by importing the functions off it. A name
 # bound at import time is a second reference to the same function that patching
 # the owning module cannot reach, so a test double installed on
-# app.providers.trakt.detail would leave this file calling the real one — a live
+# app.providers.trakt.sync would leave this file calling the real one — a live
 # network call in a test that then passes for the wrong reason.
-from ..providers.trakt import detail as trakt_detail, sync as trakt_sync
+from ..providers.trakt import sync as trakt_sync
 from ..sources import prefs as source_prefs
 from ..templating import templates
 
@@ -278,7 +278,14 @@ async def _rewatch_question(user_id, settings, record, key, season: int, total,
 
     `(None, "")` FOR ALMOST EVERY ADD, which is the case that must stay cheap: a
     season with no history at all fails the count test on its first comparison.
+
+    AND WHILE A HISTORY IS STILL BEING READ FOR THE FIRST TIME
+    (history_passes.FirstReads.holds): nothing is decided from part of one, so
+    the season goes onto the list unasked, and the month under way finishes it
+    once the read has, if the history says it is whole (lifecycle.advance).
     """
+    if (await history_passes.first_reads(settings, user_id)).holds:
+        return None, ""
     try:
         await watch_history.refresh_title(settings, user_id, record)
     # Deliberately broad: this is what the question is asked OF, not the add
@@ -337,7 +344,6 @@ async def _file_finished(user_id, month_key: str, record: dict, detail) -> dict:
     total = int((detail or {}).get("total") or 0)
     return await distrakt_store.add_month_record(user_id, month_key, {
         **record,
-        **{field: (detail or {}).get(field) for field in lifecycle.CATALOGUE_FIELDS},
         "kind": distrakt_store.RecordKind.COMPLETED,
         "watched": total,
         "total": total,
@@ -369,13 +375,6 @@ async def _record_past(user_id, month_key: str, show: dict, detail, settings) ->
     makes a wrong one wrong for ever: it renders as a part-watched season on a
     month nothing will ever revisit, and reaches the ranker import as a wrong
     episode count.
-
-    THE AIR-DATE FLAGS ARE STATED RATHER THAN READ. Every other record takes them
-    from the lookup, which is right while a season is still being kept up with;
-    here the viewer has said one was finished in a month that has ended, so it had
-    started and had finished — and a lookup that happens to disagree (a service
-    still listing an unaired episode, a catalogue since reshaped) would render
-    their own statement back to them as a season that never began.
     """
     total = int((detail or {}).get("total") or 0)
     if not total:
@@ -387,11 +386,6 @@ async def _record_past(user_id, month_key: str, show: dict, detail, settings) ->
             "kind": distrakt_store.RecordKind.COMPLETED,
             "watched": total,
             "total": total,
-            "cadence": (detail or {}).get("cadence"),
-            "premiere": (detail or {}).get("premiere"),
-            "finale": (detail or {}).get("finale"),
-            "started_airing": True,
-            "finished_airing": True,
         })
     except distrakt_store.UnkeyableRecord as exc:
         return str(exc)
@@ -566,9 +560,10 @@ def _posts(inputs: discord_fmt.PostInputs, emojis: dict, default_emoji: str) -> 
     return {"post1": post1, "post2": post2, "post_inputs": inputs}
 
 
-def _untracked(show: Mapping, tracked_by: Sequence[str] | None) -> bool:
-    """Whether NO service this viewer's tracker reads lists the title — so no
-    viewing of it will ever be counted, and the row says so.
+def _untracked(show: Mapping, tracked_by: Sequence[str] | None,
+               marks_offered: bool = False) -> bool:
+    """Whether NO source this viewer's tracker reads can ever hold the title — so
+    no viewing of it will ever be counted, and the row says so.
 
     A TITLE CAN BE ADDED THAT NO TRACKING SERVICE LISTS: the search finds it in
     a catalogue that keeps no watch history (TMDB), and the lookups by shared id
@@ -577,22 +572,87 @@ def _untracked(show: Mapping, tracked_by: Sequence[str] | None) -> bool:
     it — but a row that silently stays at zero reads as "not watched yet". The
     answer is read off the row's own ids, so a later lookup that finds the title
     (arrival.ask_for_missing_ids, once a day) clears the mark with no step of its
-    own."""
+    own.
+
+    A HISTORY THE VIEWER CAN ADD TO HOLDS EVERY TITLE — decided by whether they
+    can add to it, never by its name. The app's own history files a play under
+    the title's own key, so it can hold any title; but only where the viewer is
+    offered marks (`marks_offered`, marks.offered, asked once a page). A viewer
+    with a linked service and leftover marks from before they linked it counts
+    those marks and can make no more, so for a title their service has no id
+    for, nothing can ever fill the row — and the row says so. Otherwise a row is
+    judged by the ids of the services that are read from."""
     if tracked_by is None:
         return False
+    services = [source for source in tracked_by
+                if providers.history_source(source).declared.has_remote_pass]
+    if marks_offered and len(services) < len(tracked_by):
+        return False
+    if not services:
+        return False
     ids = show.get("ids") or {}
-    return not any(ids.get(str(source)) not in (None, "") for source in tracked_by)
+    return not any(ids.get(str(source)) not in (None, "") for source in services)
+
+
+# The buckets the viewer's own list draws in — what a row's "watched the next
+# one" is offered on; a premiere not begun has nothing to watch yet, and a
+# settled row nothing left.
+_LISTED_BUCKETS = frozenset({distrakt_store.Bucket.KEEPUP, distrakt_store.Bucket.CLEANUP})
+
+
+def _with_season_facts(shape: lifecycle.MonthShape,
+                       facts: Mapping[tuple[str, int], Mapping]) -> lifecycle.MonthShape:
+    """`shape` with every premiere's and every listed season's facts laid on —
+    total, cadence, premiere and finale, whether it has started and finished
+    airing — from ONE mapping (live.month_facts: this load's answer where it has
+    one, the title store's otherwise, NOT KNOWN where neither says).
+
+    THE ONE OVERLAY, FOR EVERY STANDING. A record keeps no copy of a season's
+    facts (store.SEASON_FACTS): what a month premiered is the month's, and what
+    those seasons turned out to be is the show's, followed for ever — so a closed
+    month's first notice, re-drawn a year on, prints what is known about each
+    premiere now. The page's rows and the first notice both read the shape this
+    returns, which is why the overlay is laid on the shape and not on the rows
+    alone: the notice announces premieres the page leaves out.
+
+    A PREMIERE'S TOTAL IS THE STORE'S, NEVER ITS RECORD'S. The record's `total`
+    is what it was imported with, and nothing writes it again; drawn beside the
+    store's dates it would be a count from one moment and a schedule from
+    another. A premiere nothing knows draws none ("x/0") until it is described.
+    A LISTED season's total is its record's where nothing knows the season: the
+    list writes it on every load that does (lifecycle.follow), so it is the last
+    count read, which is what the row's note says.
+
+    SETTLED RECORDS ARE LEFT AS THEY ARE: a verdict is drawn with the counts it
+    was reached on and no dates."""
+    def premiere(rec: dict) -> dict:
+        return {**rec, "total": 0, **facts.get(live.live_key(rec), live.NOT_KNOWN)}
+
+    def listed(rec: dict) -> dict:
+        return {**rec, **facts.get(live.live_key(rec), live.NOT_KNOWN)}
+
+    return shape._replace(
+        series_premieres=[premiere(rec) for rec in shape.series_premieres],
+        season_premieres=[premiere(rec) for rec in shape.season_premieres],
+        listed=[listed(rec) for rec in shape.listed])
 
 
 def _rows_for(shape: lifecycle.MonthShape,
               standing: distrakt_store.MonthStanding,
-              tracked_by: Sequence[str] | None = None) -> list[dict]:
-    """The rows the page's list draws from, in this month's standing.
+              tracked_by: Sequence[str] | None = None, *,
+              marks_offered: bool = False,
+              next_up: Mapping[tuple[str, int], int] | None = None) -> list[dict]:
+    """The rows the page's list draws from, in this month's standing — from a
+    shape whose seasons' facts are already laid on (`_with_season_facts`).
 
     `tracked_by` names the services whose watch history this viewer's tracker
     reads (watch_history.history_sources), for a month still being kept; a row
     holding an id for none of them is marked `untracked` — see
     `_untracked`. None for a frozen month, which reads no service.
+    `marks_offered` is marks.offered's answer for the viewer, asked once for the
+    page and handed to every row. `next_up` is the episode each listed row's
+    "watched the next one" marks, by (key, season) — only where marks are offered
+    on the month under way; a row it does not name draws no such control.
 
     THREE COLLECTIONS, JOINED HERE AND NOWHERE EARLIER. What began in the month,
     what the month settled, and what the viewer has in hand are separate all the
@@ -640,15 +700,28 @@ def _rows_for(shape: lifecycle.MonthShape,
     # it has already aired (Gnomes: Simkl's calendar dates S01E01 7 October,
     # Trakt 7 September) was drawn nowhere — only the first notice named it, and
     # it could not be removed.
+    # A premiere NOTHING KNOWS the facts of right now is left out on the same
+    # terms: the list holding it is the evidence it began, and its flag being
+    # None says nothing against that.
     held = {(s["key"], int(s["season"])) for s in shape.listed}
     announced = [{**s, "bucket": distrakt_store.bucket_of_kind(s["kind"])}
                  for s in shape.premieres()
                  if (s["key"], int(s["season"])) not in decided
-                 and not (s.get("started_airing") and (s["key"], int(s["season"])) in held)]
+                 and not ((s.get("started_airing") or not discord_fmt.season_known(s))
+                          and (s["key"], int(s["season"])) in held)]
     rows = []
     for show in (*announced, *shape.listed, *shape.settled):
         if show["bucket"] not in allowed:
             continue
+        # A FINISHED SEASON THE TRACKER COULD NOT FILE (lifecycle.finish_of, the
+        # decision `advance` made and left on the row as `unfiled`): its row says
+        # why, and offers taking it off the list and — for a month that is over —
+        # filling that month in. Only a listed row: nothing else is waiting.
+        unfiled = show.get("unfiled") if show["bucket"] in _LISTED_BUCKETS else None
+        show = {**show,
+                "unfiled_said": lifecycle.unfiled_sentence(unfiled) if unfiled else "",
+                "unfiled_fills": bool(unfiled and unfiled.month and distrakt_store.month_standing(
+                    unfiled.month) is distrakt_store.MonthStanding.PAST)}
         # The stored flag under the name the browser draws the marker from, and
         # the counts string the row draws — which a live show already carries and
         # a row read straight out of storage does not. Built here rather than in
@@ -663,7 +736,9 @@ def _rows_for(shape: lifecycle.MonthShape,
             row_count = counts.row_count(per_source, show.get("total"), live.source_order())
             show = {**show, "count_label": row_count.label, "count_split": row_count.split}
         rows.append({**show, "returned": bool(show.get("came_back")),
-                     "untracked": _untracked(show, tracked_by),
+                     "untracked": _untracked(show, tracked_by, marks_offered),
+                     "next_episode": (next_up or {}).get((str(show["key"]), int(show["season"])))
+                     if show["bucket"] in _LISTED_BUCKETS else None,
                      "counts": show.get("counts") or counts.counts_label(
                          per_source, show.get("total"), live.source_labels(),
                          live.source_order()),
@@ -685,20 +760,29 @@ def _rows_for(shape: lifecycle.MonthShape,
 async def _stale_month_payload(user_id: int, month_key: str, emojis: dict, default_emoji: str,
                                link_url: str | None, rate_limited: bool,
                                standing: distrakt_store.MonthStanding,
-                               settings) -> dict:
+                               settings,
+                               reads: history_passes.FirstReads | None = None) -> dict:
     """Render a month WITHOUT any provider call, from whatever is last persisted —
     the top-level fallback when a shared refresh prerequisite hit a rate limit or
-    was unreachable. Stored records already carry each show's last-known
-    watched/total/cadence/dates, so this projects them offline, attaching a
-    visible notice so stale-but-real beats a false 0/0 or a 500. `rate_limited`
-    only chooses the notice wording; both cases degrade identically and return
-    HTTP 200.
+    was unreachable. Stored records carry each show's last-known counts, and the
+    title store each season's facts (live.month_facts, asking nobody), so this
+    projects them offline, attaching a visible notice so stale-but-real beats a
+    false 0/0 or a 500. `rate_limited` only chooses the notice wording; both
+    cases degrade identically and return HTTP 200.
+
+    AND THE MONTH HELD WHILE A HISTORY IS STILL BEING READ FOR THE FIRST TIME
+    (`reads`, history_passes.FirstReads.holds): nothing is decided from a history
+    one of whose services has not been read, so the month is drawn exactly as it
+    stood, saying why — with the read's own progress beside it while one runs
+    (`history_reading`, which asks for itself every two seconds and fetches the
+    month again once the read has ended), or that it could not finish.
 
     THE VIEWER'S OWN LIST IS RENDERED TOO, and it used to be left out. The stated
     reason was that every row on it would need the season lookup that had just
     failed — true, and it does not follow that the rows cannot be drawn: each one
-    carries its own last-known counts and dates (live.stored_shows), which is
-    what the degraded LIVE path has always drawn for a single failed title. What
+    carries its own last-known counts, and the store its season's facts
+    (live.stored_shows), which is what the degraded LIVE path draws for a single
+    failed title. What
     the old shape produced instead was a page whose whole list vanished on a
     refresh and came back on a reload, which reads as data loss rather than as a
     service being briefly unreachable.
@@ -722,23 +806,36 @@ async def _stale_month_payload(user_id: int, month_key: str, emojis: dict, defau
                                                     watch_history.viewer_tz(settings))
     listed = (await distrakt_store.user_records(user_id)
               if standing is distrakt_store.MonthStanding.CURRENT else [])
-    shape = lifecycle.shape_of(distrakt_store.frozen_shows(doc) if doc else [],
-                               live.stored_shows(listed, settings, await live.totals_order(user_id)))
+    records = distrakt_store.frozen_shows(doc) if doc else []
+    order = await live.totals_order(user_id)
+    facts = await live.month_facts(
+        settings, [*lifecycle.shape_of(records).premieres(), *listed], order=order)
+    labels = live.source_labels()
+    held = reads is not None and reads.holds
+    shape = _with_season_facts(
+        lifecycle.shape_of(records, live.stored_shows(
+            listed, settings, order=order, facts=facts,
+            note=_first_read_note(reads, labels) if held else "")),
+        facts)
     trackers = [str(source) for source in await watch_history.history_sources(settings, user_id)]
-    shows = _rows_for(shape, standing, trackers)
+    shows = _rows_for(shape, standing, trackers,
+                      marks_offered=await marks.offered(user_id))
     # EVERY SERVICE THE TRACKER READS IS NAMED, because this page is only drawn
     # when none of them answered — naming Trakt alone told a Simkl account the
-    # wrong thing.
-    labels = live.source_labels()
-    named = [labels.get(source, source) for source in trackers]
+    # wrong thing. A SERVICE, NOT THE APP'S OWN HISTORY: what the viewer marked
+    # here is read from this app's own storage and cannot go quiet, so only a
+    # source read from somewhere (`has_remote_pass`) can be the one that did.
+    named = [labels.get(source, source) for source in trackers
+             if providers.history_source(source).declared.has_remote_pass]
     services = live.and_list(named) or "The services this tracker reads"
-    notice = (
-        f"{services} {'is' if len(named) == 1 else 'are'} rate-limiting us right now — "
-        "showing last-known totals. Refresh again in a moment."
-        if rate_limited else
-        f"Couldn't reach {services} just now — showing last-known totals. "
-        "Try refreshing again shortly."
-    )
+    if held:
+        notice = _first_read_notice(reads, labels)
+    elif rate_limited:
+        notice = (f"{services} {'is' if len(named) == 1 else 'are'} rate-limiting us right "
+                  "now — showing last-known totals. Refresh again in a moment.")
+    else:
+        notice = (f"Couldn't reach {services} just now — showing last-known totals. "
+                  "Try refreshing again shortly.")
     return {
         "ok": True,
         "month": month_key,
@@ -762,16 +859,54 @@ async def _stale_month_payload(user_id: int, month_key: str, emojis: dict, defau
         # still surface — this stays accurate metadata rather than a banner trigger.
         "rate_limited": rate_limited,
         "notice": notice,
+        # A FIRST READ STILL RUNNING draws its progress beside the month, and the
+        # month fetches itself again once it has ended (_distrakt_month.html).
+        "history_reading": bool(reads is not None and reads.reading),
     }
+
+
+def _first_read_notice(reads: history_passes.FirstReads, labels: Mapping[str, str]) -> str:
+    """What a month held for a first read says: which services are still being
+    read, or which could not finish — the month as it stood until they are."""
+    if reads.reading:
+        names = live.and_list([labels.get(source, source) for source in reads.reading])
+        return (f"Reading your history from {names} for the first time — this month is "
+                "shown as it stood until that's done.")
+    names = live.and_list([labels.get(source, source) for source in reads.failed])
+    return (f"Couldn't finish reading your history from {names} yet — this month is shown "
+            "as it stood; trying again in a few minutes.")
+
+
+def _first_read_note(reads: history_passes.FirstReads, labels: Mapping[str, str]) -> str:
+    """The same reason, as one held row's own tooltip says it."""
+    names = live.and_list([labels.get(source, source) for source in reads.owed])
+    state = ("is being read for the first time" if reads.reading
+             else "hasn't been read in full yet")
+    return (f"Your history from {names} {state} — these are the last counts recorded, and "
+            "nothing is decided from them until it has been.")
+
+
+def _owed_source(found: metadata_panel.SeasonSummary | None) -> str | None:
+    """The service a season's store walk is still waiting for (the summary's
+    `owed`), or None — a season some service answers for, or one not read."""
+    return str(found.owed.source) if found is not None and found.owed is not None else None
 
 
 def _closed_month_payload(doc: dict, month_key: str, emojis: dict, default_emoji: str,
                           link_url: str | None,
-                          standing: distrakt_store.MonthStanding) -> dict:
-    """A frozen past month, rendered straight from its own snapshot with NO Trakt
-    calls. The snapshot is the record of what that month WAS — recomputing it
-    against today's watch history would rewrite history every time it was opened."""
-    shape = lifecycle.shape_of(distrakt_store.frozen_shows(doc))
+                          standing: distrakt_store.MonthStanding,
+                          facts: Mapping[tuple[str, int], Mapping]) -> dict:
+    """A frozen past month, rendered straight from its own records with NO
+    provider call and no write: a pure projection of the records and `facts`,
+    what the title store says now about each premiere's season (the caller
+    reads them, live.store_summaries).
+
+    WHAT THE MONTH FROZE IS ITS MEMBERSHIP — which seasons it premiered,
+    completed or gave up on, and the counts a verdict was reached on — and that
+    is drawn as recorded: recomputing it against today's watch history would
+    rewrite history every time it was opened. What a premiere's season turned
+    out to be is the show's, and is drawn as known today."""
+    shape = _with_season_facts(lifecycle.shape_of(distrakt_store.frozen_shows(doc)), facts)
     shows = _rows_for(shape, standing)
     return {
         "ok": True, "month": month_key, "closed": True, "readonly": False, "shows": shows,
@@ -1081,6 +1216,19 @@ async def _live_month_payload(user_id: int, doc: dict, month_key: str, settings,
         (state, watched_lookup, completed_lookup, dates_lookup, movies, plays,
          unreadable) = await _sync_watch_history(
             settings, user_id, everything, month_key, force_fresh, today)
+        # NOTHING IS DECIDED FROM A HISTORY STILL BEING READ FOR THE FIRST TIME
+        # (history_passes.FirstReads.holds): no finish, no question, no verdict
+        # questioned — the month is drawn as it stood, and says why.
+        reads = watch_history.first_reads(state)
+        if reads.holds:
+            return await _stale_month_payload(
+                user_id, month_key, emojis, default_emoji, link_url, rate_limited=False,
+                standing=standing, settings=settings, reads=reads), 200
+        # A FIRST READ THAT FAILED, with another service read: the month is
+        # decided without it, and names it beside every other service that could
+        # not be read this time.
+        unreadable = [*unreadable, *(source for source in reads.failed
+                                     if source not in unreadable)]
         if under_way:
             # The history has moved, so what it reported is folded back into the
             # records: a season the viewer had finished and has now watched more
@@ -1151,15 +1299,15 @@ async def _live_month_payload(user_id: int, doc: dict, month_key: str, settings,
 
     # The transitions, all of them, off the facts just gathered and with no further
     # provider call — see lifecycle.advance. A month that is not the one under way
-    # has no viewer list to move anything on or off, so it only has its premiere
-    # records corrected.
+    # has no viewer list to move anything on or off, so it only reports what it
+    # holds.
     with span("payload.lifecycle", n=len(computed)):
         if under_way:
             shape = await lifecycle.advance(
                 user_id, month_key, premieres=live_premieres, listed=live_listed,
                 completed_on=completed_lookup)
         else:
-            shape = await lifecycle.announce(user_id, month_key, live_premieres)
+            shape = await lifecycle.announce(user_id, month_key)
 
     # WHETHER WHAT THIS MONTH SETTLED IS STILL BACKED BY THE SERVICES. A verdict is
     # never recomputed — it keeps the numbers it was reached on, which is why the
@@ -1205,7 +1353,26 @@ async def _live_month_payload(user_id: int, doc: dict, month_key: str, settings,
             # questioned against the service the page is already showing.
             order=list(sources))
 
-    shows = _rows_for(shape, standing, [str(source) for source in sources])
+    # WHAT EACH SEASON IS, laid on once for the rows and the first notice: this
+    # load's answers — the very facts the transitions above decided by — and the
+    # title store's for a premiere or listed season the load did not answer.
+    with span("payload.season_facts"):
+        facts = await live.month_facts(
+            settings, [*shape.premieres(), *shape.listed],
+            order=await live.totals_order(user_id), answered=computed)
+    shape = _with_season_facts(shape, facts)
+    offered = await marks.offered(user_id)
+    # THE NEXT EPISODE EACH LISTED ROW WOULD MARK, for a viewer offered marks on
+    # the month under way: the lowest of the season's episodes (its total, as the
+    # row draws it) that no source in this load's watch state holds — the same
+    # state, the viewer's floors applied, the row's own count was read from.
+    next_up = ({live.live_key(rec): found for rec in shape.listed
+                if (found := episode_progress.next_episode(
+                    rec.get("total"), watch_history.held_episodes(
+                        state, live.live_key(rec)[0], int(rec["season"]))))}
+               if under_way and offered else {})
+    shows = _rows_for(shape, standing, [str(source) for source in sources],
+                      marks_offered=offered, next_up=next_up)
     if premieres and season_fresh:
         await distrakt_store.stamp_refreshed(user_id, month_key)
 
@@ -1369,19 +1536,32 @@ async def _distrakt_month_payload(user_id: int, year: int, month: int, settings,
             # stored untitled; it is named from the title store before it is drawn.
             doc["movies"] = await film_snapshots.name_month(user_id, month_key,
                                                             list(doc.get("movies") or []))
+            # WHAT EACH PREMIERE'S SEASON IS NOW, from the title store alone, in
+            # the viewer's totals order — the facts its first notice prints.
+            shows = distrakt_store.frozen_shows(doc)
+            summaries = await live.store_summaries(
+                settings, lifecycle.shape_of(shows).premieres(),
+                order=await live.totals_order(user_id))
             # AND ITS ROWS DRAWN ARE TITLES VIEWED, as an open month's are below: a
             # film still untitled is described behind the page, so a later load
             # names it without anybody opening its panel (app/metadata/refresh.py).
+            # A PREMIERE THE STORE CANNOT DESCRIBE YET NAMES THE SERVICE ITS WALK
+            # IS WAITING FOR, and that one alone, as a calendar card's season line
+            # does: asking every service would spend the others' allowance on a
+            # season the walk will not read from them.
             metadata_refresh.viewed(
                 settings,
-                [metadata_refresh.Wanted(str(show.get("media") or Media.SHOW),
-                                         show.get("ids") or {}, show.get("season"))
-                 for show in distrakt_store.frozen_shows(doc)]
+                [metadata_refresh.Wanted(
+                    str(show.get("media") or Media.SHOW), show.get("ids") or {},
+                    show.get("season"),
+                    source=_owed_source(summaries.get(live.live_key(show))))
+                 for show in shows]
                 + [metadata_refresh.Wanted(str(Media.MOVIE), film.get("ids") or {})
                    for film in doc["movies"]],
                 budget=metadata_refresh.ROWS_BUDGET)
-            return _closed_month_payload(doc, month_key, emojis, default_emoji,
-                                         link_url, standing), 200
+            return _closed_month_payload(
+                doc, month_key, emojis, default_emoji, link_url, standing,
+                {key: live.facts_of(found.summary) for key, found in summaries.items()}), 200
         return await _live_month_payload(
             user_id, doc, month_key, settings, emojis, default_emoji, link_url,
             force_fresh, today)
@@ -1629,6 +1809,10 @@ def _month_context(request: Request, payload: dict, year: int, month: int,
         "request": request,
         "sections": discord_fmt.page_sections(shows),
         "films": discord_fmt.page_films(payload.get("movies")),
+        # Whether any row draws a "watched the next one" control, so every other
+        # row holds its room and the columns before it line up
+        # (_distrakt_rows.html's `next_room`).
+        "next_room": any(show.get("next_episode") for show in shows),
         "asks": _ask_rows(payload),
         "import_due": bool(payload.get("import_due")),
         "empty_note": payload.get("empty_note") or "",
@@ -1651,6 +1835,9 @@ def _month_context(request: Request, payload: dict, year: int, month: int,
         # until it is named, and fetches itself again then (`_naming_url`).
         "naming_url": _naming_url(year, month, payload.get("movies")),
         "naming_every": NAMING_EVERY_SECONDS,
+        # A month held for a first read draws the read's progress beside it, and
+        # fetches itself again once the read has ended (distrakt_history_reading).
+        "history_reading": bool(payload.get("history_reading")),
         # Which networks have a badge is asked once for the whole response rather
         # than once per row, and never of the browser.
         **_emoji_context(emojis, default_emoji, network_logos or {}, is_admin),
@@ -1793,7 +1980,7 @@ async def _month_answer(request: Request, user_id: int, year: int, month: int,
                         settings, *, message: str = "", ok: bool = True,
                         force_fresh: bool = False,
                         point_at: tuple | None = None,
-                        overlays: bool = True) -> Response:
+                        overlays: bool = True, undo: str = "") -> Response:
     """The month, recomputed and drawn: the one answer every mutating tracker
     route gives.
 
@@ -1805,6 +1992,8 @@ async def _month_answer(request: Request, user_id: int, year: int, month: int,
     `overlays` is whether the answer also brings the add flow's dialogs back
     closed and empty (_distrakt_modals.html). Every answer to a press does; the
     page's own load of its month passes False — distrakt_month_fragment says why.
+
+    `undo` is a mark's Undo token (mark_undo), drawn as the message's button.
 
     ALWAYS 200, WHATEVER THE PAYLOAD SAYS. A non-200 is never swapped
     (static/js/boost.js's `noSwap`), so a status code would leave the page holding
@@ -1853,7 +2042,8 @@ async def _month_answer(request: Request, user_id: int, year: int, month: int,
                           message=message, ok=ok, pictures=pictures, is_admin=user.is_admin,
                           network_logos=network_logos, featured=featured),
          "replacing": replacing,
-         "overlays": overlays})
+         "overlays": overlays,
+         "undo_token": undo})
 
 
 def _rewatch_answer(request: Request, ask: dict, resubmit_url: str,
@@ -1956,8 +2146,8 @@ async def distrakt_month_fragment(request: Request):
 
     OPEN month: live x/y plus cadence and dates recomputed (one watch-history read
     plus a season call per show), auto-refreshed if totals are stale over 24h.
-    CLOSED or past month: rendered from the frozen snapshot with NO provider
-    calls. Opening an uninitialized month lazily rolls it over first (see
+    CLOSED or past month: rendered from its own records with NO provider calls,
+    each premiere's season drawn as the title store knows it now. Opening an uninitialized month lazily rolls it over first (see
     ensure_month).
 
     THIS ANSWER LEAVES THE ADD FLOW'S DIALOGS ALONE (`overlays=False`), because
@@ -2177,8 +2367,8 @@ async def _details_view(request: Request, *, episodes_only: bool) -> Response:
     NEITHER HALF OF THIS NEEDS THE VIEWER'S TRAKT TOKEN, which is why the gate
     asks the catalogue question. The detail half is public catalogue data cached
     for the whole instance (overview, cast, the season's episode list); the
-    watched half is read out of this app's own distrakt_show_progress, where it
-    was written by whichever services the account actually syncs. An account
+    watched half is read out of this app's own stored plays (watch_plays),
+    written by whichever services the account's history is read from. An account
     that signs in with Simkl alone therefore opens the modal on any roster row
     that carries a Trakt id, and sees its own watched episodes on it.
 
@@ -2624,12 +2814,26 @@ async def distrakt_history_reading(request: Request):
     two seconds while one of the viewer's long reads runs. In process alone
     (history_passes.progress): it reads no table and asks no service, so asking
     often costs nothing, and the block drawn once every read has ended asks no
-    more."""
+    more.
+
+    `where=month` is the block beside a month held for a first read
+    (_distrakt_month.html): once no read of the viewer's runs, its answer takes
+    the block away and has the month fetch itself again (`_and_the_month`), which
+    then draws what the finished read says — or, where it could not finish, the
+    month as it stood with that said."""
     user_id = await _distrakt_user_id(request)
     settings = await viewer.settings_for_user(user_id)
+    panel = tracker_settings.Reading(tracker_settings.reading_now(user_id, settings))
+    month_query = ""
+    if request.query_params.get("where") == "month":
+        year, month = _viewed_month(request)
+        if not panel.reading:
+            return _and_the_month(HTMLResponse('<div id="monthReading" hidden></div>'))
+        month_query = f"?year={year}&month={month}"
     return templates.TemplateResponse(request, "_distrakt_history_reading.html", {
         "request": request,
-        "panel": tracker_settings.Reading(tracker_settings.reading_now(user_id, settings)),
+        "panel": panel,
+        "month_query": month_query,
     })
 
 
@@ -3279,12 +3483,14 @@ async def api_distrakt_add_movie(request: Request):
         # The film named no shared id, so there is no identity to file the play
         # under — see app/providers/base.py's MATCH_SOURCES.
         return _month_refusal(request, "That film has no id the tracker can file it under.")
-    # A PLAY OF THE APP'S OWN HISTORY, never a service's (watch_history.record_film
-    # says why). Midday UTC of the day chosen, so the day reads the same in every
-    # zone a viewer can be in.
-    noon = datetime(watched_on.year, watched_on.month, watched_on.day, 12, tzinfo=timezone.utc)
-    await watch_history.record_film(user_id, film_key, ids, int(noon.timestamp()),
-                                    title=pick.title, year=pick.year)
+    # A PLAY OF THE APP'S OWN HISTORY, never a service's — a film filed as
+    # Trakt's would be counted by Trakt's rules and vanish the moment Trakt's
+    # history was read again — made as every mark is (marks.mark), on the day
+    # chosen (marks.day_instant says how a day becomes an instant). Added again
+    # for the same day it is the same play, refused as already marked: the add
+    # still answers, and a film taken off the month comes back below.
+    await marks.mark(user_id, marks.Film(film_key, ids), marks.On(watched_on),
+                     settings=settings, title=pick.title, year=pick.year)
     filed = distrakt_store.month_key(watched_on.year, watched_on.month)
     # A FILM TAKEN OFF THAT MONTH AND ADDED BACK BY HAND IS BACK: the viewer has
     # just said it was watched then, which is the opposite of the removal.
@@ -3389,44 +3595,540 @@ async def api_distrakt_remove_movie(request: Request):
                                message="Film removed")
 
 
+# ---------------------------------------------------------------------------
+# marking watched here: the controls a details panel and a tracker row draw
+# ---------------------------------------------------------------------------
+#
+# EVERY MARK IS marks.mark, AND EVERY ROUTE HERE ONLY RESOLVES AND DELEGATES. A
+# control names WHAT by reference — the title store's key, a season and an
+# episode — and HOW (a "when"), and the route reads everything the play is filed
+# by back from the store: the title the key names now (identity.known, followed
+# through any re-key) and its ids, the season's episode list, the viewer's own
+# plays. Nothing a page sends becomes an id on a play.
+#
+# A MARK IS OFFERED BY ONE PREDICATE (marks.offered), asked by every mark route
+# as by every control; TAKING ONE'S OWN PLAYS BACK IS NOT ASKED IT — a viewer who
+# linked a service after marking keeps the marks as a second source and may
+# always tidy them away. Every removal holds the viewer's writer lock for the
+# app's own plays (history_passes.writing), deletes, and then tells the tracker
+# (lifecycle.plays_removed), whose answer the response says.
+#
+# THE ANSWER LANDS WHERE THE CONTROL IS: in a details panel, the block it sits in
+# drawn again — a season's episode rows (_details_episodes.html) or a film's
+# (_film_plays.html) — with what the press did inside it, and the month told to
+# fetch itself (`_and_the_month`); on a tracker row, the month with the message
+# and its Undo.
+
+LOCAL = providers.LOCAL_HISTORY
+
+
+class _MarkTarget(NamedTuple):
+    """What a mark control names: the title (the store's key for it now), and
+    an episode's season and number — neither, for a film; `upto` a catch-up."""
+    key: ItemKey
+    season: int | None = None
+    number: int | None = None
+    upto: bool = False
+
+    @property
+    def refs(self) -> dict:
+        """The references a control carries, as the templates spell them."""
+        if self.season is None:
+            return {"key": str(self.key)}
+        return {"key": str(self.key), "season": self.season, "number": self.number,
+                **({"upto": 1} if self.upto else {})}
+
+
+async def _mark_target(params: Mapping, *, episode: bool = True) -> tuple[_MarkTarget, dict]:
+    """The target `params` names and the ids the title store knows it by — or a
+    RequestError saying what is wrong. The key is followed to the title the
+    store files it under now; a key the store has never met names nothing.
+    `episode` False reads a season alone (no episode number)."""
+    try:
+        named = parse_item_key(params.get("key"))
+    except ValueError as exc:
+        raise RequestError(str(exc)) from None
+    known = await title_identity.known(str(named))
+    if known is None or known.triple is None:
+        raise RequestError("That title isn't known here.")
+    key = known.triple
+    ids = {key.match_source: key.match_id, **known.ids}
+    if key.media == Media.MOVIE:
+        return _MarkTarget(key), ids
+    season = route_params.season(params.get("season"))
+    number = route_params.season(params.get("number")) if episode else None
+    if season is None or (episode and not number):
+        raise RequestError("Missing or invalid episode.")
+    return _MarkTarget(key, season, number, episode and route_params.ticked(params.get("upto"))), ids
+
+
+def _mark_on(params: Mapping) -> str:
+    """Where the answer lands: a tracker row's month, or a details panel's block."""
+    return "row" if str(params.get("on") or "") == "row" else "panel"
+
+
+def _when_of(data: Mapping, tz) -> marks.When:
+    """The "when" a press posted, as marks.mark takes it — or a RequestError.
+    A moment of the viewer's own ("at", a datetime-local field's value) is read
+    in THEIR zone; one still ahead is the mark's to refuse. A between names its
+    plays by (source, play id) and nothing else."""
+    kind = str(data.get("when") or "")
+    simple = {"now": marks.NOW, "aired": marks.AIRED, "unknown": marks.UNKNOWN}
+    if kind in simple:
+        return simple[kind]
+    if kind == "at":
+        try:
+            moment = datetime.fromisoformat(str(data.get("at") or "").strip())
+        except ValueError:
+            raise RequestError("Pick the day and time you watched it.") from None
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=tz)
+        return marks.At(int(moment.timestamp()))
+    if kind == "between":
+        after = marks.PlayRef(str(data.get("after_source") or ""), str(data.get("after_play") or ""))
+        before = marks.PlayRef(str(data.get("before_source") or ""),
+                               str(data.get("before_play") or ""))
+        if not all(after):
+            raise RequestError(marks.VIEWING_GONE)
+        return marks.Between(after, before if all(before) else None)
+    raise RequestError("Say when you watched it.")
+
+
+async def _season_described(settings, target: _MarkTarget, ids: dict) -> dict | None:
+    """The season as the describing service answers it — the store first, as a
+    season tab reads it (metadata.panel's describe_season) — or None where
+    nothing can describe it. What a redrawn block lists, and what a catch-up
+    counts up through."""
+    chosen = detail_source.choose(settings, ids)
+    if chosen is None:
+        return None
+    try:
+        _chosen, details = await metadata_panel.describe_season(
+            settings, chosen, ids, Media.SHOW, target.season)
+    except Exception:
+        # Drawn around rather than raised, for the reason _details_view gives: a
+        # status is never swapped, and the block still has its record to show.
+        logger.warning("Detail lookup failed for %s", chosen.source, exc_info=True)
+        return None
+    return details
+
+
+async def _caught_up(user_id: int, target: _MarkTarget, ids: dict,
+                     details: dict | None) -> tuple[int, ...]:
+    """The episodes a catch-up marks: those of the season, as its description
+    lists them, up to and including the one pressed, that NO source holds a
+    play of — the union a panel ticks as watched. With no episode list, every
+    number up to it."""
+    listed = sorted({int(ep["number"]) for ep in (details or {}).get("episodes") or ()
+                     if str(ep.get("number", "")).isdigit()}) or list(range(1, target.number + 1))
+    state = await watch_history.load_state(user_id, [watch_history.Wanted(
+        str(target.key), dict(ids), frozenset({target.season}))])
+    held = watch_history.held_episodes(state, target.key, target.season)
+    return tuple(n for n in listed if n <= target.number and n not in held)
+
+
+def _marked_sentence(target: _MarkTarget, numbers: Sequence[int], marked: marks.Marked) -> str:
+    """What a mark did, as the answer says it: what it marked, and each reason
+    it refused something."""
+    refused = {found.item.number for found in marked.refused}
+    done = [n for n in numbers if n not in refused]
+    whys: dict[str, list] = {}
+    for found in marked.refused:
+        whys.setdefault(found.why, []).append(found.item.number)
+    parts = []
+    if marked.inserted_ids:
+        parts.append(f"Marked {_episode_ranges(done)} watched." if target.season is not None
+                     else "Marked watched.")
+    for why, refused_numbers in whys.items():
+        named = [n for n in refused_numbers if n is not None]
+        parts.append(f"{_episode_ranges(named)}: {why}" if named and len(numbers) > 1 else why)
+    return " ".join(parts) or "Nothing to mark."
+
+
+def _unmarked_sentence(unmarked: lifecycle.Unmarked) -> str:
+    """What taking plays back did to the tracker, as the answer says it."""
+    parts = [f"{rec.get('title') or 'The season'} S{int(rec['season']):02d} is back on your list."
+             for rec in unmarked.reopened]
+    if unmarked.closed:
+        parts.append("The question it raised was closed." if len(unmarked.closed) == 1
+                     else "The questions they raised were closed.")
+    return " ".join(parts)
+
+
+async def _marks_block(request: Request, user_id: int, settings, target: _MarkTarget,
+                       ids: dict, notice: dict | None, *,
+                       details: dict | None = None, wipe_step: dict | None = None) -> Response:
+    """A details panel's block for `target`, drawn again with `notice` inside it:
+    a film's plays, or the season's episode rows."""
+    if target.season is None:
+        plays = await episode_progress.for_film(user_id, target.key, ids)
+        return templates.TemplateResponse(request, "_film_plays.html",
+                                          {"request": request, "plays": plays, "notice": notice})
+    if details is None:
+        details = await _season_described(settings, target, ids)
+    details = details or {}
+    progress = await episode_progress.for_season(user_id, target.key, target.season, ids,
+                                                  plays=True)
+    return templates.TemplateResponse(request, "_details_episodes.html", {
+        "request": request, "d": details,
+        "season": details_panel.answered_season(details, target.season),
+        "progress": progress, "notice": notice, "wipe_step": wipe_step})
+
+
+def _popup_refusal(request: Request, message: str) -> Response:
+    """The "when?" popup, or a page of its viewings, declining: the sentence,
+    drawn in the popover it was asked into."""
+    return templates.TemplateResponse(request, "_mark_when_popup.html",
+                                      {"request": request, "refusal": message})
+
+
+NOT_OFFERED = ("Marking watched here is for an account whose viewing no linked "
+               "service records — yours is read from the service.")
+
+# A CATCH-UP marks what NO source holds (`_caught_up`), which cannot be told
+# while a service's history is still being read for the first time
+# (history_passes.FirstReads.holds): it would mark episodes that service holds.
+STILL_READING = ("Your watch history is still being read for the first time — "
+                 "catch up once it has finished.")
+
+
+@guard.get("/distrakt/fragments/mark-when", AuthLevel.DISTRAKT_APPROVED)
+async def distrakt_mark_when(request: Request):
+    """The "when did you watch it?" popup for one mark control — its choices
+    (_mark_when_popup.html), fetched into the control's own popover.
+
+    REFERENCES ONLY: the target, and where its answer lands. ON ITS AIR DATE is
+    drawn disabled where the store knows no date for anything it would mark —
+    the walk every details panel's season line makes (metadata.panel's
+    episode_air_times; a film's release, film_released)."""
+    user_id = await _distrakt_user_id(request)
+    params = request.query_params
+    on = _mark_on(params)
+    if not await marks.offered(user_id):
+        return _popup_refusal(request, NOT_OFFERED)
+    try:
+        target, ids = await _mark_target(params)
+    except RequestError as exc:
+        return _popup_refusal(request, str(exc))
+    settings = await viewer.settings_for_user(user_id)
+    tz = watch_history.viewer_tz(settings)
+
+    def aired(conn: db.Connection) -> bool:
+        if target.season is None:
+            return metadata_panel.film_released(conn, settings, ids, order=None) is not None
+        (times,) = metadata_panel.episode_air_times(conn, settings, [
+            metadata_panel.SeasonWanted(str(target.key), str(Media.SHOW), ids, target.season)],
+            order=None)
+        dated = set(times or {})
+        return (any(n <= target.number for n in dated) if target.upto
+                else target.number in dated)
+
+    year, month = _viewed_month(request)
+    month_query = f"?year={year}&month={month}" if on == "row" else ""
+    episode = "" if target.number is None else f"E{target.number:02d}"
+    return templates.TemplateResponse(request, "_mark_when_popup.html", {
+        "request": request, "target": target.refs, "on": on, "month_query": month_query,
+        "heading": ("Mark this film watched — when?" if target.season is None
+                    else f"Mark every episode up to {episode} you haven't watched — when?"
+                    if target.upto else f"Mark {episode} watched — when?"),
+        "aired_label": ("On its release date" if target.season is None
+                        else "On their air dates" if target.upto else "On its air date"),
+        "aired_known": await db.run(aired),
+        "now_local": datetime.now(tz).strftime("%Y-%m-%dT%H:%M"),
+        "between_url": ("/distrakt/fragments/mark-between" + (month_query + "&" if month_query else "?")
+                        + urlencode({**target.refs, "on": on}))})
+
+
+# How many plays a page of "between viewings" lists.
+BETWEEN_PAGE = 10
+
+
+@guard.get("/distrakt/fragments/mark-between", AuthLevel.DISTRAKT_APPROVED)
+async def distrakt_mark_between(request: Request):
+    """One page of "between viewings": the viewer's dated plays, newest first,
+    across every source that counts for them (watch_history.history_sources),
+    named in the store's words (metadata.labels) — each gap between two of them
+    a choice (_mark_between.html).
+
+    THE CURSOR IS A REFERENCE: `after` is the last play drawn, as (its instant,
+    its row's tie-break) — metadata.plays.recent's keyset, never an offset — and
+    `above_source` / `above_play` the play above this page's first, whose gap
+    the first row draws. A choice posts plays by (source, play id), which the
+    mark reads back as this viewer's; the cursor names no play and writes
+    nothing."""
+    user_id = await _distrakt_user_id(request)
+    params = request.query_params
+    on = _mark_on(params)
+    if not await marks.offered(user_id):
+        return _popup_refusal(request, NOT_OFFERED)
+    try:
+        target, _ids = await _mark_target(params)
+    except RequestError as exc:
+        return _popup_refusal(request, str(exc))
+    settings = await viewer.settings_for_user(user_id)
+    tz = watch_history.viewer_tz(settings)
+    cursor = None
+    at_text, _, rowid_text = str(params.get("after") or "").partition(".")
+    if at_text.isdigit() and rowid_text.isdigit():
+        cursor = stored_plays.Cursor(int(at_text), int(rowid_text))
+    sources = await watch_history.history_sources(settings, user_id)
+
+    def read(conn: db.Connection):
+        page = stored_plays.recent(conn, user_id, sources, after=cursor, limit=BETWEEN_PAGE)
+        return page, title_labels.title_words(conn, {play.title_key for play in page.plays})
+
+    page, words = await db.run(read)
+    above = ({"before_source": str(params.get("above_source")),
+              "before_play": str(params.get("above_play"))}
+             if params.get("above_source") and params.get("above_play") else {})
+    plays = []
+    for play in page.plays:
+        title = (words.get(play.title_key) or ("", None))[0] or "Untitled"
+        # The episode apart from the title, so a long title is the part cut short
+        # and the episode always shows (_mark_between.html).
+        episode = ("" if play.season is None or play.number is None
+                   else f"S{play.season:02d}E{play.number:02d}")
+        day = watch_history.local_day(
+            datetime.fromtimestamp(play.watched_at, timezone.utc).isoformat(), tz)
+        plays.append({"source": play.source, "play_id": play.play_id, "title": title,
+                      "episode": episode,
+                      "day": watch_history.day_label(day),
+                      "source_label": providers.history_source(play.source).label,
+                      "above": above})
+        above = {"before_source": play.source, "before_play": play.play_id}
+    year, month = _viewed_month(request)
+    month_query = f"?year={year}&month={month}" if on == "row" else ""
+    next_url = ""
+    if page.after is not None and page.plays:
+        last = page.plays[-1]
+        next_url = ("/distrakt/fragments/mark-between" + (month_query + "&" if month_query else "?")
+                    + urlencode({**target.refs, "on": on,
+                                 "after": f"{page.after.watched_at}.{page.after.rowid}",
+                                 "above_source": last.source, "above_play": last.play_id}))
+    return templates.TemplateResponse(request, "_mark_between.html", {
+        "request": request, "plays": plays, "next_url": next_url, "first": cursor is None,
+        "target": target.refs, "on": on, "month_query": month_query})
+
+
+@guard.post("/api/distrakt/mark", AuthLevel.DISTRAKT_APPROVED)
+async def api_distrakt_mark(request: Request):
+    """Mark what a control names watched, when the press says — the one mark
+    function (marks.mark) — answered where the control is.
+
+    A CATCH-UP marks the episodes of the season up to and including the one
+    pressed that NO source holds (`_caught_up`), so E1–E5 held and "up to E8"
+    marks E6–E8. The answer carries an Undo naming exactly what this press
+    inserted (mark_undo).
+
+    A REFUSAL IS SAID WHERE THE ANSWER LANDS, LIKE WHAT A PRESS DID: the month's
+    toast for a row; for a panel, the block the control sits in drawn again with
+    the sentence as its notice. The panel's press swaps that whole block, so an
+    answer that was the sentence alone took the season's episode rows off the
+    panel with it. Only a target that names nothing has no block to draw, and
+    says so as the panel does."""
+    user_id = await _distrakt_user_id(request)
+    data = await authz.json_body(request)
+    on = _mark_on(data)
+    settings = await viewer.settings_for_user(user_id)
+    try:
+        target, ids = await _mark_target(data)
+    except RequestError as exc:
+        return (_month_refusal(request, str(exc)) if on == "row"
+                else details_panel.gap(request, str(exc)))
+
+    async def refused(message: str) -> Response:
+        if on == "row":
+            return _month_refusal(request, message)
+        return await _marks_block(request, user_id, settings, target, ids,
+                                  {"message": message, "ok": False})
+
+    if not await marks.offered(user_id):
+        return await refused(NOT_OFFERED)
+    try:
+        when = _when_of(data, watch_history.viewer_tz(settings))
+    except RequestError as exc:
+        return await refused(str(exc))
+    if target.upto and (await history_passes.first_reads(settings, user_id)).holds:
+        return await refused(STILL_READING)
+    details = None
+    if target.season is None:
+        numbers: tuple = ()
+        marked = await marks.mark(user_id, marks.Film(str(target.key), ids), when,
+                                  settings=settings)
+    else:
+        if on == "panel" or target.upto:
+            details = await _season_described(settings, target, ids)
+        numbers = (await _caught_up(user_id, target, ids, details) if target.upto
+                   else (target.number,))
+        if not numbers:
+            marked = marks.Marked((), ())
+        else:
+            marked = await marks.mark(user_id, marks.Episodes(str(target.key), target.season,
+                                                              numbers, ids),
+                                      when, settings=settings)
+    message = (_marked_sentence(target, numbers, marked) if numbers or target.season is None
+               else "Every episode up to it is already watched.")
+    undo = mark_undo.mint(user_id, marked.inserted_ids) or ""
+    if marked.inserted_ids and not undo:
+        message += " Too many to undo in one press: remove the season's marks instead."
+    if on == "row":
+        year, month = _viewed_month(request)
+        return await _month_answer(request, user_id, year, month, settings, message=message,
+                                   ok=bool(marked.inserted_ids), undo=undo,
+                                   point_at=(target.key, target.season))
+    response = await _marks_block(request, user_id, settings, target, ids,
+                                  {"message": message, "ok": bool(marked.inserted_ids),
+                                   "undo": undo}, details=details)
+    return _and_the_month(response) if marked.inserted_ids else response
+
+
+@guard.post("/api/distrakt/undo", AuthLevel.DISTRAKT_APPROVED)
+async def api_distrakt_undo(request: Request):
+    """Take back exactly what one mark's press inserted — the plays its signed
+    token names (mark_undo), read as THIS viewer's. A forged, expired or another
+    viewer's token removes nothing and says so."""
+    user_id = await _distrakt_user_id(request)
+    data = await authz.json_body(request)
+    on = _mark_on(data)
+    settings = await viewer.settings_for_user(user_id)
+    ids_named = mark_undo.read(str(data.get("token") or ""), user_id)
+    removed: list = []
+    if ids_named is None:
+        message = "That Undo has expired or isn't yours — nothing was removed."
+    else:
+        async with history_passes.writing(user_id, LOCAL):
+            removed = await stored_plays.remove_held_ids(user_id, LOCAL, ids_named)
+        unmarked = await lifecycle.plays_removed(
+            user_id, {(key, season) for key, season in removed if season is not None},
+            settings=settings)
+        message = " ".join(part for part in (
+            f"Took back {len(removed)} play{'' if len(removed) == 1 else 's'}."
+            if removed else "Nothing left to take back.",
+            _unmarked_sentence(unmarked)) if part)
+        logger.info("tracker: user %s undid a mark — %d play(s) removed", user_id, len(removed))
+    if on == "row":
+        if not removed:
+            return _month_refusal(request, message)
+        year, month = _viewed_month(request)
+        return await _month_answer(request, user_id, year, month, settings, message=message)
+    try:
+        target, title_ids = await _mark_target(data, episode=False)
+    except RequestError as exc:
+        return details_panel.gap(request, str(exc))
+    response = await _marks_block(request, user_id, settings, target, title_ids,
+                                  {"message": message, "ok": bool(removed)})
+    return _and_the_month(response) if removed else response
+
+
 @guard.post("/api/distrakt/remove-play", AuthLevel.DISTRAKT_APPROVED)
 async def api_distrakt_remove_play(request: Request):
-    """Take back one play of a film the viewer added here by hand — the ✕ beside
-    it in a details panel's list of plays — answered with the film's block of
-    that panel drawn again (templates/_plays.html's `film_watched`).
+    """Take back one of the app's own plays — the ✕ beside it in a details
+    panel's list of plays, an episode's or a film's — answered with that block
+    of the panel drawn again.
 
     THE APP'S OWN PLAYS ONLY (metadata.plays.remove_held refuses any other): a
     service's play is that service's record, read back on its next pass, so it is
-    corrected there. THE PLAY IS NAMED BY ITS FILM AND ITS INSTANT, which is how a
-    hand-added play is named (watch_history.record_film), and the delete is the
-    viewer's own rows alone, so a hand-spelled request can remove nothing but
-    this viewer's own hand-added play.
+    corrected there. THE PLAY IS NAMED BY ITS TITLE, ITS EPISODE AND ITS INSTANT
+    — two episodes a catch-up stamped with one instant are two plays — or,
+    undated, by the one id the app spells for an undated play of that thing
+    (marks.play_id), worked out here rather than sent. The delete is this
+    viewer's own rows alone.
 
     THE PANEL IS ANY SURFACE'S — the calendar's, the board's, the tracker's — so
-    the answer draws only the block the button sits in, never the surface, AND
-    ASKS THE MONTH TO FETCH ITSELF AGAIN (`_and_the_month`) when a play went: an
-    open month's films are its plays, so a film whose last play in the month this
-    was leaves the list, where it stayed with nothing behind it and its own
-    Remove answered "No such film on record". On a page with no month list the
-    nudge reaches no listener. A closed month's film list is its own record and
-    keeps the film (`remove-movie` edits it)."""
+    the answer draws only the block the button sits in, AND ASKS THE MONTH TO
+    FETCH ITSELF AGAIN (`_and_the_month`) when a play went: an open month's films
+    are its plays, and a season's count is its episodes'."""
     user_id = await _distrakt_user_id(request)
     data = await authz.json_body(request)
+    settings = await viewer.settings_for_user(user_id)
     try:
-        key = parse_item_key(data.get("key"))
-    except ValueError:
+        target, ids = await _mark_target(data)
+    except RequestError:
         return details_panel.gap(request, "That play is no longer here.")
-    at = watch_history.watched_at_epoch(str(data.get("at") or ""))
-    if key.media != Media.MOVIE or at is None:
+    at_text = str(data.get("at") or "").strip()
+    at = watch_history.watched_at_epoch(at_text) if at_text else None
+    if at_text and at is None:
         return details_panel.gap(request, "That play is no longer here.")
-    removed = await stored_plays.remove_held(user_id, providers.LOCAL_HISTORY, str(key), at)
+    item = marks.Item(target.season, target.number)
+    async with history_passes.writing(user_id, LOCAL):
+        removed = await stored_plays.remove_held(
+            user_id, LOCAL, str(target.key), at, season=target.season, number=target.number,
+            play_id=marks.play_id(str(target.key), item, None) if at is None else None)
     logger.info("tracker: user %s removed %d play(s) of %s at %s by hand", user_id, removed,
-                key, at)
-    known = await title_identity.known(str(key))
-    ids = {key.match_source: key.match_id, **(known.ids if known is not None else {})}
-    plays = await episode_progress.for_film(user_id, key, ids)
-    response = templates.TemplateResponse(request, "_film_plays.html", {"plays": plays})
+                target.key, at)
+    unmarked = (await lifecycle.plays_removed(user_id, [(target.key, target.season)],
+                                              settings=settings)
+                if removed and target.season is not None else lifecycle.Unmarked([], []))
+    message = " ".join(part for part in (
+        "Play removed." if removed else "That play was already gone.",
+        _unmarked_sentence(unmarked)) if part)
+    response = await _marks_block(request, user_id, settings, target._replace(number=None),
+                                  ids, {"message": message, "ok": bool(removed)})
     return _and_the_month(response) if removed else response
+
+
+@guard.post("/api/distrakt/wipe-season", AuthLevel.DISTRAKT_APPROVED)
+async def api_distrakt_wipe_season(request: Request):
+    """Remove every play of one season the viewer marked here — TWO PRESSES on
+    this one route, like every removal of history (app/auth/second_press.py).
+
+    THE FIRST PRESS (no `confirm`) WRITES NOTHING: it is answered, into the slot
+    beside the button, with the question and the count, and a token sealed for
+    exactly this viewer, this season and that count. ONLY A REQUEST CARRYING THAT
+    TOKEN REMOVES, and only while the count is still what was shown — one that
+    moved meanwhile is asked again with the number as it is now. A service's
+    plays of the same season are never touched (metadata.plays refuses them)."""
+    user_id = await _distrakt_user_id(request)
+    data = await authz.json_body(request)
+    settings = await viewer.settings_for_user(user_id)
+    try:
+        target, ids = await _mark_target(data, episode=False)
+    except RequestError as exc:
+        return details_panel.gap(request, str(exc))
+    if target.season is None:
+        return details_panel.gap(request, "A film has no season to clear.")
+    token = str(data.get("confirm") or "")
+    async with history_passes.writing(user_id, LOCAL):
+        count = await stored_plays.count_held_season(user_id, LOCAL, str(target.key),
+                                                     target.season)
+        press = second_press.Press(user_id, "wipe-marks", LOCAL,
+                                   (str(target.key), str(target.season)), {"plays": count})
+        acting = bool(token) and count > 0 and second_press.holds(token, press)
+        gone = (await stored_plays.remove_held_season(user_id, LOCAL, str(target.key),
+                                                      target.season) if acting else 0)
+    if not acting:
+        if count == 0:
+            said = "You have no marks of this season to remove."
+            if token:
+                return await _marks_block(request, user_id, settings, target, ids,
+                                          {"message": said, "ok": True})
+            return templates.TemplateResponse(request, "_mark_wipe_step.html",
+                                              {"request": request, "said": said})
+        words = await db.run(lambda conn: title_labels.title_words(conn, [str(target.key)]))
+        title = (words.get(str(target.key)) or ("", None))[0] or "this show"
+        step = {"id": f"wipeMarks-{target.season}",
+                "heading": "Remove your marks of this season?",
+                "sentence": (f"This removes the {count} viewing{'' if count == 1 else 's'} of "
+                             f"{title} season {target.season} you marked here. Viewings a "
+                             "service recorded are not touched."),
+                "token": second_press.mint(press), "key": str(target.key),
+                "season": target.season}
+        if token:
+            # A count that moved since the question was drawn: asked again, in the
+            # block the confirming button answers into.
+            return await _marks_block(request, user_id, settings, target, ids, None,
+                                      wipe_step=step)
+        return templates.TemplateResponse(request, "_mark_wipe_step.html",
+                                          {"request": request, "step": step})
+    logger.info("tracker: user %s removed %d marked play(s) of %s S%s", user_id, gone,
+                target.key, target.season)
+    unmarked = await lifecycle.plays_removed(user_id, [(target.key, target.season)],
+                                             settings=settings)
+    message = " ".join(part for part in (
+        f"Removed {gone} marked viewing{'' if gone == 1 else 's'} of this season.",
+        _unmarked_sentence(unmarked)) if part)
+    return _and_the_month(await _marks_block(request, user_id, settings, target, ids,
+                                             {"message": message, "ok": True}))
 
 
 @guard.get("/distrakt/fragments/seasons", AuthLevel.DISTRAKT_APPROVED)
@@ -3672,11 +4374,19 @@ async def api_distrakt_add(request: Request):
         await distrakt_store.clear_prompt_dismissal(user_id, key, season)
         if already_finished:
             await _file_finished(user_id, month_key, show, detail)
-        elif detail and not detail.get("started_airing"):
+        elif discord_fmt.season_known(detail) and not detail.get("started_airing"):
+            # A PREMIERE, BY THE SEASON'S OWN ANSWER — which is read here and not
+            # filed: the record keeps the episode total and no copy of the
+            # season's dates (store.SEASON_FACTS).
+            # ONLY ON AN ANSWER THAT SAYS SO. A premiere record is the month's for
+            # good — a wrong one stays in its first notice — while a listed row
+            # corrects itself: a season NOT KNOWN goes onto the list, and the next
+            # load that knows it has not started files it as the announcement
+            # (lifecycle.advance).
             await distrakt_store.add_month_record(user_id, month_key, {
                 **show,
                 "kind": distrakt_store.premiere_kind(show["season"]),
-                **{field: detail.get(field) for field in lifecycle.CATALOGUE_FIELDS},
+                "total": detail.get("total"),
             })
         else:
             await lifecycle.follow(user_id, {**show, **detail, "season": show["season"]})
@@ -3882,14 +4592,17 @@ async def _backfill_refusal(user_id: int, settings, month_key: str) -> str:
 
     A MONTH THAT IS OVER, because everything a backfill writes is a season
     finished inside the month, onto a month marked closed — and neither can be
-    said of a month still running. AND A SERVICE TO HAVE READ THE HISTORY FROM,
-    asked of `tracker_ports` — the linked services a history is read from, less a
-    changed account nothing may be read from until the viewer answers whether its
-    history replaces the old one — so the dialog and the press refuse alike."""
+    said of a month still running. AND A HISTORY THAT COUNTS FOR THE ACCOUNT,
+    asked of `history_sources` — the linked services a history is read from (less
+    a changed account nothing may be read from until the viewer answers whether
+    its history replaces the old one), and the app's own history wherever it
+    counts, which for an account with no service linked is always: what such a
+    viewer marked watched is the history a backfill files from. The dialog and
+    the press refuse alike."""
     if distrakt_store.month_standing(month_key) is not distrakt_store.MonthStanding.PAST:
         return "Backfill fills in a month that is over."
-    if not await watch_history.tracker_ports(settings, user_id):
-        return "No service here can be asked for a watch history."
+    if not await watch_history.history_sources(settings, user_id):
+        return "No watch history here counts for this tracker yet."
     return ""
 
 
@@ -3943,6 +4656,82 @@ async def api_distrakt_backfill(request: Request):
     said = _backfilled_message(applied)
     if not applied.seasons and not applied.films:
         return _month_refusal(request, said)
+    return await _month_answer(request, user_id, year, month, settings, message=said)
+
+
+# ---------------------------------------------------------------------------
+# a finished season the tracker could not file: the row's two buttons
+# ---------------------------------------------------------------------------
+#
+# lifecycle.finish_of leaves a finished season on the list where the month its
+# history names is one the tracker never held, or no play dates its finish, and
+# NOTHING FILES OR REMOVES IT BY ITSELF — the row says why and offers these. Each
+# press asks the same decision again (lifecycle.standing_finish), so it acts only
+# on a season still waiting there, and answers with the month, which files what
+# can now be filed.
+
+NOT_WAITING = "That season isn't waiting on your list any more."
+
+
+@guard.post("/api/distrakt/take-off", AuthLevel.DISTRAKT_APPROVED)
+async def api_distrakt_take_off(request: Request):
+    """"Take it off my list": a finished season the tracker could not file
+    leaves the viewer's list with NO month record (lifecycle.take_off_list says
+    why it is no departure at the services). Its plays are untouched, so they
+    still say it was watched, and a backfill of its month can still file it."""
+    user_id = await _distrakt_user_id(request)
+    data = await authz.json_body(request)
+    try:
+        key, season = _row_target(data)
+    except RequestError as exc:
+        return _month_refusal(request, str(exc))
+    settings = await viewer.settings_for_user(user_id)
+    found = await lifecycle.standing_finish(user_id, key, season, settings=settings)
+    if found is None or found.files or not await lifecycle.take_off_list(user_id, key, season):
+        return _month_refusal(request, NOT_WAITING)
+    logger.info("tracker: user %s took finished %s S%s off the list unfiled (%s)", user_id,
+                key, season, found.month or "undated")
+    year, month = _viewed_month(request)
+    return await _month_answer(request, user_id, year, month, settings,
+                               message="Taken off your list. Its plays still say you watched it.")
+
+
+@guard.post("/api/distrakt/fill-month", AuthLevel.DISTRAKT_APPROVED)
+async def api_distrakt_fill_month(request: Request):
+    """"Fill in that month": the past month a finished season's history names,
+    backfilled from the stored history as its own Backfill dialog would with its
+    ticks untouched — and that season whatever its tick (backfill.fill). The
+    month is then one the tracker holds, so the answer — the month under way,
+    built again — files the season there like any other finish.
+
+    Only for a season still waiting, on a month that is over, for a viewer the
+    dialog would serve (`_backfill_refusal`, the dialog's own refusals)."""
+    user_id = await _distrakt_user_id(request)
+    data = await authz.json_body(request)
+    try:
+        key, season = _row_target(data)
+    except RequestError as exc:
+        return _month_refusal(request, str(exc))
+    settings = await viewer.settings_for_user(user_id)
+    found = await lifecycle.standing_finish(user_id, key, season, settings=settings)
+    if found is None or found.files or not found.month:
+        return _month_refusal(request, NOT_WAITING)
+    refusal = await _backfill_refusal(user_id, settings, found.month)
+    if refusal:
+        return _month_refusal(request, refusal)
+    # The season as the backfill's survey names it: under the key the title
+    # store files its plays by now, which a re-key may have moved past the key
+    # the list row was written with.
+    known = await title_identity.known(str(key))
+    filed_as = str(known.triple) if known is not None and known.triple is not None else str(key)
+    applied = await backfill.fill(user_id, settings, found.month,
+                                  also=[backfill.season_ref(filed_as, season)])
+    filled_year, filled_month = distrakt_store.parse_month_key(found.month)
+    said = (f"{date(filled_year, filled_month, 1):%B} {filled_year}: "
+            f"{_backfilled_message(applied)}")
+    if not applied.seasons and not applied.films:
+        return _month_refusal(request, said)
+    year, month = _viewed_month(request)
     return await _month_answer(request, user_id, year, month, settings, message=said)
 
 
@@ -4021,9 +4810,11 @@ async def api_distrakt_abandon(request: Request):
         # Undone on whichever of the two months holds the record: the one it was
         # given up on in, which is normally today's, but a verdict reached in a
         # month now behind us is still the one being withdrawn.
-        rec = await lifecycle.take_back(user_id, key, season, month=acted_month)
+        rec = await lifecycle.take_back(user_id, key, season, month=acted_month,
+                                        settings=settings)
         if rec is None and viewed_month != acted_month:
-            rec = await lifecycle.take_back(user_id, key, season, month=viewed_month)
+            rec = await lifecycle.take_back(user_id, key, season, month=viewed_month,
+                                            settings=settings)
         if rec is None:
             return _month_refusal(request, "Show/season not found in that month")
 
@@ -4203,9 +4994,9 @@ async def api_distrakt_unknown_resume(request: Request):
     if placed is None or placed.month is None or \
             placed.record["kind"] != distrakt_store.RecordKind.ABANDONED:
         return _month_refusal(request, "That season isn't recorded as given up on.")
-    await lifecycle.take_back(user_id, key, season, month=placed.month)
-    await distrakt_store.close_prompt(user_id, key, season)
     settings = await viewer.settings_for_user(user_id)
+    await lifecycle.take_back(user_id, key, season, month=placed.month, settings=settings)
+    await distrakt_store.close_prompt(user_id, key, season)
     return await _month_answer(request, user_id, year, month, settings,
                                point_at=(key, season), message="Added back")
 
@@ -4427,7 +5218,10 @@ async def api_distrakt_rewatch_start(request: Request):
     if not floor:
         return _month_refusal(request, "That play doesn't say when it was watched.")
     await distrakt_store.clear_prompt_dismissal(user_id, key, season)
-    await lifecycle.follow(user_id, {**placed.record, "season": season, "watched": 0,
+    # The record straight from storage keeps no season facts; laid on the
+    # store's, the re-watch is listed under the kind the season's airing says.
+    (known,) = await lifecycle.with_stored_facts(user_id, [placed.record], settings=settings)
+    await lifecycle.follow(user_id, {**known, "season": season, "watched": 0,
                                      "abandoned_form": None})
     await distrakt_store.set_history_from(user_id, key, season, floor)
     await distrakt_store.close_prompt(user_id, key, season)

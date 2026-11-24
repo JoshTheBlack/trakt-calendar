@@ -33,8 +33,7 @@ from fastapi.responses import (HTMLResponse, JSONResponse, RedirectResponse,
 from markupsafe import Markup
 
 from . import (core as ranker, exports as ranker_export, grid_builder,
-               imports as ranker_import, item_keys, seasons as ranker_seasons,
-               sources as ranker_sources)
+               imports as ranker_import, item_keys, sources as ranker_sources)
 from .sources import Media
 from .. import auth, authz, chrome, details_panel, route_params
 from ..auth import AuthLevel

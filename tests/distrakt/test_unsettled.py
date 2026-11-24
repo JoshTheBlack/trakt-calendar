@@ -62,6 +62,8 @@ def lookup(dates: dict[tuple[str, int], str | None], *, fail: bool = False,
                 "total": 8, "cadence": "Mon", "premiere": None, "finale": None,
                 "started_airing": started, "finished_airing": False,
                 "air_dates": [iso] if iso else [],
+                # Stands in for the lookup, which stamps its answer known.
+                "season_known": True,
             })
         return out
 

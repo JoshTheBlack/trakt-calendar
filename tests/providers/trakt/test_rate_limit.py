@@ -17,7 +17,6 @@ from unittest.mock import AsyncMock, patch
 import httpx
 
 from app import db, distrakt as distrakt_store
-from app.distrakt import watch_history
 from app.providers.trakt import transport
 from app.config import Settings
 from app.providers.trakt import TraktRateLimitError

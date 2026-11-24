@@ -31,7 +31,7 @@ from datetime import date
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from app import assets, db, distrakt
+from app import assets, db
 from app.distrakt import (counts, discord_fmt, history_passes, lifecycle, live,
                           routes as distrakt_routes, store, watch_history as wh)
 from app.providers.base import ItemKey, TitleFacts
@@ -56,7 +56,6 @@ from tests.support import (AppTestCase, ORIGIN, mark_swept, migrated_db, store_w
 _CATALOGUE = {"trakt_catalogue_configured": True, "simkl_catalogue_configured": True,
               "tmdb_configured": False}
 TRAKT_ONLY = SimpleNamespace(trakt_configured=True, simkl_configured=False, tmdb_account_configured=False, **_CATALOGUE)
-SIMKL_ONLY = SimpleNamespace(trakt_configured=False, simkl_configured=True, tmdb_account_configured=False, **_CATALOGUE)
 BOTH = SimpleNamespace(trakt_configured=True, simkl_configured=True, tmdb_account_configured=False, **_CATALOGUE)
 
 LABELS = {"trakt": "Trakt", "simkl": "Simkl"}
@@ -113,22 +112,87 @@ class TwoSourceTestCase(unittest.IsolatedAsyncioTestCase):
 
 
 class WhoIsAskedTests(TwoSourceTestCase):
+    """Which sources count, as the ACCOUNT's links say. The settings object says
+    which services carry a usable credential; the identity rows say what the
+    account has linked at all — the two agree in the app
+    (auth.viewer.settings_for_user builds the one from the other), and each test
+    states both."""
+
+    async def _link(self, *services: str) -> None:
+        from app import auth
+        for number, service in enumerate(services, start=1):
+            await db.transaction(lambda conn, service=service, number=number:
+                                 auth.insert_linked_identity(
+                                     conn, user_id=self.user_id, provider=service,
+                                     provider_user_id=900 + number, access_token="t"))
+
     async def test_one_linked_service_is_asked_and_the_other_is_not(self):
+        await self._link("trakt")
         self.assertEqual(await wh.history_sources(TRAKT_ONLY, self.user_id), ["trakt"])
 
     async def test_both_are_asked_when_both_are_linked_in_the_declared_order(self):
         """Trakt first, and the order is load-bearing: the first service with an
         answer is the account's primary, whose number a frozen month and the
         announcement post carry when there is room for only one."""
+        await self._link("trakt", "simkl")
         self.assertEqual(await wh.history_sources(BOTH, self.user_id), ["trakt", "simkl"])
 
     async def test_the_apps_own_plays_count_once_it_holds_a_shows(self):
         """The app's own history is counted beside the services only where it
         holds a play of a show — named beside every season while it holds only
         films, it would read as a service that knows none of them."""
+        await self._link("trakt")
+        self.assertEqual(await wh.history_sources(TRAKT_ONLY, self.user_id), ["trakt"])
         await store_watches(self.user_id, KEY(9), {1: [1]}, "local")
         self.assertEqual(await wh.history_sources(TRAKT_ONLY, self.user_id),
                          ["trakt", "local"])
+
+    async def test_an_account_with_no_linked_service_counts_the_apps_own_history(self):
+        """With nothing linked that keeps a history, what the viewer marks here IS
+        their record — counted before they have marked anything, so a roster
+        draws rather than answering "Not configured"."""
+        nothing = SimpleNamespace(trakt_configured=False, simkl_configured=False,
+                                  tmdb_account_configured=False, **_CATALOGUE)
+        self.assertEqual(await wh.history_sources(nothing, self.user_id), ["local"])
+
+    async def test_a_withheld_link_is_still_a_link(self):
+        """A service linked to another account than its history was read from is
+        asked nothing until the Replace question is answered — and the account
+        still HAS a service, so the app's own history is not drawn in its place."""
+        await self._link("trakt")
+        with patch.object(history_passes, "withheld",
+                          AsyncMock(return_value=frozenset({"trakt"}))):
+            self.assertEqual(await wh.history_sources(TRAKT_ONLY, self.user_id), [])
+
+    async def test_the_viewers_tracker_order_may_put_the_apps_own_history_first(self):
+        """Marks made before a service was linked are a second source, and which
+        of the two decides a season is the viewer's to say."""
+        from app.sources import prefs as source_prefs
+        await self._link("trakt")
+        await store_watches(self.user_id, KEY(9), {1: [1]}, "local")
+        await source_prefs.save(source_prefs.SourcePrefs(
+            user_id=self.user_id, tracker_priority=["local", "trakt"]))
+        self.assertEqual(await wh.history_sources(TRAKT_ONLY, self.user_id),
+                         ["local", "trakt"])
+
+    async def test_the_stated_order_decides_the_primary_count(self):
+        """The order is not decoration: the first source in it with a number for
+        a season is the one the row's count, the bucket rule and a frozen month
+        act on (counts.primary_count)."""
+        from app.sources import prefs as source_prefs
+        await self._link("trakt")
+        await store_watches(self.user_id, KEY(9), {1: [1, 2, 3]}, "local")
+        await store_watches(self.user_id, KEY(9), {1: [1]}, "trakt", ids={"trakt": 9})
+        await mark_swept(self.user_id, "trakt")
+        for stated, primary in ((["trakt", "local"], 1), (["local", "trakt"], 3)):
+            with self.subTest(stated=stated):
+                await source_prefs.save(source_prefs.SourcePrefs(
+                    user_id=self.user_id, tracker_priority=stated))
+                order = await wh.history_sources(TRAKT_ONLY, self.user_id)
+                with patch.object(history_passes, "ensure_current", AsyncMock(return_value=[])):
+                    state = await wh.current_state(TRAKT_ONLY, self.user_id, [_record(9)])
+                per_source = wh.watched_map(state)[(KEY(9), 1)]
+                self.assertEqual(counts.primary_count(per_source, order), primary)
 
 
 class AgreementTests(TwoSourceTestCase):
@@ -184,13 +248,6 @@ class AgreementTests(TwoSourceTestCase):
         self.assertEqual((only.label, only.split), ("2/8", True))
         # With one service read there is nothing for it to be split from.
         self.assertFalse(counts.row_count({"trakt": 2}, 8, ORDER, ("trakt",)).split)
-
-    async def test_all_of_it_agrees_with_every_episode_counted(self):
-        """A service that said "all of it" without itemizing agrees with one that
-        counted every episode; resolving the claim against no total would have
-        read it as a zero and split the row."""
-        row = counts.row_count({"trakt": 8, "simkl": counts.ALL_EPISODES}, 8, ORDER, ORDER)
-        self.assertEqual((row.label, row.split), ("8/8", False))
 
     async def test_a_bare_number_from_an_old_frozen_month_is_never_split(self):
         row = counts.row_count(5, 8)
@@ -662,14 +719,18 @@ class SourceNamesTests(unittest.TestCase):
     spell a service differently from the rest of the app."""
 
     def test_the_labels_are_the_registrys_own(self):
+        """And the app's own history by the name it goes by, never "local"."""
+        from app import chrome
         self.assertEqual(live.source_labels(),
-                         {"tmdb": "TMDB", "trakt": "Trakt", "simkl": "Simkl"})
+                         {"tmdb": "TMDB", "trakt": "Trakt", "simkl": "Simkl",
+                          "local": chrome.PRODUCT_NAME})
 
     def test_the_order_is_the_declared_one(self):
         """TMDB first — it names a row's total wherever it answered one — and the
         two tracker services after it in the order every existing instance
-        already reads them."""
-        self.assertEqual(live.source_order(), ("tmdb", "trakt", "simkl"))
+        already reads them; the app's own history last, since a row's counts can
+        come from it too."""
+        self.assertEqual(live.source_order(), ("tmdb", "trakt", "simkl", "local"))
 
 
 if __name__ == "__main__":  # pragma: no cover
@@ -721,13 +782,6 @@ class TheCountsTooltipTests(unittest.TestCase):
         no date leaves a season that counts in full and can never settle."""
         self.assertIn("Simkl: 12 of 12 — no watch dates",
                       self._detail({"simkl": 12}, asked=("simkl",)))
-
-    def test_a_whole_title_claim_is_shown_as_the_number_it_comes_to(self):
-        """A service can report a title finished without itemizing it. That claim
-        travels as a sentinel and must never reach a viewer wearing one."""
-        note = self._detail({"simkl": counts.ALL_EPISODES}, total=8, asked=("simkl",))
-        self.assertIn("Simkl: 8 of 8", note)
-        self.assertNotIn(str(counts.ALL_EPISODES), note)
 
     def test_nothing_is_marked_when_the_caller_did_not_say_what_it_asked(self):
         """A frozen month re-rendered, or a test. Inferring staleness from silence

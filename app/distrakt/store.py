@@ -61,6 +61,7 @@ from enum import StrEnum
 from .. import clock, db, metadata
 from ..metadata import descriptions
 from ..metadata import labels as title_labels
+from ..metadata import panel as store_panel
 from ..providers.base import ItemKey, Media, collect_ids, item_key, resolve_key
 
 _MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
@@ -208,10 +209,25 @@ ID_COLUMNS = {
 # tables differ only at their ends — a month record adds `month` and
 # `abandoned_form`, a user record adds `came_back` — and writing the common part
 # twice is how one of them would quietly stop storing a field.
+#
+# NO SEASON FACTS. A season's cadence, premiere and finale dates and whether it
+# has started or finished airing are facts about the SHOW, which the title store
+# holds for every service side by side (app/metadata/panel.py's season_summaries)
+# and which change after a record is written — a season announced at four
+# episodes airs thirteen. A record's copy of them could only ever be the answer
+# at the moment it was written, so a record keeps none; every reader takes them
+# from the store, and migration 53 dropped the columns that held them. `total`
+# stays: a settled record's x/y is what the viewer's verdict was reached
+# on, and a listed row's is read by every question that asks how long a season
+# is.
+#
+# SEASON_FACTS names the five, for the readers of something older than this rule
+# — a backup taken while records still carried them is restored with them
+# dropped (app/distrakt/backup.py).
+SEASON_FACTS = ("cadence", "premiere", "finale", "started_airing", "finished_airing")
 _SHARED_COLUMNS = (
     "kind", *IDENTITY_COLUMNS, "season", *ID_COLUMNS,
-    "watched", "total", "cadence", "premiere", "finale",
-    "started_airing", "finished_airing", "added_by", "created_at",
+    "watched", "total", "added_by", "created_at",
 )
 
 # THE WORDS A MONTH RECORD KEEPS: what the title was called and who carried it,
@@ -249,7 +265,7 @@ USER_RECORD_COLUMNS = (*_SHARED_COLUMNS, "came_back", "missing_sources_json",
 # Columns whose value is coerced on the way to the database. Everything else
 # passes through as the caller stated it.
 _INT_COLUMNS = frozenset(("season", "watched", "total"))
-_BOOL_COLUMNS = frozenset(("started_airing", "finished_airing", "came_back"))
+_BOOL_COLUMNS = frozenset(("came_back",))
 _TEXT_COLUMNS = frozenset(("title", "network", "added_by", "history_from"))
 # Columns whose value is a small mapping in a record and JSON text in the
 # database. Named here rather than serialized at each call site so a record can
@@ -476,11 +492,6 @@ def normalize_show(show: dict) -> dict:
         "missing_sources_json": "[]",
         "watched": int(incoming.get("watched") or 0),
         "total": int(incoming.get("total") or 0),
-        "cadence": incoming.get("cadence"),
-        "premiere": incoming.get("premiere"),
-        "finale": incoming.get("finale"),
-        "started_airing": bool(incoming.get("started_airing", False)),
-        "finished_airing": bool(incoming.get("finished_airing", False)),
         "added_by": str(incoming.get("added_by") or ""),
         "created_at": incoming.get("created_at"),
         # Carried through as mappings; only a MONTH record has columns for them,
@@ -627,11 +638,6 @@ def row_to_record(row) -> dict:
         "abandoned": kind is RecordKind.ABANDONED,
         "watched": row["watched"],
         "total": row["total"],
-        "cadence": row["cadence"],
-        "premiere": row["premiere"],
-        "finale": row["finale"],
-        "started_airing": bool(row["started_airing"]),
-        "finished_airing": bool(row["finished_airing"]),
         "added_by": row["added_by"] or "",
         "created_at": row["created_at"],
     }
@@ -965,22 +971,60 @@ async def stamp_refreshed(user_id: int, month_key: str) -> None:
 
 
 def frozen_shows(doc: dict) -> list[dict]:
-    """LIVE SHOW SHAPE list for a CLOSED month, straight from the stored snapshot
-    — NO Trakt calls. The freeze pass already persisted watched/total/cadence/
-    premiere/finale/started_airing/finished_airing onto each record, so the
-    discord_fmt renderers read them as-is."""
-    out = []
-    for rec in doc.get("shows") or []:
-        show = dict(rec)
-        show.setdefault("started_airing", False)
-        show.setdefault("finished_airing", False)
-        out.append(show)
-    return out
+    """A month's records as shows, straight from its document — NO provider call
+    and nothing laid on. A record carries what the MONTH decided (which seasons
+    it announced, completed or gave up on, and the counts a verdict was reached
+    on) and no copy of a season's air dates, cadence or airing flags: those are
+    facts about the show, the title store's in every standing (see
+    SEASON_FACTS), and the month's payload lays them on as it draws
+    (live.month_facts)."""
+    return [dict(rec) for rec in doc.get("shows") or []]
 
 
 # ---------------------------------------------------------------------------
 # month records — what a month announced, and what it settled
 # ---------------------------------------------------------------------------
+
+async def held_premiere_seasons() -> list[store_panel.SeasonWanted]:
+    """Every season any month of any viewer holds as a PREMIERE, once each, as
+    the title store names it — newest month first — for the heartbeat to have
+    described (app/metadata/refresh.py's `queue_owed_seasons`).
+
+    THE TRACKER SAYS WHAT IT HOLDS; THE TITLE STORE DECIDES WHAT IS OWED. A
+    premiere's facts are drawn from the store in every standing, and a season
+    gets there when something reads it — so a month nobody opens would draw its
+    premieres as not known for good. Which of these seasons a service still owes
+    a description of is the store's walk, not a rule of the tracker's.
+
+    ONE AGGREGATED READ ON A WORKER THREAD, the seasons and the SeasonWanted
+    built from them there too: a row a step wins the interpreter lock back at
+    every step, and every viewer's every month is read. A season held by two
+    viewers, or on two months, is one season, its ids each column's any stated
+    value (a record's ids are its title's, so they agree where both state one).
+    """
+    id_columns = list(ID_COLUMNS)
+    picked = ", ".join(f"MAX({column}) AS {column}" for column in id_columns)
+    row = ", ".join(("media", "match_source", "match_id", "season", *id_columns))
+    kinds = sorted(str(kind) for kind in PREMIERE_KINDS)
+    sql = (f"SELECT json_group_array(json_array({row})) FROM ("
+           f"SELECT media, match_source, match_id, season, {picked} "
+           "FROM distrakt_month_records "
+           f"WHERE kind IN ({', '.join('?' * len(kinds))}) AND media = ? AND season IS NOT NULL "
+           "GROUP BY media, match_source, match_id, season ORDER BY MAX(month) DESC)")
+
+    def _read(conn) -> list[store_panel.SeasonWanted]:
+        (found,) = conn.execute(sql, (*kinds, str(Media.SHOW))).fetchone()
+        out = []
+        for media, match_source, match_id, season, *ids in json.loads(found):
+            out.append(store_panel.SeasonWanted(
+                item_key(media, match_source, match_id), str(media),
+                collect_ids({ID_COLUMNS[column]: value
+                             for column, value in zip(id_columns, ids)}),
+                int(season)))
+        return out
+
+    return await db.run(_read)
+
 
 async def month_records(user_id: int, month: str,
                         kinds: Iterable[RecordKind | str] | None = None) -> list[dict]:

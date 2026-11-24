@@ -32,7 +32,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 
 from app import auth, db
-from app.auth import routes as auth_routes, simkl as simkl_auth, trakt_routes
+from app.auth import routes as auth_routes, simkl as simkl_auth
 from app.auth import simkl_routes
 from app.config import Settings
 from tests.support import save_settings

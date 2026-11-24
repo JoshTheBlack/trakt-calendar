@@ -25,7 +25,6 @@ from fastapi.testclient import TestClient
 from markupsafe import escape
 
 from app import auth, db
-from app.main import app
 from tests.support import AppTestCase
 
 

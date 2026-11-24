@@ -30,14 +30,12 @@ from PIL import Image
 from app import auth, authz, db, distrakt
 from app.ranker import core as ranker, exports as ranker_export
 from app.ranker import imports as ranker_import, routes as ranker_routes
-from app.ranker import sources as ranker_sources
 from app.providers.base import proxied_image
 from app.providers.trakt import TraktError
 from app.providers.trakt import detail as trakt_detail
 from app.media import posters, user_images
-from app.config import Settings
 from app.main import app
-from app.ranker.sources import Media, TitleRef
+from app.ranker.sources import Media
 from tests.support import AppTestCase, STATIC_DIR, migrated_db, new_db_path, store_film_play
 
 
@@ -1107,8 +1105,8 @@ class TrackerImportTests(RankerTestCase):
         asyncio.run(db.execute(
             "INSERT INTO distrakt_month_records (user_id, month, kind, media, match_source, "
             "match_id, trakt_id, tmdb, trakt_slug, title, season, "
-            "network, watched, total, started_airing, finished_airing, created_at) "
-            "VALUES (?, ?, ?, 'show', 'tmdb', ?, ?, ?, 'a-show', ?, ?, 'HBO', ?, ?, 1, 1, 0)",
+            "network, watched, total, created_at) "
+            "VALUES (?, ?, ?, 'show', 'tmdb', ?, ?, ?, 'a-show', ?, ?, 'HBO', ?, ?, 0)",
             (self.user_id, month, kind, str(tmdb), trakt_id, tmdb, title, season,
              watched, total),
         ))
@@ -1198,12 +1196,13 @@ class TrackerImportTests(RankerTestCase):
         """Read from the stored plays: a service's, another service's, and one
         the viewer added by hand — and one taken off a month is still a film they
         watched."""
-        from app.distrakt import watch_history
+        from app.distrakt import marks, watch_history
         self.movie(77, "2026-03-04T00:00:00.000Z", tmdb=550)
         asyncio.run(store_film_play(self.user_id, "movie:tmdb:551", "2026-03-05T00:00:00Z",
                                     "simkl", ids={"simkl": 9}, title="Simkl's", year=2026))
-        asyncio.run(watch_history.record_film(self.user_id, "movie:tmdb:552", {"tmdb": 552},
-                                              1_772_000_000, title="By Hand", year=2026))
+        asyncio.run(marks.mark(self.user_id, marks.Film("movie:tmdb:552", {"tmdb": 552}),
+                               marks.At(1_772_000_000), settings=None, title="By Hand",
+                               year=2026))
         asyncio.run(watch_history.hide_film(self.user_id, "movie:tmdb:550", "2026-03"))
         with patched(trakt_detail, "fetch_movie_summary", async_result(None)):
             refs = self.finished(Media.MOVIE)

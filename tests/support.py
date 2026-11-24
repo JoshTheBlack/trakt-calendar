@@ -183,6 +183,15 @@ def migrated_db(prefix: str = "test") -> Path:
     return path
 
 
+# What migration 53 asks before it drops the words a tracker row and a board row
+# carry: 1.3.0's first start recorded copying them into the title store under
+# this key, and an instance with words and no record of it is refused. A test of
+# an OLDER migration whose fixture rows carry words — words that are not what it
+# tests — runs this before migrating past 53, as an upgraded instance had.
+WORDS_COPIED_SQL = ("INSERT OR REPLACE INTO app_meta (key, value) "
+                    "VALUES ('title_store_words_seeded', '1')")
+
+
 # ---------------------------------------------------------------------------
 # settings, from a synchronous test
 # ---------------------------------------------------------------------------
@@ -911,7 +920,7 @@ class AppTestCase(unittest.TestCase):
             username=username, password=password, settings=Settings(), **flags))
 
     def link_identity(self, user_id: int, provider: str, provider_user_id: int,
-                      access_token: str | None = None) -> None:
+                      access_token: str | None = None, *, read: bool = True) -> None:
         """Give an account a linked provider identity, as a real handshake would.
 
         Written straight to the table rather than through a flow: the flows have
@@ -927,8 +936,14 @@ class AppTestCase(unittest.TestCase):
         ordinarily-working link, not testing that specific legacy-token path
         (tests/auth/test_simkl_login.py's LegacyTokenTests does that directly,
         against auth.insert_linked_identity, bypassing this helper).
+
+        AN ORDINARILY-WORKING LINK OF A SERVICE THE TRACKER READS A HISTORY FROM
+        HAS HAD ITS FIRST READ: until one finishes, that service is not yet read
+        and the tracker decides nothing (history_passes.FirstReads), which is a
+        state of its own for a test to ask for — `read=False` — not what every
+        test linking Trakt means.
         """
-        from app import auth, db
+        from app import auth, db, providers
         from app.auth import simkl as simkl_auth
 
         if (provider == "simkl" and access_token
@@ -938,6 +953,9 @@ class AppTestCase(unittest.TestCase):
         asyncio.run(db.run(lambda conn: auth.insert_linked_identity(
             conn, user_id=user_id, provider=provider,
             provider_user_id=provider_user_id, access_token=access_token)))
+        found = providers.history_sources().get(str(provider))
+        if read and found is not None and found.declared.has_remote_pass:
+            asyncio.run(mark_swept(user_id, str(provider)))
 
     def sign_in_as(self, user_id: int) -> str:
         """Put a real session cookie on the client, skipping the login form.
@@ -1018,13 +1036,6 @@ class RewatchPrompt:
     def all_required(self) -> bool:
         found = self._CHOICE.findall(self.html)
         return bool(found) and all("required" in attrs for _value, attrs, _label in found)
-
-    @property
-    def resubmit(self) -> str:
-        """Where answering re-posts: the route that asked IS the add, and it now
-        has the answer it was missing."""
-        found = self._POST.findall(self.html)
-        return found[0] if found else ""
 
     def answer(self, value: str) -> dict:
         """The body the form posts with the radio naming `value` chosen."""
@@ -1118,25 +1129,6 @@ async def store_film_play(user_id: int, key: str, watched_at, source: str = "tra
             conn, media, ids, title=title, year=year, now=db.now()))
     if source != providers.LOCAL_HISTORY:
         await mark_swept(user_id, source)
-
-
-async def store_state(user_id: int, state: dict) -> None:
-    """A whole watch state in the shape the tracker reads one
-    ({shows: {key: {ids, seasons: {season: {source: {episode: watched_at}}}}},
-    movies: {key: {ids, watched_at, source}}}) stored as plays."""
-    for key, entry in (state.get("shows") or {}).items():
-        by_source: dict[str, dict] = {}
-        for season, slots in (entry.get("seasons") or {}).items():
-            if slots and all(not str(name).lstrip("-").isdigit() for name in slots):
-                for source, episodes in slots.items():
-                    by_source.setdefault(source, {})[season] = episodes
-            else:
-                by_source.setdefault("trakt", {})[season] = slots
-        for source, seasons in by_source.items():
-            await store_watches(user_id, key, seasons, source, ids=entry.get("ids"))
-    for key, film in (state.get("movies") or {}).items():
-        await store_film_play(user_id, key, film.get("watched_at"), film.get("source") or "trakt",
-                              ids=film.get("ids"))
 
 
 def restore_backup(client, document: dict, ack: str = "REPLACE MY DATA"):
@@ -1254,13 +1246,6 @@ class TrackerMonth:
         """The line this answer flashed, or ""."""
         found = re.search(r'<div class="toast [^"]*"[^>]*>(.*?)</div>', self.html, re.S)
         return unescape((found.group(1) if found else "").strip())
-
-    @property
-    def asks(self) -> list[str]:
-        """The text of each question drawn above the list."""
-        return [unescape(re.sub(r"<[^>]+>", "", block)).strip()
-                for block in re.findall(
-                    r'<span class="distrakt-unknown-text">(.*?)</span>', self.html, re.S)]
 
     def posts_to(self) -> list[str]:
         """Every address this fragment's controls post to."""

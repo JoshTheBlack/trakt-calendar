@@ -1,4 +1,5 @@
 {% import '_confirm.html' as confirm with context %}
+{% import '_mark_when.html' as when %}
 {# ONE ROW OF THE TRACKER'S MONTH, AND THE THREE KINDS OF IT: a roster show, a
    watched film, and a question the history raised. All three used to be built in
    the browser out of template strings, which is where the last of this app's
@@ -261,6 +262,16 @@ hx-post="{{ url }}{{ month_query }}" hx-json-enc hx-vals='{{ vals | tojson }}'
 </div>
 {%- endmacro %}
 
+{# ROOM FOR A "WATCHED THE NEXT ONE" CONTROL A ROW DOES NOT HAVE, wherever any
+   row of the month draws one (`next_room`, routes' month context) — a season
+   with nothing left to mark, a completed row, a film — so every column before
+   the buttons sits in the same place on every row. The control is a fixed
+   width (style.css's `.distrakt-next`), so "＋ E01" and "＋ E10" hold the same
+   room as this. #}
+{% macro next_room_placeholder() -%}
+<span class="btn-ghost small mark-act distrakt-next is-placeholder" aria-hidden="true">＋ E00</span>
+{%- endmacro %}
+
 {# ROOM FOR AN ABANDON BUTTON A ROW DOES NOT HAVE (a completed row, a closed
    month, a film), so its ✕ and every column before it line up with the rows
    that do. Invisible, unreachable and the same markup as the real one, so it is
@@ -337,6 +348,19 @@ hx-post="{{ url }}{{ month_query }}" hx-json-enc hx-vals='{{ vals | tojson }}'
     </span>
     </span>
     <span class="distrakt-row-actions">
+        {#- WATCHED THE NEXT ONE: the lowest episode of the row's season that no
+            counting source holds (episode_progress.next_episode), where marks
+            are offered and the month is the one under way — the control every
+            mark is made from, its popover drawn after the row (`room`) so a
+            click inside it opens no details panel. -#}
+        {%- if show.next_episode %}
+        {%- set episode = 'E%02d' | format(show.next_episode) %}
+        {{ when.control({'key': show.key, 'season': show.season, 'number': show.next_episode},
+                        'row', '＋ ' ~ episode, 'Mark ' ~ episode ~ ' watched',
+                        query=month_query, cls='btn-ghost small distrakt-next', with_room=false) }}
+        {%- elif next_room %}
+        {{ next_room_placeholder() }}
+        {%- endif %}
         {%- if show.key in featurable %}
         {{ feature(show.key) }}
         {%- elif featurable %}
@@ -376,6 +400,30 @@ hx-post="{{ url }}{{ month_query }}" hx-json-enc hx-vals='{{ vals | tojson }}'
         {%- endcall %}
     </span>
 </div>
+{%- if show.next_episode %}{{ when.room({'key': show.key, 'season': show.season,
+                                         'number': show.next_episode}, 'row') }}{% endif %}
+{%- if show.unfiled_said %}
+{#- A FINISHED SEASON THE TRACKER COULD NOT FILE (lifecycle.finish_of): the
+    month its history names is one the tracker never held, or no play dates its
+    finish. Nothing files or removes it by itself, so the row says why in one
+    sentence and offers the two things the viewer may do — fill that month in
+    from the history (a month that is over only; it then files there), or take
+    it off the list with no month record. Drawn under the row rather than in it,
+    so the sentence has a line of its own and a click on it opens no panel. -#}
+<div class="distrakt-unfiled">
+    <span class="distrakt-unfiled-text">{{ show.unfiled_said }}</span>
+    <span class="distrakt-unfiled-actions">
+        {%- if show.unfiled_fills %}
+        <button type="button" class="btn-ghost small"
+                title="Backfill that month from your watch history — this season is filed on it"
+                {{ month_post('/api/distrakt/fill-month', {'key': show.key, 'season': show.season}) }}>Fill in that month</button>
+        {%- endif %}
+        <button type="button" class="btn-ghost small"
+                title="Off your list with no month record — your plays still say you watched it"
+                {{ month_post('/api/distrakt/take-off', {'key': show.key, 'season': show.season}) }}>Take it off my list</button>
+    </span>
+</div>
+{%- endif %}
 {% endmacro %}
 
 {# A watched film: no buckets, no counts, no progress — a play on a day. The one
@@ -403,6 +451,7 @@ hx-post="{{ url }}{{ month_query }}" hx-json-enc hx-vals='{{ vals | tojson }}'
     <span class="distrakt-counts">{{ film.year or '' }}</span>
     </span>
     <span class="distrakt-row-actions">
+        {%- if next_room %}{{ next_room_placeholder() }}{% endif %}
         {%- if featurable %}{{ feature_room() }}{% endif %}
         {{ abandon_room() }}
         {%- if film.key %}

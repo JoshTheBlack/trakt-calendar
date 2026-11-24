@@ -19,13 +19,11 @@ import unittest
 from datetime import date
 from unittest.mock import patch
 
-from fastapi.testclient import TestClient
 
 from app import auth, db
 from app.calendar import cache as calendar_cache, state as calendar_state, share_links
 from app.config import Settings
 from app.endpoints import get_endpoint
-from app.main import app
 from tests.support import AppTestCase, ORIGIN, calendar_records
 
 BASE_URL = ORIGIN

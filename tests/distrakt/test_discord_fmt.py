@@ -41,6 +41,8 @@ def show(title, season, network="Net", watched=0, total=0, cadence=None,
         "premiere": premiere, "finale": finale,
         "started_airing": started, "finished_airing": finished,
         "abandoned": abandoned, "abandoned_form": abandoned_form,
+        # Built from an answer, so told it is known — as every producer tells it.
+        fmt.SEASON_KNOWN: True,
     }
     rec["bucket"] = str(fmt.bucket_of(rec, rec))
     return rec
@@ -163,6 +165,13 @@ class FreezeFormTests(unittest.TestCase):
 
     def test_fully_watched_drops_counts_too(self):
         s = show("Foo", 1, "X", 8, 8, "Sun", "7/1", "8/1", started=True, finished=True)
+        self.assertEqual(fmt.freeze_form(s), "`Foo S01`")
+
+    def test_a_season_nothing_knows_is_not_read_as_not_started(self):
+        """Its flags are None: the started forms apply, so a season watched to
+        the end freezes as finished rather than as an announcement's counts."""
+        s = {**show("Foo", 1, "X", 8, 8, None, None, None),
+             "started_airing": None, "finished_airing": None, fmt.SEASON_KNOWN: False}
         self.assertEqual(fmt.freeze_form(s), "`Foo S01`")
 
 

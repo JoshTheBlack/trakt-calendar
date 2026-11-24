@@ -5,8 +5,8 @@ that had signed in with Simkl and never linked Trakt:
 
   - A ROSTER ROW'S MODAL STILL OPENS. Everything it shows is either public
     catalogue data — overview, cast, the season's episode list, cached once for
-    the whole instance — or this account's own watched episodes, read out of
-    distrakt_show_progress. Neither half is a Trakt-authenticated read, so
+    the whole instance — or this account's own watched episodes, read out of its
+    stored plays. Neither half is a Trakt-authenticated read, so
     neither may be gated on whether THIS viewer linked Trakt.
 
   - WHEN A SERVICE CANNOT BE READ, THE PAGE SAYS WHICH ONE. A season's episode
@@ -21,22 +21,23 @@ the sync entry points are patched at their module objects.
 from __future__ import annotations
 
 import asyncio
-import json
 import re
 import unittest
-from datetime import date
+from datetime import date, timedelta
 from html import unescape
 from unittest.mock import AsyncMock, patch
 
 from app import cache, db, distrakt as distrakt_store
 from app.config import Settings
 from tests.support import save_settings
-from app.distrakt import live, routes as distrakt_routes
+from app.distrakt import discord_fmt, live, routes as distrakt_routes
+from app.metadata import descriptions
+from app.providers import season as season_rules
 from app.providers import title_search
 from app.providers.base import Media, PlayCounts, TitleFacts
 from app.providers.trakt import TraktError
 from app.providers.trakt import detail as trakt_detail, transport
-from tests.support import (AppTestCase, DetailsPanel, ORIGIN, migrated_db,
+from tests.support import (AppTestCase, DetailsPanel, ORIGIN, migrated_db, store_watches,
                            tracker_month)
 
 # THE INSTANCE'S CATALOGUE CREDENTIALS, WHICH ARE NOT ANYBODY'S TOKEN. Whether a
@@ -112,7 +113,7 @@ class DetailsWithoutATraktTokenTests(AppTestCase):
     """
 
     KEY = "show:tmdb:1"
-    WATCHED = '{"1": "2026-07-01T00:00:00Z", "2": "2026-07-02T00:00:00Z"}'
+    WATCHED = {1: "2026-07-01T00:00:00Z", 2: "2026-07-02T00:00:00Z"}
 
     def make_settings(self):
         # A client id and NO access token: the instance can read the catalogue,
@@ -130,11 +131,8 @@ class DetailsWithoutATraktTokenTests(AppTestCase):
             "title": "Silo", "network": "Apple TV", "media": "show",
             "kind": distrakt_store.RecordKind.KEEPUP,
         }))
-        asyncio.run(db.execute(
-            "INSERT OR REPLACE INTO distrakt_show_progress "
-            "(user_id, media, match_source, match_id, season, source, "
-            "watched_episodes_json, trakt_id) VALUES (?,?,?,?,?,?,?,?)",
-            (self.user_id, "show", "tmdb", "1", 3, "simkl", self.WATCHED, 7)))
+        asyncio.run(store_watches(self.user_id, self.KEY, {3: self.WATCHED}, "simkl",
+                                  ids={"trakt": 7}))
         self.sign_in_as(self.user_id)
 
     def _details(self):
@@ -288,19 +286,43 @@ class TheRowSaysWhichSilenceItIsTests(_CatalogueFailureTestCase):
         row, = await self._rows(NO_CATALOGUES)
         self.assertTrue(row["unavailable"])
 
-    async def test_the_stored_counts_and_dates_are_drawn_rather_than_blanked(self):
-        """The record already holds a last-known copy of every live field, so
-        there is a real number to show. Disappearing is never the right answer
-        for a fact the row already has on hand."""
-        record = dict(self.RECORD, total=8, cadence="Tue", premiere="7/1",
-                      finale="9/2", started_airing=True)
-        rows = await live.compute_live_shows(
-            self.user_id, [record], NO_CATALOGUES, watched_lookup={},
-            allow_degrade=True, sources_read=("trakt",))
+    async def test_the_stores_facts_are_drawn_rather_than_blanked(self):
+        """The title store holds what a service last said about the season, so
+        there is a real answer to show. Disappearing is never the right answer
+        for a fact the store already has on hand — and the record keeps no copy
+        of it to fall back on."""
+        days = [date(2026, 7, 7) + timedelta(weeks=week) for week in range(8)]
+        summary = {"season": 1, **season_rules.derive_season(days, date(2026, 8, 1))}
+        await db.transaction(lambda conn: descriptions.write_season_summary(
+            conn, "trakt", "show", 7, summary, ids=self.RECORD["ids"], now=db.now()))
+        # The service was asked this load and could not answer.
+        down = AsyncMock(side_effect=TraktError("Could not reach Trakt"))
+        with patch("app.distrakt.live.store_panel.season_facts", down):
+            rows = await live.compute_live_shows(
+                self.user_id, [dict(self.RECORD, total=3)], BOTH_CATALOGUES,
+                watched_lookup={}, allow_degrade=True, sources_read=("trakt",))
+        self.assertTrue(rows[0]["unavailable"])
         self.assertEqual(rows[0]["total"], 8)
         self.assertEqual(rows[0]["cadence"], "Tue")
-        self.assertEqual(rows[0]["premiere"], "7/1")
-        self.assertEqual(rows[0]["finale"], "9/2")
+        self.assertEqual(rows[0]["premiere"], "7/7")
+        self.assertEqual(rows[0]["finale"], "8/25")
+        self.assertTrue(discord_fmt.season_known(rows[0]))
+
+    async def test_a_season_nothing_knows_is_drawn_as_not_known(self):
+        """No answer and no shape in the store: the flags are NOT KNOWN, never
+        "not started", the row keeps the kind its record has and the total it
+        last read, and says why its counts are not this load's."""
+        rows = await live.compute_live_shows(
+            self.user_id, [dict(self.RECORD, kind="catchup")], NO_CATALOGUES,
+            watched_lookup={}, allow_degrade=True, sources_read=("trakt",))
+        row, = rows
+        self.assertFalse(discord_fmt.season_known(row))
+        self.assertIsNone(row["started_airing"])
+        self.assertIsNone(row["cadence"])
+        self.assertEqual(row["total"], 8)
+        self.assertEqual(row["bucket"], "cleanup")
+        self.assertTrue(row["unavailable"])
+        self.assertIn("last counts read", row["counts_note"])
 
     async def test_it_says_the_service_is_not_configured_rather_than_unreachable(self):
         """The whole sentence is the server's — the browser only draws it — and
@@ -744,7 +766,7 @@ class SimklOnlyAccountReachesItsOwnTrackerTests(AppTestCase):
         service this account has linked, and it has one."""
         resp = self.client.get("/distrakt/fragments/backfill?year=2020&month=1")
         self.assertEqual(resp.status_code, 200, resp.text[:200])
-        self.assertNotIn("No service here can be asked", resp.text)
+        self.assertNotIn("No watch history here counts", resp.text)
         self.assertIn("Nothing to add", resp.text)
 
     def test_saying_yes_to_an_unknown_episode_is_not_refused(self):
@@ -759,7 +781,7 @@ class SimklOnlyAccountReachesItsOwnTrackerTests(AppTestCase):
         self.link_identity(empty, "simkl", 4343, "")
         self.sign_in_as(empty)
         resp = self.client.get("/distrakt/fragments/backfill?year=2020&month=1")
-        self.assertIn("No service here can be asked", self.refusal(resp))
+        self.assertIn("No watch history here counts", self.refusal(resp))
 
 
 class ASimklOnlyRosterRowOpensItsModalTests(AppTestCase):
@@ -804,12 +826,10 @@ class ASimklOnlyRosterRowOpensItsModalTests(AppTestCase):
             "network": "SimklVision", "media": "show",
             "kind": distrakt_store.RecordKind.KEEPUP,
         }))
-        asyncio.run(db.execute(
-            "INSERT OR REPLACE INTO distrakt_show_progress "
-            "(user_id, media, match_source, match_id, season, source, "
-            "watched_episodes_json, simkl_id) VALUES (?,?,?,?,?,?,?,?)",
-            (self.user_id, "show", "tmdb", "55", 1, "simkl",
-             '{"1": "2026-07-12T15:18:00Z", "2": "2026-07-12T16:07:00Z"}', 2735483)))
+        asyncio.run(store_watches(
+            self.user_id, "show:tmdb:55",
+            {1: {1: "2026-07-12T15:18:00Z", 2: "2026-07-12T16:07:00Z"}}, "simkl",
+            ids={"simkl": 2735483}))
         self.sign_in_as(self.user_id)
 
     def _details(self, asked: list | None = None):

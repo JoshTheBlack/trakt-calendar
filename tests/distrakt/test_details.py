@@ -23,18 +23,17 @@ every catalogue path, exactly as the panel's other tests do.
 from __future__ import annotations
 
 import asyncio
-import json
 import re
 from urllib.parse import parse_qs, urlsplit
 from unittest.mock import AsyncMock, patch
 
-from app import db, distrakt as distrakt_store, metadata
+from app import distrakt as distrakt_store, metadata
 from app.clock import today
 from app.config import Settings
 from app.metadata import refresh as metadata_refresh
 from app.providers.base import Media
 from app.providers.trakt import transport
-from tests.support import AppTestCase, DetailsPanel, ORIGIN, store_film_play
+from tests.support import AppTestCase, DetailsPanel, ORIGIN, store_film_play, store_watches
 
 
 class _CatalogueClient:
@@ -140,13 +139,15 @@ class _DetailsRouteTestCase(AppTestCase):
         self.assertEqual(resp.status_code, 200, resp.text)
         return DetailsPanel(resp.text)
 
-    def _progress(self, source: str, watched: dict) -> None:
-        asyncio.run(db.execute(
-            "INSERT OR REPLACE INTO distrakt_show_progress "
-            "(user_id, media, match_source, match_id, season, source, "
-            "watched_episodes_json, trakt_id) VALUES (?,?,?,?,?,?,?,?)",
-            (self.user_id, "show", "tmdb", "1", 2, source,
-             json.dumps({str(ep): f"{day}T00:00:00Z" for ep, day in watched.items()}), 7)))
+    def _progress(self, source: str, watched: dict, *, seasons: dict | None = None,
+                  ids: dict | None = None) -> None:
+        """`source`'s stored plays of the title made exactly season 2's `watched`
+        ({episode: day}) — and `seasons`' others — as its finished first read
+        would have stored them."""
+        played = {2: {ep: f"{day}T00:00:00Z" for ep, day in watched.items()},
+                  **(seasons or {})}
+        asyncio.run(store_watches(self.user_id, KEY, played, source,
+                                  ids=ids or {"trakt": 7}))
 
 
 class ASeasonSettledInTheMonthBeingViewedTests(_DetailsRouteTestCase):
@@ -582,12 +583,7 @@ class ATickPerServiceTests(_DetailsRouteTestCase):
         no Simkl id upstairs and one downstairs. Without this, every Simkl tick
         on that roster was drawn as dead text."""
         self.link_identity(self.user_id, "simkl", 901, "simkl-token")
-        asyncio.run(db.execute(
-            "INSERT OR REPLACE INTO distrakt_show_progress "
-            "(user_id, media, match_source, match_id, season, source, "
-            "watched_episodes_json, trakt_id, simkl_id) VALUES (?,?,?,?,?,?,?,?,?)",
-            (self.user_id, "show", "tmdb", "1", 2, "simkl",
-             json.dumps({"1": "2026-08-01T00:00:00Z"}), 7, 55512)))
+        self._progress("simkl", {1: "2026-08-01"}, ids={"trakt": 7, "simkl": 55512})
         self.assertEqual(self._panel().tick_links["simkl"],
                          "https://simkl.com/tv/55512")
 
@@ -595,12 +591,7 @@ class ATickPerServiceTests(_DetailsRouteTestCase):
         """The progress rows fill gaps; they do not overrule the record. A row's
         own ids are what every other part of the tracker reads it by."""
         self.link_identity(self.user_id, "simkl", 901, "simkl-token")
-        asyncio.run(db.execute(
-            "INSERT OR REPLACE INTO distrakt_show_progress "
-            "(user_id, media, match_source, match_id, season, source, "
-            "watched_episodes_json, trakt_id) VALUES (?,?,?,?,?,?,?,?)",
-            (self.user_id, "show", "tmdb", "1", 2, "trakt",
-             json.dumps({"1": "2026-08-01T00:00:00Z"}), 999999)))
+        self._progress("trakt", {1: "2026-08-01"}, ids={"trakt": 999999})
         self.assertNotIn("999999", self._panel().html)
 
 
@@ -704,13 +695,8 @@ class SeasonTabsOnARosterRowTests(_DetailsRouteTestCase):
     def test_the_ticks_are_the_ticks_of_the_season_that_was_asked_for(self):
         """The rows and the viewing arrive together, because they are one answer
         about one season."""
-        self._progress("trakt", {1: "2026-08-01"})           # season 4's own
-        asyncio.run(db.execute(
-            "INSERT OR REPLACE INTO distrakt_show_progress "
-            "(user_id, media, match_source, match_id, season, source, "
-            "watched_episodes_json, trakt_id) VALUES (?,?,?,?,?,?,?,?)",
-            (self.user_id, "show", "tmdb", "1", 1, "trakt",
-             json.dumps({"6": "2026-08-01T00:00:00Z"}), 7)))
+        self._progress("trakt", {1: "2026-08-01"},
+                       seasons={1: {6: "2026-08-01T00:00:00Z"}})
         self.assertEqual(self._press(self._open().tab_urls[1]).watched, [6])
 
 

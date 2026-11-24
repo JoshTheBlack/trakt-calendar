@@ -27,13 +27,16 @@ from fastapi.testclient import TestClient
 from app import auth, clock, db, distrakt, metadata
 from app.calendar import share_highlights
 from app.providers.base import ItemKey
-from app.distrakt import backup
+from app.distrakt import backup, marks
+from app.distrakt import store as tracker_store
 from app.distrakt import watch_history as wh
+from app.metadata import plays as stored_plays
 from app.config import Settings
 from tests.support import save_settings, settling
 from app.main import app
 from tests.distrakt.test_store import month_back
-from tests.support import ORIGIN, migrated_db, new_db_path, restore_backup, store_watches
+from tests.support import (ORIGIN, WORDS_COPIED_SQL, migrated_db, new_db_path, restore_backup,
+                           store_watches)
 
 async def _seed_dataset(user_id: int, *, tag: str) -> None:
     """A dataset touching every exported table, so a round trip has something to
@@ -70,8 +73,8 @@ async def _seed_dataset(user_id: int, *, tag: str) -> None:
     # and the app's own — a film added by hand — which it carries; with a hide on
     # an open month.
     await store_watches(user_id, "show:tmdb:555", {1: [1, 2, 3, 4]}, ids={"trakt": 101})
-    await wh.record_film(user_id, "movie:tmdb:9", {"tmdb": 9},
-                         wh.watched_at_epoch("2026-07-04T12:00:00Z"))
+    await marks.mark(user_id, marks.Film("movie:tmdb:9", {"tmdb": 9}),
+                     marks.At(wh.watched_at_epoch("2026-07-04T12:00:00Z")), settings=None)
     await wh.hide_film(user_id, "movie:tmdb:9", "2026-08")
 
 class ExportTestCase(unittest.IsolatedAsyncioTestCase):
@@ -102,7 +105,7 @@ class RoundTripTests(ExportTestCase):
 
     async def test_round_trip_preserves_the_frozen_month_verbatim(self):
         """The whole point of the snapshot columns: a restored frozen month still
-        renders offline, with its airing flags and movies intact."""
+        renders offline, with its counts and movies intact."""
         await _seed_dataset(self.user_id, tag="mine")
         doc = await distrakt.export_user_data(self.user_id)
 
@@ -116,8 +119,6 @@ class RoundTripTests(ExportTestCase):
         self.assertEqual(july["movies"], [{"title": "Film mine", "year": 2026,
                                            "watched_at": "2026-07-04T00:00:00Z"}])
         rec = distrakt.frozen_shows(july)[0]
-        self.assertTrue(rec["started_airing"])
-        self.assertFalse(rec["finished_airing"])
         self.assertEqual((rec["watched"], rec["total"], rec["bucket"]), (4, 8, "new"))
         # the viewer's own list and their dismissals are not a month's, and come
         # back on their own
@@ -390,7 +391,6 @@ class LegacyBackupTests(ExportTestCase):
         self.assertEqual((row["watched"], row["total"], row["bucket"]),
                          (3, 8, "abandoned"))
         self.assertEqual(row["abandoned_form"], "`Old Show S02 (3/8)`")
-        self.assertTrue(row["started_airing"])
         self.assertEqual([m["title"] for m in march["movies"]], ["Frozen Film"])
 
     async def test_a_row_that_premiered_and_was_settled_in_one_month_becomes_two(self):
@@ -428,13 +428,19 @@ class LegacyBackupTests(ExportTestCase):
         self.assertEqual(await distrakt.get_emoji_prefs(self.user_id),
                          ({"HBO": ":film:"}, ":tv:"))
 
+    async def _no_cache_tables(self) -> None:
+        """The tables an old document's caches came from are gone (migration 53),
+        so a restore that tried to write one would fail rather than pass: the
+        restore going through is the proof they were dropped."""
+        names = {row["name"] for row in await db.fetch_all(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+        self.assertEqual(set(backup._CACHE_TABLES) & names, set())
+
     async def test_the_caches_are_dropped_rather_than_restored(self):
         """A copy of what a service had said — the stored plays replaced them,
         and a service's plays are read from it again."""
         await distrakt.restore_user_data(self.user_id, self._legacy_doc())
-        for table in backup._CACHE_TABLES:
-            self.assertEqual(await db.fetch_value(
-                f"SELECT COUNT(*) FROM {table} WHERE user_id = ?", (self.user_id,)), 0, table)
+        await self._no_cache_tables()
 
     def _schema_4_doc(self) -> dict:
         """An export taken after the roster split but before the caches gained a
@@ -468,10 +474,7 @@ class LegacyBackupTests(ExportTestCase):
             with self.subTest(schema=schema):
                 await distrakt.restore_user_data(self.user_id,
                                                  {**self._schema_4_doc(), "schema": schema})
-                for table in backup._CACHE_TABLES:
-                    self.assertEqual(await db.fetch_value(
-                        f"SELECT COUNT(*) FROM {table} WHERE user_id = ?", (self.user_id,)),
-                        0, table)
+                await self._no_cache_tables()
                 self.assertEqual(await db.fetch_value(
                     "SELECT COUNT(*) FROM watch_plays WHERE user_id = ?", (self.user_id,)), 3)
 
@@ -532,6 +535,157 @@ class LegacyBackupTests(ExportTestCase):
             await distrakt.remove_season_everywhere(self.user_id, key, 2), ["2026-03"])
         self.assertEqual((await distrakt.load_month(self.user_id, "2026-03"))["shows"], [])
 
+FACTS = {"cadence": "Mon", "premiere": "3/1", "finale": "4/19",
+         "started_airing": 1, "finished_airing": 0}
+
+
+class TheSeasonFactsAreNotBackedUpTests(ExportTestCase):
+    """A record keeps no copy of its season's cadence, dates or airing flags
+    (store.SEASON_FACTS): a backup carries none, and a backup of any version that
+    does — every one before 6, and a 6 taken while records still kept them —
+    restores with them dropped."""
+
+    async def test_an_export_carries_none_of_them(self):
+        await _seed_dataset(self.user_id, tag="mine")
+        doc = await distrakt.export_user_data(self.user_id)
+        self.assertEqual(doc["schema"], 6)
+        for table in ("distrakt_month_records", "distrakt_user_seasons"):
+            self.assertTrue(doc[table], table)
+            for row in doc[table]:
+                self.assertFalse(set(tracker_store.SEASON_FACTS) & set(row), table)
+
+    def _older_six(self) -> dict:
+        """A version-6 document as one taken before records stopped keeping the
+        facts: a premiere, an abandon whose line was never written down, and a
+        listed season — each carrying them."""
+        return {
+            "schema": 6, "exported_at": 1750000000,
+            "distrakt_months": [{"month": "2026-03", "closed": 1,
+                                 "totals_refreshed_at": 1750000000, "movies_json": "[]",
+                                 "created_at": 1740000000}],
+            "distrakt_month_records": [
+                {"month": "2026-03", "kind": "season_premiere", "media": "show",
+                 "match_source": "tmdb", "match_id": "9001", "season": 2, "tmdb": 9001,
+                 "title": "Old Show", "network": "HBO", "watched": 0, "total": 8,
+                 "added_by": "calendar", "created_at": 1740000000, **FACTS},
+                {"month": "2026-03", "kind": "abandoned", "media": "show",
+                 "match_source": "tmdb", "match_id": "9002", "season": 1, "tmdb": 9002,
+                 "title": "Gone Show", "network": "HBO", "watched": 3, "total": 8,
+                 "abandoned_form": None, "added_by": "manual",
+                 "created_at": 1740000000, **FACTS},
+            ],
+            "distrakt_user_seasons": [
+                {"kind": "keepup", "media": "show", "match_source": "tmdb",
+                 "match_id": "9003", "season": 1, "tmdb": 9003, "title": "Listed",
+                 "network": "HBO", "watched": 2, "total": 6, "added_by": "manual",
+                 "created_at": 1740000000, **FACTS},
+            ],
+            "plays": [],
+        }
+
+    async def _stored_facts(self) -> set:
+        """Every season-fact column a record table still has — none since
+        migration 53 dropped them, so a restore that tried to write one would
+        fail rather than pass, and the restore going through is the proof."""
+        held = set()
+        for table in ("distrakt_month_records", "distrakt_user_seasons"):
+            columns = {row["name"] for row in await db.fetch_all(f"PRAGMA table_info({table})")}
+            held |= {(table, column) for column in tracker_store.SEASON_FACTS
+                     if column in columns}
+        return held
+
+    async def test_a_six_taken_while_records_kept_them_restores(self):
+        await distrakt.restore_user_data(self.user_id, self._older_six())
+        kinds = {r["kind"] for r in await distrakt.month_records(self.user_id, "2026-03")}
+        self.assertEqual(kinds, {"season_premiere", "abandoned"})
+        listed, = await distrakt.user_records(self.user_id)
+        self.assertEqual((listed["kind"], listed["watched"], listed["total"]),
+                         ("keepup", 2, 6))
+        self.assertEqual(await self._stored_facts(), set())
+
+    async def test_every_older_version_restores_without_them(self):
+        legacy = LegacyBackupTests._legacy_doc(self, schema=2)
+        legacy["distrakt_shows"][0].update(FACTS)
+        keyed = {**legacy, "distrakt_shows": [
+            {**{k: v for k, v in row.items() if k not in {"trakt_id", "tmdb", "slug", "source"}},
+             "media": "show", "match_source": "tmdb", "match_id": "9001", "tmdb": 9001,
+             "added_by": "calendar"}
+            for row in legacy["distrakt_shows"]]}
+        split = {k: v for k, v in self._older_six().items() if k != "plays"}
+        for schema, doc in ((1, legacy), (2, legacy), (3, keyed),
+                            (4, split), (5, split)):
+            with self.subTest(schema=schema):
+                await distrakt.restore_user_data(self.user_id, {**doc, "schema": schema})
+                self.assertTrue(await distrakt.month_records(self.user_id, "2026-03"))
+                self.assertEqual(await self._stored_facts(), set())
+
+    async def test_an_abandon_with_no_line_gets_the_one_its_old_row_draws(self):
+        """Its line reads whether the season had started and its cadence, which
+        the record no longer keeps — so it is made from the file's row, before
+        the facts are dropped, by the rule the abandon itself follows."""
+        started = self._older_six()
+        unstarted = self._older_six()
+        unstarted["distrakt_month_records"][1].update(started_airing=0, cadence="Mon")
+        # A five: the file's row states its flags with no marker beside them,
+        # and STATES them — a row read as not known would take the started line.
+        five = {**{k: v for k, v in unstarted.items() if k != "plays"}, "schema": 5}
+        legacy = LegacyBackupTests._legacy_doc(self, schema=2)
+        legacy["distrakt_shows"][0]["abandoned_form"] = None
+        for name, doc, key, line in (
+                ("a six, started", started, "9002", "`Gone Show S01 (3/8)`"),
+                ("a six, not started", unstarted, "9002", "`Gone Show S01 (3/8, Mon)`"),
+                ("a five, not started", five, "9002", "`Gone Show S01 (3/8, Mon)`"),
+                ("a two's roster row", legacy, "9001", "`Old Show S02 (3/8)`")):
+            with self.subTest(name):
+                await distrakt.restore_user_data(self.user_id, doc)
+                record = await distrakt.find_month_record(
+                    self.user_id, "2026-03", distrakt.RecordKind.ABANDONED,
+                    ItemKey("show", "tmdb", key), 2 if key == "9001" else 1)
+                self.assertEqual(record["abandoned_form"], line)
+
+    async def test_a_line_already_written_down_is_kept(self):
+        doc = self._older_six()
+        doc["distrakt_month_records"][1]["abandoned_form"] = "`As It Was S01 (1/8)`"
+        await distrakt.restore_user_data(self.user_id, doc)
+        record = await distrakt.find_month_record(
+            self.user_id, "2026-03", distrakt.RecordKind.ABANDONED,
+            ItemKey("show", "tmdb", "9002"), 1)
+        self.assertEqual(record["abandoned_form"], "`As It Was S01 (1/8)`")
+
+
+class TheAppsOwnEpisodePlaysTravelTests(ExportTestCase):
+    """An episode marked as watched here is a play only this app holds, so a
+    backup carries it, coordinate and all — dated or not."""
+
+    PLAYS = (
+        stored_plays.Play("local-dated", "show", 1767225600, ids={"tmdb": 555},
+                          season=1, number=2, title_key="show:tmdb:555"),
+        stored_plays.Play("local-undated", "show", None, ids={"tmdb": 555},
+                          season=1, number=3, title_key="show:tmdb:555"),
+    )
+
+    async def _stored(self) -> list[tuple]:
+        return [tuple(row) for row in await db.fetch_all(
+            "SELECT play_id, media, title_key, season, number, watched_at FROM watch_plays "
+            "WHERE user_id = ? AND source = 'local' ORDER BY play_id", (self.user_id,))]
+
+    async def test_a_local_episode_play_and_an_undated_one_round_trip(self):
+        await stored_plays.upsert(self.user_id, "local", list(self.PLAYS), news=False)
+        before = await self._stored()
+        self.assertEqual(len(before), 2)
+        doc = await distrakt.export_user_data(self.user_id)
+        self.assertEqual(
+            sorted((p["play_id"], p["season"], p["number"], p["watched_at"])
+                   for p in doc["plays"]),
+            [("local-dated", 1, 2, 1767225600), ("local-undated", 1, 3, None)])
+        await db.execute("DELETE FROM watch_plays WHERE user_id = ?", (self.user_id,))
+        await distrakt.restore_user_data(self.user_id, doc)
+        self.assertEqual(await self._stored(), before)
+        # Restored again, nothing more: each play by its own id.
+        await distrakt.restore_user_data(self.user_id, doc)
+        self.assertEqual(await self._stored(), before)
+
+
 class MigrationEighteenTests(unittest.IsolatedAsyncioTestCase):
     """The migration that re-keyed the tracker onto shared title ids.
 
@@ -576,14 +730,12 @@ class MigrationEighteenTests(unittest.IsolatedAsyncioTestCase):
         return await db.run(lambda conn: db_migrate_to(conn, 18))
 
     async def _to_current(self) -> int:
-        """Migration 18 and everything after it.
-
-        The two tests below read the result back through watch_history's loader,
-        which speaks the CURRENT schema — so stopping at 18 would test the loader
-        against a database no running instance ever has. What is being asserted is
-        still 18's work: nothing after it touches these rows' contents."""
+        """Migration 18 and every one after it that still keeps the tables it
+        carried rows into — up to 52: 53 drops the progress, film-watch and watch
+        state tables, the stored plays having replaced them. What is asserted is
+        18's work: nothing between touches these rows' contents."""
         await self._to_18()
-        return await db.migrate()
+        return await db.run(lambda conn: db_migrate_to(conn, 52))
 
     async def test_a_roster_row_is_carried_across_and_re_keyed(self):
         await self._seed_v17()
@@ -680,14 +832,18 @@ class MigrationNineteenTests(unittest.IsolatedAsyncioTestCase):
             "INSERT INTO distrakt_months (user_id, month, closed, created_at) "
             "VALUES (?, ?, 1, 0) ON CONFLICT(user_id, month) DO NOTHING",
             (self.user_id, month))
+        # An abandoned row carries the line its abandon froze, as every abandon
+        # wrote one — and migration 53 refuses an abandoned record without one.
         await db.execute(
             "INSERT INTO distrakt_shows (user_id, month, media, match_source, match_id, "
-            "trakt_id, tmdb, slug, title, season, network, abandoned, watched, total, "
-            "cadence, premiere, bucket, started_airing, finished_airing, added_by) "
+            "trakt_id, tmdb, slug, title, season, network, abandoned, abandoned_form, "
+            "watched, total, cadence, premiere, bucket, started_airing, finished_airing, "
+            "added_by) "
             "VALUES (?, ?, 'show', 'tmdb', ?, 601, ?, 'old', ?, ?, 'HBO', ?, ?, ?, ?, ?, ?, "
-            "1, ?, 'calendar')",
-            (self.user_id, month, str(tmdb), tmdb, title, season, abandoned, watched,
-             total, cadence, premiere, bucket, finished_airing))
+            "?, 1, ?, 'calendar')",
+            (self.user_id, month, str(tmdb), tmdb, title, season, abandoned,
+             f"`{title}`" if abandoned else None, watched, total, cadence, premiere, bucket,
+             finished_airing))
 
     async def _month(self, month: str, *, closed: bool) -> None:
         await db.execute(
@@ -697,6 +853,11 @@ class MigrationNineteenTests(unittest.IsolatedAsyncioTestCase):
             (self.user_id, month, int(closed)))
 
     async def _to_19(self) -> int:
+        """19 and every migration after it: the records are read back through the
+        tracker's store, which speaks the current schema. The rows' words are not
+        what is tested, so they are recorded as copied into the title store, as
+        an upgraded instance's were before 53 dropped them."""
+        await db.execute(WORDS_COPIED_SQL)
         return await db.migrate()
 
     async def _kinds(self, month: str) -> set[str]:
@@ -1006,10 +1167,6 @@ class BackupCoversTheWholeSchemaTests(unittest.IsolatedAsyncioTestCase):
             info = await db.fetch_all(f"PRAGMA table_info({table})")
             for column in (row["name"] for row in info):
                 if column in cols or (table, column) in self.NOT_BACKED_UP:
-                    continue
-                # A listed row's words travel in the document, read from the title
-                # store rather than from a column of the row (backup._EXPORTED_WORDS).
-                if table in backup._EXPORTED_WORDS and column in backup.WORDS_FROM_THE_STORE:
                     continue
                 missed.append(f"{table}.{column}")
         self.assertEqual(missed, [], "columns in the schema that no backup carries "

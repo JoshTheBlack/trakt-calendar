@@ -22,7 +22,7 @@ from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from app.config import Settings
-from app.distrakt import episode_progress, watch_history as wh
+from app.distrakt import episode_progress, marks, watch_history as wh
 from app.metadata import plays as stored_plays
 from app.providers.base import ItemKey, entry_play_id
 from app.providers.simkl import transport as simkl_transport
@@ -269,6 +269,45 @@ class APanelDrawsEveryWatchedTitleTests(_CalendarPanelTestCase):
         self.assertIn('<ul class="plays-menu" id="epPlays-2-1" popover>', html)
 
 
+class AnEpisodeMarkedHereTests(_CalendarPanelTestCase):
+    """An episode play of the app's own history (providers.LOCAL_HISTORY) on a
+    season pane: the app's own history is no service, so its tick names it by its
+    history's label, links nowhere and wears no service mark — asking the
+    services' table about it failed the whole pane, on every surface."""
+
+    SHOW = APanelDrawsEveryWatchedTitleTests.SHOW
+    EPISODES = APanelDrawsEveryWatchedTitleTests.EPISODES
+    LOCAL = "local"
+
+    def setUp(self):
+        super().setUp()
+        asyncio.run(_plays(self.user_id, "trakt", SHOW_KEY, [
+            ("t1", 2, 1, "2025-01-03T20:00:00Z")], own="203330"))
+        asyncio.run(_plays(self.user_id, self.LOCAL, SHOW_KEY, [
+            ("mine", 2, 2, "2025-02-03T20:00:00Z")], own=None))
+
+    def _panel(self) -> DetailsPanel:
+        return self._open("media=show&trakt=203330&season=2&key=show%3Atmdb%3A777", {
+            "shows/203330": self.SHOW, "shows/203330/seasons/2": self.EPISODES})
+
+    def test_the_pane_draws_both_sources_ticks(self):
+        from app import chrome
+        panel = self._panel()
+        self.assertEqual(panel.by_source, {"trakt": [1], self.LOCAL: [2]})
+        self.assertEqual(panel.watched, [1, 2])
+        # Its tick is text, not a link, and names the app's own history.
+        self.assertNotIn(f'<a class="ep-check svc-{self.LOCAL}', panel.html)
+        self.assertIn(f"{chrome.PRODUCT_NAME} recorded this", panel.html)
+        # The disagreement note names both by their own names.
+        self.assertIn(f"{chrome.PRODUCT_NAME} recorded 1", panel.html)
+        self.assertNotIn("local recorded", panel.html)
+
+    def test_its_play_is_listed_by_its_sources_name(self):
+        from app import chrome
+        said, listed = self._panel().plays(2)
+        self.assertEqual(listed, [("3 February 2025", chrome.PRODUCT_NAME)])
+
+
 class AFilmSaysHowManyTimesTests(_CalendarPanelTestCase):
 
     FILM = {"title": "Seen Twice", "overview": "A film."}
@@ -365,8 +404,8 @@ class TakingBackAPlayMadeHereTests(_DetailsRouteTestCase):
         super().setUp()
         asyncio.run(_plays(self.user_id, "trakt", FILM_KEY,
                            [("f1", None, None, "2013-11-21T01:17:00Z")], own="41"))
-        asyncio.run(wh.record_film(self.user_id, FILM_KEY, {"tmdb": 555},
-                                   _epoch("2026-02-01T12:00:00Z")))
+        asyncio.run(marks.mark(self.user_id, marks.Film(FILM_KEY, {"tmdb": 555}),
+                               marks.At(_epoch("2026-02-01T12:00:00Z")), settings=None))
 
     def _panel(self) -> str:
         with patch.object(trakt_transport, "shared_client",

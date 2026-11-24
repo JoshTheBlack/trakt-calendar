@@ -135,12 +135,6 @@ class WhatCountsAsWithdrawnTests(unittest.TestCase):
         self.assertEqual(counts.finished_by({"trakt": 0}, 0), set())
         self.assertEqual(counts.no_longer_finished({"trakt": 5}, {"trakt": 0}, 0), [])
 
-    def test_a_whole_title_claim_still_counts_as_finished(self):
-        """A service can report a title finished without itemizing an episode of
-        it; that claim becomes a number here, where the total is in hand."""
-        self.assertEqual(counts.finished_by({"simkl": counts.ALL_EPISODES}, TOTAL),
-                         {"simkl"})
-
 
 # ---------------------------------------------------------------------------
 # What the watch state says about a season nothing is asking about any more.
@@ -522,7 +516,9 @@ class AnsweringTheQuestionTests(AppTestCase):
                              headers={"Origin": ORIGIN})
         listed, = self._listed()
         self.assertEqual(listed["total"], TOTAL)
-        self.assertTrue(listed["finished_airing"])
+        # The lookup says the season has finished airing, which is what files it
+        # as one to catch up on; the row keeps no copy of the flag itself.
+        self.assertEqual(listed["kind"], distrakt_store.RecordKind.CATCHUP)
 
     def test_dismiss_keeps_the_verdict_exactly_as_it_was(self):
         resp = self.client.post("/api/distrakt/unknown-dismiss",

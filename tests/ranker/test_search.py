@@ -28,7 +28,7 @@ from html import unescape
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
-from app import db, providers
+from app import db
 from app.auth import prefs as auth_prefs, simkl_routes, viewer
 from app.calendar import entries
 from app.metadata import typed_search

@@ -22,7 +22,11 @@ THE LIFE OF A SEASON, and the verb that carries each step:
                           states of one row, so this is an update and not a
                           second record.
   4. THE VIEWER FINISHES  finish(): off the list, onto the month the WATCH
-                          HISTORY says it was finished in.
+                          HISTORY says it was finished in — where the tracker
+                          holds that month (finish_of). Where it does not, or no
+                          play dates the finish, the season stays listed and its
+                          row says why; take_off_list() is the viewer taking it
+                          off with no record.
   5. THE VIEWER GIVES UP  give_up(): off the list, onto the month the CLOCK says
                           it is. Un-abandoning is take_back(), and the month row
                           does not survive it.
@@ -41,6 +45,11 @@ THE LIFE OF A SEASON, and the verb that carries each step:
                           month finished is an offer to start a re-watch, and its
                           finale an offer to record it completed again. See
                           Rewatch for why neither happens by itself.
+  8. THE VIEWER TAKES
+     BACK A MARK          plays_removed(): a completion this month filed on
+                          the app's own plays, no longer whole without them,
+                          goes back onto the list — done, not asked, because
+                          the viewer's own act is what changed it.
 
 A COMPLETED VERDICT CAN BE QUESTIONED FROM THE OTHER DIRECTION TOO, and that one
 is asked rather than acted on. A season is completed on what the services said at
@@ -70,21 +79,15 @@ test can count how many were made.
 """
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping, Sequence
-from datetime import datetime, timezone
+from collections.abc import Awaitable, Callable, Container, Iterable, Mapping, Sequence
+from datetime import date, datetime, timezone
 from typing import NamedTuple
 
-from . import counts, live, store, watch_history
+from . import counts, discord_fmt, history_passes, live, store, watch_history
 from .store import RecordKind
-from .. import db
+from .. import clock, db
 from ..providers.base import ItemKey, parse_item_key
-
-# What a season lookup may correct on a PREMIERE record. `watched` is deliberately
-# not among them: a premiere record carries no viewer progress — it is a snapshot
-# of the show as it premiered — and that is exactly what makes correcting the rest
-# of it safe to do on every load, for ever, including on a month that has frozen.
-CATALOGUE_FIELDS = ("total", "cadence", "premiere", "finale",
-                    "started_airing", "finished_airing")
+from ..sources import prefs as source_prefs
 
 # How a reopening asks what a season looks like now: given the stored record and
 # the season number, whatever the provider currently says about it — the same
@@ -224,7 +227,15 @@ def listed_kind(show: Mapping) -> RecordKind:
     of it exists. There is nothing to catch up ON yet, so it is the waiting state
     or nothing at all; a season that has not begun properly belongs to its month's
     announcement rather than to this list at all (see advance).
+
+    A SEASON NOTHING KNOWS RIGHT NOW (discord_fmt.season_known) keeps the kind it
+    has: its flags are None, and reading them would move a catch-up to keep-up
+    because a service was down. One that has no list kind yet waits as keep-up,
+    the state that claims nothing about it.
     """
+    if not discord_fmt.season_known(show):
+        kind = show.get("kind")
+        return RecordKind(kind) if kind in store.USER_KINDS else RecordKind.KEEPUP
     if not show.get("started_airing"):
         return RecordKind.KEEPUP
     if show.get("cadence") == "b":
@@ -254,26 +265,6 @@ async def follow(user_id: int, show: dict) -> dict:
     """
     return await store.add_user_record(
         user_id, {**show, "kind": listed_kind(show)})
-
-
-async def correct_premiere(user_id: int, month: str, show: Mapping) -> dict:
-    """Write back what a season lookup now says about a premiere record.
-
-    Only CATALOGUE_FIELDS, and never `watched`: see that tuple. The fields it does
-    write are the ones the first notice renders — the episode total and the
-    premiere/finale dates — and a provider revising them after the fact is
-    ordinary. A month that has frozen still takes these, because the notice is a
-    statement about the show and not about the viewer, and a wrong episode count
-    announced for ever is worse than a month that is not quite immutable.
-    """
-    return await store.add_month_record(user_id, month, {
-        "kind": show["kind"],
-        "media": show["media"],
-        "match_source": show["match_source"],
-        "match_id": show["match_id"],
-        "season": int(show["season"]),
-        **{field: show[field] for field in CATALOGUE_FIELDS if field in show},
-    })
 
 
 def by_source_of(show: Mapping) -> dict:
@@ -306,12 +297,17 @@ async def finish(user_id: int, key: ItemKey, season: int, *, month: str,
 
 
 async def give_up(user_id: int, show: dict, *, month: str,
-                  abandoned_form: str | None = None) -> dict:
+                  abandoned_form: str) -> dict:
     """The viewer gave up on the season, so it leaves their list and
     becomes `month`'s abandoned record. Returns the record written.
 
     `month` IS THE CLOCK'S CURRENT MONTH, whichever month is on screen — see this
     module's header for why this one and not the viewed month.
+
+    `abandoned_form` IS REQUIRED: the line the month draws the abandon with
+    (discord_fmt.freeze_form), frozen now because it reads the season's airing
+    facts, which the record does not keep — written later, there would be
+    nothing left to draw it from.
 
     A season that is not on the viewer's list is still given up on, and the record
     is written outright rather than migrated: a premiere nobody ever started
@@ -357,8 +353,26 @@ async def departed(user_id: int, key: ItemKey, season: int) -> None:
                                covered=covered or None)
 
 
+async def with_stored_facts(user_id: int, records: list[Mapping], *,
+                            settings) -> list[dict]:
+    """`records` with what the title store says about each one's season laid on
+    — its facts, stamped known — or NOT KNOWN where the store holds nothing
+    (live.month_facts with nothing answered: the walk a month draws its rows by,
+    in the viewer's totals order, asking nobody).
+
+    FOR A RECORD A PATH HANDS `listed_kind` OR `follow` STRAIGHT FROM STORAGE —
+    a completion withdrawn, an abandon taken back, a re-watch started. A stored
+    record keeps no season facts (store.SEASON_FACTS), so handed over raw it is
+    NOT KNOWN and keeps whatever kind it had; laid on what the store knows, a
+    season that finished airing goes back as a catch-up the moment it is
+    listed, rather than one load later."""
+    facts = await live.month_facts(settings, records, order=await live.totals_order(user_id))
+    return [{**record, **facts.get(live.live_key(record), live.NOT_KNOWN)}
+            for record in records]
+
+
 async def take_back(user_id: int, key: ItemKey, season: int, *,
-                    month: str) -> dict | None:
+                    month: str, settings) -> dict | None:
     """Un-abandon: `month`'s abandoned record migrates back onto the viewer's
     list, under whichever kind the air dates say. None if that month has no such
     record.
@@ -371,9 +385,10 @@ async def take_back(user_id: int, key: ItemKey, season: int, *,
         user_id, month, RecordKind.ABANDONED, key, season)
     if record is None:
         return None
+    (known,) = await with_stored_facts(user_id, [record], settings=settings)
     return await store.migrate_to_user(user_id, key, season, month=month,
                                        from_kind=RecordKind.ABANDONED,
-                                       kind=listed_kind(record))
+                                       kind=listed_kind(known))
 
 
 async def reopen(user_id: int, placement: Placement, *,
@@ -419,10 +434,163 @@ async def reopen(user_id: int, placement: Placement, *,
     return await follow(user_id, fresh)
 
 
+class Unmarked(NamedTuple):
+    """What taking back some of the app's own plays did to the tracker: the
+    completions withdrawn back onto the viewer's list (`reopened`, the listed
+    records), and the open questions closed because the episode they asked about
+    holds no play any more (`closed`, (key, season) each)."""
+    reopened: list[dict]
+    closed: list[tuple[str, int]]
+
+
+async def plays_removed(user_id: int, seasons: Iterable[tuple[ItemKey | str, int]], *,
+                        settings) -> Unmarked:
+    """The viewer took back some of the app's own plays of `seasons` — an Undo,
+    a play's ✕, a season's marks wiped — and the tracker follows: what the plays
+    made true and no longer is, is withdrawn. Every removal of the app's own plays
+    calls this AFTER deleting, for the seasons it touched; it reads the plays as
+    they now stand.
+
+    A COMPLETION THE CURRENT MONTH FILED, NO LONGER WHOLE, GOES BACK ONTO THE
+    LIST. A mark is news, so a load after the marks that made a season whole files
+    it finished; taking them back without this left the row "completed" on plays
+    that no longer exist, which reads as the Undo not undoing. WHOLE BY THE
+    COUNTING SOURCES, as the row's own count is reached — each source the account
+    counts (watch_history.history_sources, less what it retired), in its order,
+    the first with a number deciding (counts.primary_count) against the total the
+    verdict recorded, the viewer's floor applied — so a season another counted
+    service still holds whole stays finished. The move is the store's own
+    (store.migrate_to_user, which `reopen` makes too): the month's verdict row
+    goes and the season is listed again, under the kind the store's facts for
+    the season say (`with_stored_facts`). WITHOUT `came_back`: that
+    marker says a season turned out to have MORE episodes, and nothing came back
+    here — the viewer's own record changed.
+
+    ONLY THE CURRENT MONTH, AND ONLY WHILE IT IS OPEN. A closed month's
+    membership is frozen — what it recorded is not a live claim, and a play taken
+    back today must not rewrite what an earlier month settled. An earlier month's
+    completion stays exactly as it is, as the re-watch rules leave it.
+
+    AN OPEN QUESTION ABOUT A PLAY THAT HAS GONE IS CLOSED. A stored question
+    (store.open_prompts) names one episode of a season and is re-judged on every
+    load against the records, never against the plays (standing_questions), so
+    one raised by a mark would go on asking "you watched this — add it?" about a
+    viewing the viewer had just taken back. While the episode it names is still
+    played anywhere the question still stands; once it holds no play of any
+    source, it is closed.
+
+    NEITHER WHILE A SERVICE'S HISTORY IS STILL BEING READ FOR THE FIRST TIME
+    (history_passes.FirstReads.holds): that service's plays are in no state yet,
+    so "no longer whole" and "no play of any source" could be its silence. The
+    plays are gone all the same; the month under way is decided again once the
+    read has finished.
+
+    Returns what it did, so the answer to the removal can say so."""
+    wanted = {(str(key), int(season)) for key, season in seasons}
+    if not wanted or (await history_passes.first_reads(settings, user_id)).holds:
+        return Unmarked([], [])
+    today = clock.today()
+    month = store.month_key(today.year, today.month)
+    doc = await store.load_month(user_id, month)
+    completed = []
+    if doc is not None and not doc.get("closed"):
+        for key, season in sorted(wanted):
+            found = await store.find_month_record(user_id, month, RecordKind.COMPLETED,
+                                                  parse_item_key(key), season)
+            if found is not None:
+                completed.append(found)
+    prompts = [row for row in await store.open_prompts(user_id)
+               if (str(row["key"]), int(row["season"])) in wanted]
+    if not completed and not prompts:
+        return Unmarked([], [])
+
+    tz = watch_history.viewer_tz(settings)
+    state = await watch_history.load_state(user_id, watch_history.wanted(
+        [*completed, *({"key": str(row["key"]), "ids": row["ids"], "season": row["season"]}
+                       for row in prompts)]))
+    floored = watch_history.apply_history_floor(state, watch_history.history_floors(completed),
+                                                tz)
+    retired = (await source_prefs.load(user_id)).retired_trackers()
+    order = [name for name in await watch_history.history_sources(settings, user_id)
+             if name not in retired]
+    watched = watch_history.watched_map(floored)
+
+    reopened = []
+    for record in completed:
+        key, season = str(record["key"]), int(record["season"])
+        total = int(record.get("total") or 0)
+        per_source = {name: count for name, count
+                      in (watched.get((key, season)) or {}).items() if name in order}
+        if not total or counts.primary_count(per_source, order) >= total:
+            continue
+        # Listed under the kind the season's facts say — the store's, through the
+        # month's own walk — so a season that finished airing goes back as a
+        # catch-up now, not after the next load.
+        (known,) = await with_stored_facts(user_id, [record], settings=settings)
+        moved = await store.migrate_to_user(
+            user_id, parse_item_key(key), season, month=month,
+            from_kind=RecordKind.COMPLETED, kind=listed_kind(known))
+        if moved is not None:
+            reopened.append(moved)
+
+    closed = []
+    for row in prompts:
+        key, season = str(row["key"]), int(row["season"])
+        played = watch_history.season_plays(state, key, season)
+        if any(episodes.get(int(row["number"])) for episodes in played.values()):
+            continue
+        await store.close_prompt(user_id, parse_item_key(key), season)
+        closed.append((key, season))
+    return Unmarked(reopened, closed)
+
+
+class Finish(NamedTuple):
+    """Where a season the viewer has finished is recorded: `month` ('YYYY-MM'),
+    the month of the day it became whole, or "" where no play of it is dated —
+    and `files`, whether the tracker may record it there (a month it holds).
+
+    A FINISH THAT DOES NOT FILE IS A ROW LEFT ON THE LIST, and the row says why
+    (`unfiled_sentence`) and offers what the viewer may do about it: take it off
+    the list with no month record (`take_off_list`), or — for a month that is
+    over — fill that month in (backfill.fill)."""
+    month: str
+    files: bool
+
+
+def finish_of(row: Mapping, completed_on: Mapping[tuple[str, int], str],
+              tracked: Container[str]) -> Finish | None:
+    """THE ONE DECISION about a listed season the viewer has finished: None
+    while it is not finished (`is_finished`); otherwise the month its history
+    names (`completed_on`, watch_history.season_completed_map) and whether that
+    is a month the tracker holds (`tracked`, the account's months).
+
+    A FUNCTION OF THE ROW, THE HISTORY AND THE TRACKED MONTHS, and nothing else,
+    so the month under way (`advance`, which also draws what it left), the held
+    rows' drain (unsettled.py) and the two buttons a stuck row offers all reach
+    the same answer about the same season. finish_if_done says why each refusal
+    is the rule."""
+    if not is_finished(row):
+        return None
+    month = str(completed_on.get(live.live_key(row)) or "")[:7]
+    return Finish(month, bool(month) and month in tracked)
+
+
+def unfiled_sentence(found: Finish) -> str:
+    """Why a finished season is still on the list, as its row says it."""
+    if not found.month:
+        return "Finished — no date says when"
+    year, month = store.parse_month_key(found.month)
+    return f"Finished in {date(year, month, 1):%B} {year} — a month you don't track"
+
+
 async def finish_if_done(user_id: int, row: dict,
-                         completed_on: Mapping[tuple[str, int], str]) -> bool:
-    """Settle `row` onto the month its history names, if it is finished and that
-    history says when. True when it was settled and has left the viewer's list.
+                         completed_on: Mapping[tuple[str, int], str],
+                         tracked: Container[str]) -> Finish | None:
+    """Settle `row` onto the month its history names, where it is finished and
+    that is a month the tracker holds (`finish_of`). Returns the decision: None
+    for a season not finished, a Finish that `files` for one settled and gone
+    from the viewer's list, and one that does not for a finished season left on
+    it — which its row then explains.
 
     ITS OWN VERB BECAUSE TWO PASSES REACH IT. advance() runs it for the month under
     way, which is the ordinary case; the held-row drain (unsettled.py) runs it for
@@ -448,21 +616,93 @@ async def finish_if_done(user_id: int, row: dict,
     watched and writes them outright, which is a deliberate act rather than a side
     effect of looking at something else.
 
-    WHAT THAT LEAVES BEHIND IS A ROW ON THE LIST that reads as still in hand while
-    the history says it is finished, and that is the honest state rather than a
-    tidy one: the tracker can see the completion and has nowhere it may record it.
-    Settling it is the viewer's to ask for — either by backfilling that month, or
-    through the re-watch question, which is where "you finished this in March 2025"
-    belongs.
+    WHAT THAT LEAVES BEHIND IS A ROW ON THE LIST that the history says is
+    finished, and that is the honest state rather than a tidy one: the tracker can
+    see the completion and has nowhere it may record it. NOTHING SETTLES IT
+    AUTOMATICALLY. The row says why, in one sentence (`unfiled_sentence`), and
+    offers the viewer the two things they may do: take it off the list with no
+    month record (`take_off_list` — the plays still say it was watched), or, where
+    the month it names is over, fill that month in from the history
+    (backfill.fill), after which this files it there like any other finish.
     """
-    when = str(completed_on.get(live.live_key(row)) or "")
-    if not (is_finished(row) and when):
-        return False
-    if not await store.month_is_tracked(user_id, when[:7]):
-        return False
-    await finish(user_id, store.record_key(row), int(row["season"]), month=when[:7],
-                 by_source=by_source_of(row))
-    return True
+    found = finish_of(row, completed_on, tracked)
+    if found is not None and found.files:
+        await finish(user_id, store.record_key(row), int(row["season"]), month=found.month,
+                     by_source=by_source_of(row))
+    return found
+
+
+class FinishReading(NamedTuple):
+    """What `finish_of` decides listed seasons from, read from the stored
+    history: each record with its count (`rows`), the day each season became
+    whole (`completed_on`) and the months the tracker holds (`tracked`)."""
+    rows: list[dict]
+    completed_on: dict[tuple[str, int], str]
+    tracked: set[str]
+
+
+async def read_finishes(user_id: int, records: list[dict], *,
+                        settings) -> FinishReading | None:
+    """Listed `records` as a finish is decided about them away from the month's
+    own build — the held-row drain (unsettled.py) and a stuck row's two buttons —
+    or None while a history is still being read for the first time
+    (history_passes.FirstReads.holds), when nothing is decided.
+
+    ONE READING FOR BOTH, so the drain and a press cannot count differently: the
+    records' own floors applied (watch_history.current_state), each count the
+    first counting source's (counts.primary_count) in the account's order
+    (watch_history.history_sources — the question the live pass asks, so a
+    season settled here and one settled by `advance` are settled on the same
+    service's number), each finish day season_completed_map's. ONE NUMBER: a
+    verdict written onto a month cannot be two — app/distrakt/counts.py owns
+    which one it is."""
+    state = await watch_history.current_state(settings, user_id, records)
+    if watch_history.first_reads(state).holds:
+        return None
+    watched = watch_history.watched_map(state)
+    order = await watch_history.history_sources(settings, user_id)
+    return FinishReading(
+        [{**record, "watched": counts.primary_count(watched.get(live.live_key(record)), order)}
+         for record in records],
+        watch_history.season_completed_map(state, watch_history.viewer_tz(settings)),
+        set(await store.list_months(user_id)))
+
+
+async def standing_finish(user_id: int, key: ItemKey, season: int, *,
+                          settings) -> Finish | None:
+    """`finish_of`'s decision about one season on the viewer's list, from the
+    stored history as it stands now — what a stuck row's buttons are checked
+    against when pressed, so a press acts only on a season the decision still
+    leaves there. None where the list does not hold it, it is not finished, or a
+    history's first read holds."""
+    record = await store.find_user_record(user_id, key, season)
+    if record is None:
+        return None
+    reading = await read_finishes(user_id, [record], settings=settings)
+    if reading is None:
+        return None
+    return finish_of(reading.rows[0], reading.completed_on, reading.tracked)
+
+
+async def take_off_list(user_id: int, key: ItemKey, season: int) -> bool:
+    """A finished season the tracker may not record leaves the viewer's list at
+    their word, with NO month record — the plays still say it was watched, and
+    the backfill can still file it on its month later. True if it was listed.
+
+    THE LIST'S OWN REMOVAL (store.remove_user_record), the one a ✕ makes on the
+    month under way, then `departed`, so a refresh re-reading the month does not
+    ask "you watched this — add it?" about the viewing just put away.
+
+    AND NO WATCHLIST DEPARTURE (watchlist_writes.expect). That hook is for the
+    viewer's two ways of giving a show up — the ✕ takes back the app's own write
+    at a service, an abandon drops it there — and a season finished is neither:
+    it is a completion the tracker could not file, and a completion leaves the
+    tracker as every other does, its list rows forgotten and nothing changed at
+    the service."""
+    gone = await store.remove_user_record(user_id, key, season)
+    if gone:
+        await departed(user_id, key, season)
+    return gone
 
 
 async def find_season(user_id: int, key: ItemKey, season: int, *,
@@ -931,14 +1171,13 @@ async def catch_up_settled(user_id: int, month: str, settled: Sequence[dict],
         if not caught_up:
             continue
         merged = {**recorded, **caught_up}
-        total = int(record.get("total") or 0)
         await store.add_month_record(user_id, month, {
             **record,
             "watched_by_source": merged,
             # The one number follows the breakdown it is drawn from, by the same
             # rule as everywhere else — see counts.primary_count. Every entry it
             # reads has only risen, so this cannot lower what the month recorded.
-            "watched": counts.primary_count(merged, live.source_order(), total),
+            "watched": counts.primary_count(merged, live.source_order()),
         })
         moved += 1
     return moved
@@ -1042,21 +1281,23 @@ def shape_of(records: list[dict], listed: list[dict] | None = None) -> MonthShap
     )
 
 
-async def announce(user_id: int, month: str, premieres: list[dict]) -> MonthShape:
-    """A month that is not the one under way: correct what its premiere records
-    say about the shows, and report what it holds.
+async def announce(user_id: int, month: str) -> MonthShape:
+    """A month that is not the one under way: report what it holds — its
+    premiere records and what it settled — and run nothing.
 
     NO VIEWER LIST. What somebody is keeping up with belongs to no month, and a
     month that is over settled its own verdicts while one that has not begun has
     nothing in hand yet — so neither has a list to show, and neither has any
-    transition to run. The premiere corrections still happen, because a revised
-    episode count is a fact about the show and is true of the month whenever it is
-    learned.
+    transition to run. NOR IS ANYTHING WRITTEN: what a premiere's season turned
+    out to be — its episode total, its dates — is a fact about the show, which
+    the title store holds and the page lays on as it draws (routes' overlay), so
+    a premiere record has nothing to be corrected with.
+
+    THE RECORDS AS STORED, as advance reports them, so the two standings draw
+    their premieres from one shape.
     """
-    for show in premieres:
-        await correct_premiere(user_id, month, show)
-    return shape_of(
-        premieres + await store.month_records(user_id, month, store.SETTLED_KINDS))
+    return shape_of(await store.month_records(
+        user_id, month, store.PREMIERE_KINDS | store.SETTLED_KINDS))
 
 
 def premieres_in(show: Mapping, month: str) -> bool:
@@ -1139,12 +1380,13 @@ async def advance(user_id: int, month: str, *, premieres: list[dict],
     working = list(listed)
 
     for show in premieres:
-        await correct_premiere(user_id, month, show)
         # A premiere that has begun airing is now something the viewer is either
         # keeping up with or behind on, so it is copied onto their list. The
         # premiere record stays where it is: what the month announced does not
-        # change because the show started.
-        if (show.get("started_airing") and live.live_key(show) not in held
+        # change because the show started. ONLY ON AN ANSWER THAT SAYS SO: a
+        # premiere nothing knows the facts of right now (its flag None) waits.
+        if (discord_fmt.season_known(show) and show.get("started_airing")
+                and live.live_key(show) not in held
                 and live.live_key(show) not in decided):
             # Joined to the working set rather than written here: the loop below
             # follows everything on it, so writing it now would be the same row
@@ -1158,17 +1400,33 @@ async def advance(user_id: int, month: str, *, premieres: list[dict],
     # list as well, the same season renders twice: once under New or Returning
     # from the premiere record, and again under Keepup or Cleanup from this one.
     announced = {live.live_key(record) for record in premieres}
+    # The months a finish may be filed on, read once: settling files only onto
+    # one of these, so the loop below creates none.
+    tracked = set(await store.list_months(user_id))
 
     still_listed: list[dict] = []
     for show in working:
+        # NOT KNOWN IS NOT "NOT STARTED", AND IT DECIDES NOTHING. A season whose
+        # service could not be read this load and that the title store holds no
+        # shape of has its flags None: read as False, a season half watched would
+        # be filed back as this month's announcement, moved from catch-up to
+        # keep-up, or — on a total nobody could confirm — finished. It stays on
+        # the list exactly as it is, drawn as not known, until a load knows.
+        if not discord_fmt.season_known(show):
+            still_listed.append(show)
+            continue
         if not show.get("started_airing") and await _announce_instead(
                 user_id, month, show, announced):
             continue
         stored = await follow(user_id, show)
         row = {**show, **stored}
-        if await finish_if_done(user_id, row, completed_on):
+        found = await finish_if_done(user_id, row, completed_on, tracked)
+        if found is not None and found.files:
             continue
-        still_listed.append(row)
+        # A FINISHED SEASON LEFT ON THE LIST CARRIES WHY (`unfiled`): the very
+        # decision that left it there, so the row's sentence and its two buttons
+        # are drawn from what this pass decided and not from a second reading.
+        still_listed.append({**row, "unfiled": found} if found is not None else row)
 
     # BOTH re-read rather than assembled, and for the same reason: the loops above
     # write. A season finished this pass lands on the month its history names,

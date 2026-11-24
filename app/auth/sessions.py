@@ -22,6 +22,20 @@ SESSION_ABSOLUTE_SECONDS = 60 * 24 * 3600
 SESSION_REFRESH_INTERVAL = 3600
 
 
+def holds_tracker_identity(linked_providers) -> bool:
+    """Whether an account linked to `linked_providers` holds an identity at a
+    service that keeps a person's watch history — THE ONE ANSWER, asked of a
+    session (`CurrentUser.has_tracker_identity`) and of a stored account
+    (identities.tracker_access) alike.
+
+    AN IDENTITY ROW, NOT A USABLE TOKEN: a link whose stored credential cannot be
+    read still counts, so what an account is offered never flips because a key
+    went wrong. The registry answers which sources keep a history at all
+    (providers.tracker_sources — never TMDB), so a source gaining one widens this
+    by being registered rather than by an edit here."""
+    return bool(frozenset(str(name) for name in linked_providers) & providers.tracker_sources())
+
+
 @dataclass(frozen=True)
 class CurrentUser:
     """The authenticated caller, as every dependency in app/auth/levels.py
@@ -66,15 +80,9 @@ class CurrentUser:
 
     @property
     def has_tracker_identity(self) -> bool:
-        """Whether any linked service can read this person's own watch history.
-
-        The tracker reads the requesting user's viewing through their own token,
-        so approval alone is not enough to make the page work — but WHICH service
-        supplies it is not the gate's business. The registry answers which
-        sources have private reads at all, so a source gaining them widens this
-        by being registered rather than by an edit here.
-        """
-        return bool(self.linked_providers & providers.tracker_sources())
+        """Whether any linked service can read this person's own watch history —
+        `holds_tracker_identity` over this session's links."""
+        return holds_tracker_identity(self.linked_providers)
 
     @property
     def label(self) -> str:

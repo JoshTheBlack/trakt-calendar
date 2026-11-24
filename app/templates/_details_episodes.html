@@ -1,0 +1,122 @@
+{% import '_source_logo.html' as src with context %}
+{% import '_plays.html' as playlist %}
+{% import '_mark_when.html' as when %}
+{# ONE SEASON'S EPISODE ROWS, and this viewer's record of each: what
+   _details_season.html draws under a season's description, and — the same
+   template, so the two cannot differ — what an answer that changed the record
+   draws in its place: a mark, its Undo, a play's ✕, the season's marks removed
+   (app/distrakt/routes.py). Those answers swap the whole block
+   (`.ep-progress`), on whichever surface's panel it sits in.
+
+   Context: `d` (the describing service's answer, scoped to `season`), `season`,
+   `progress` (episode_progress.SeasonProgress, or nothing) and, from an answer,
+   `notice` — what the press did, a sentence and, after a mark, its Undo token.
+
+   THE CONTROLS ARE THE VIEWER'S, AND ONLY WHERE THEY APPLY. A mark per episode
+   and a catch-up ("this and every one before it") where marks are offered
+   (`progress.markable`, marks.offered — never on the share page, which hands no
+   plays); a catch-up only where it would mark more than the episode itself; and
+   "remove all my marks of this season" wherever the app's own history holds one,
+   offered or not — taking back one's own plays is always allowed. #}
+
+{# ONE TICK. A link where the row carries an id for that service and plain text
+   where it does not, because a tick is what you press to go and correct the count
+   it disagrees with — pointing it somewhere unhelpful is worse than not linking.
+   The service's MARK is drawn only where there is more than one tick: a mark is
+   part of a control here (the rule _source_logo.html sets for drawing one at
+   all), and naming the only service there is would put a logo on every row of a
+   checklist with nothing to disambiguate. #}
+{#- A SERVICE THIS TITLE CANNOT BE LOOKED UP AT keeps its slot, so the column
+    stays a column, and is drawn as a dash that says it was never asked — a
+    hollow tick there read as "not recorded", which is a claim about a service
+    nobody had put the question to. -#}
+{#- A TICK NAMES ITS SOURCE BY `t.label`, the history source's own name, never
+    by asking the services' table (`src.label`): the app's own history — what the
+    viewer marked here — is no service, has no page to open and no picture, and
+    asking that table about it failed the whole pane. So its tick draws no mark,
+    beside the services' marked ticks, and links nowhere; its tooltip says whose
+    it is. -#}
+{%- macro tick(t, single) -%}
+{%- set glyph = ('✓' if t.seen else '○') if t.asked else '–' -%}
+{%- set body %}{% if not single and t.service %}{{ src.mark(t.source, 'ep-mark') }}{% endif %}{{ glyph }}{% endset -%}
+{%- set css = 'ep-check svc-' ~ t.source ~ ('' if t.seen else ' unseen') ~ ('' if t.asked else ' unasked') -%}
+{%- if t.asked -%}
+{%- set label = t.label ~ (' recorded this' if t.seen else ' has not recorded this')
+    ~ (' — open on ' ~ t.label if t.url else '') -%}
+{%- else -%}
+{%- set label = t.label ~ ' was not asked: this title is not linked to ' ~ t.label ~ ' here' -%}
+{%- endif -%}
+{% if t.url %}<a class="{{ css }}" href="{{ t.url }}" target="_blank" rel="noopener"
+   title="{{ label }}">{{ body }}</a>{% else %}<span class="{{ css }}" title="{{ label }}">{{ body }}</span>{% endif %}
+{%- endmacro -%}
+
+{%- set listed = (d.episodes or []) | map(attribute='number') | list %}
+<section class="ep-progress" id="epProgress-{{ season }}">
+{#- THE NAME IS NOT REPEATED HERE. It heads the season's description above,
+    which is the first thing under the picker; saying it again three inches
+    lower tells a reader nothing they have not just read. -#}
+<div class="details-section-title">📺 Season {{ season }} Episodes
+    {%- if progress and progress.count %} <span class="ep-watched-count">{{ progress.count }} watched</span>{% endif %}
+    {%- if progress and progress.removable %}
+    {#- TWO PRESSES, like every removal of history (app/auth/second_press.py):
+        this one asks, answering the question with the count into the slot
+        beside it, and only the dialog's own button removes anything. -#}
+    <button type="button" class="ep-wipe" title="Remove every viewing of this season you marked here"
+            hx-post="/api/distrakt/wipe-season" hx-json-enc
+            hx-vals='{{ {"key": progress.key, "season": progress.season} | tojson }}'
+            hx-target="next .ep-wipe-slot" hx-swap="innerHTML">Remove my marks</button>
+    {#- A confirming press whose count had moved is answered with this block and
+        the question asked again in the slot (`wipe_step`). -#}
+    <span class="ep-wipe-slot">{% if wipe_step %}{% set step = wipe_step %}{% include '_mark_wipe_step.html' %}{% endif %}</span>
+    {%- endif %}</div>
+{%- if notice %}
+<p class="ep-notice{{ '' if notice.ok else ' err' }}" role="status">{{ notice.message }}
+    {%- if notice.undo %} <button type="button" class="ep-undo"
+        hx-post="/api/distrakt/undo" hx-json-enc
+        hx-vals='{{ {"token": notice.undo, "on": "panel", "key": progress.key, "season": progress.season} | tojson }}'
+        hx-target="closest .ep-progress" hx-swap="outerHTML">Undo</button>{% endif %}</p>
+{%- endif %}
+{# Only where the services disagree, which is the same rule a calendar card
+   follows for a field two of them filled in differently: agreement needs no
+   caption, and captioning it everywhere would put a service's name on every row
+   of a one-service account's list. #}
+{% if progress and progress.counts %}<div class="ep-source-note">
+    {%- for c in progress.counts %}{{ c.label }} recorded {{ c.count }}
+    {%- if not loop.last %} · {% endif %}{% endfor -%}
+</div>{% endif %}
+{% if d.episodes %}
+<div class="ep-list">
+    {%- for ep in d.episodes %}
+    <div class="ep-row{% if progress and progress.watched(ep.number) %} watched{% endif %}">
+        {%- if progress %}<span class="ep-checks">
+            {%- for t in progress.ticks(ep.number) %}{{ tick(t, progress.single) }}{% endfor -%}
+        </span>{% endif %}
+        <span class="ep-num">E{{ '%02d' | format(ep.number | int) }}</span>
+        <span class="ep-title">{{ ep.title }}
+            {%- if ep.mark_label %} <span class="ep-place">{{ ep.mark_label }}</span>{% endif %}</span>
+        {%- set played = progress.plays(ep.number) if progress else none %}
+        {%- if played %}{{ playlist.plays_menu(played, 'epPlays-' ~ season ~ '-' ~ loop.index) }}{% endif %}
+        {%- if progress and progress.markable %}
+        {%- set episode = 'E%02d' | format(ep.number | int) %}
+        {{- when.control({'key': progress.key, 'season': progress.season, 'number': ep.number | int},
+                         'panel', '＋', 'Mark ' ~ episode ~ ' watched') }}
+        {%- if progress.catches_up(ep.number, listed) %}
+        {{- when.control({'key': progress.key, 'season': progress.season, 'number': ep.number | int, 'upto': 1},
+                         'panel', '＋↑', 'Mark ' ~ episode ~ ' and every episode before it you have not watched',
+                         cls='catch-up') }}
+        {%- endif %}
+        {%- endif %}
+        {#- WHO WAS ASKED, on every row. The ticks beside it say who answered
+            yes; without this, "the other service does not have this episode" and
+            "the other service was never asked" look the same. -#}
+        {%- if progress and progress.checked_by %}<span class="ep-source">
+            {%- for name in progress.checked_by %}{{ src.label(name) }}
+            {%- if not loop.last %} · {% endif %}{% endfor -%}
+        </span>{% endif %}
+        {%- if ep.rating %}<span class="ep-rating">⭐ {{ ep.rating }}</span>{% endif %}
+        <span class="ep-date">{{ ep.air_display or 'TBA' }}</span>
+    </div>
+    {%- endfor %}
+</div>
+{% else %}<div class="d-empty">No episode list available for this season yet.</div>{% endif %}
+</section>

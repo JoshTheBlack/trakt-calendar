@@ -22,7 +22,6 @@ import json
 import secrets
 import threading
 import unittest
-import zlib
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch

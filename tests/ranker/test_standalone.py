@@ -29,10 +29,8 @@ the real provider functions were never reached.
 from __future__ import annotations
 
 import asyncio
-import json
 import re
 import unittest
-from html import unescape
 from unittest import mock
 
 from fastapi.testclient import TestClient

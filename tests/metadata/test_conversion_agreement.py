@@ -11,8 +11,11 @@ start-up and the same title written by the next fill are two different rows, or
 one row whose listings are filed two ways, and nothing fails: the calendar draws
 a card twice, or a listing stands beside its own repeat.
 
-So the same input goes both ways — as rows in the retired tables, written the way
-the store wrote them at 48, then converted; and as records handed to the live
+So the same input goes both ways — as rows in the per-service tables migration 49
+converts from, written the way the store wrote them at 48, then converted (an
+instance below 49 still converts this way on its first start, and migration 53
+drops those tables only after; this test stops at 49, so it never needs them
+gone); and as records handed to the live
 writers on a database already at 49 — and the rows must be identical: every
 episode row's listings (instants, calendars, searched bits, the halves a listing
 left out, which entry listed it), every title's service groups (the primary

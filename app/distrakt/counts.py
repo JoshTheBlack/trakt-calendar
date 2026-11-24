@@ -22,9 +22,6 @@ rule itself is short and the reasoning behind it is the part worth keeping:
   nothing about what it holds, so the numbers shown are labelled as the ones that
   answered rather than presented as the whole picture.
 
-  A SERVICE THAT SAID "ALL OF IT" WITHOUT SAYING HOW MANY becomes a number here,
-  because here is where the season's total is in hand — see ALL_EPISODES.
-
   A NUMBER MOVING IS NOT THE SAME AS A VERDICT BEING WITHDRAWN. Only crossing the
   season's total either way changes whether a service says the season is
   finished, which is the one thing a completed record actually claims — see
@@ -43,38 +40,19 @@ from typing import NamedTuple
 # left and a comma reads as a list of episodes.
 SEPARATOR = " · "
 
-# WHAT A SERVICE'S COUNT HOLDS WHEN IT SAID "ALL OF IT" WITHOUT SAYING HOW MANY.
-# A service can report a title as finished — every episode watched — while
-# itemizing nothing, and then there are no episode numbers to count and no dates
-# to keep; there is only the claim. Turning that into a number needs the season's
-# TOTAL, which arrives here and nowhere earlier: the watch state holds what each
-# service reported, and the total is catalogue data fetched beside it.
-#
-# SO THE CLAIM TRAVELS AS A COUNT AND IS RESOLVED WHERE "x/y" IS WRITTEN. It rides
-# inside the same per-source map every reader already carries rather than in a
-# second lookup threaded beside it, because a reader that forgot the second lookup
-# would silently drop that service's answer and render a false single-source
-# claim — which is the exact defect this exists to remove. Negative because a
-# watched count cannot be, so nothing real can collide with it.
-ALL_EPISODES = -1
+def as_numbers(per_source: Mapping[str, int] | int | None) -> dict[str, int]:
+    """Per-source counts keyed by source name, each a plain int; {} for anything
+    that is not a per-source map (a bare number, nothing).
 
-
-def resolve(per_source: Mapping[str, int] | int | None, total) -> dict[str, int]:
-    """Per-source counts with every "all of it" claim turned into a number.
-
-    ONE PLACE, called by everything here, so a claim can never reach a template, a
-    frozen month or an announcement post still wearing its sentinel. A caller that
-    hands in numbers gets its numbers back unchanged, which is what keeps the
-    common path — two services that both itemize — on exactly the code it was on.
+    Every stored count is a number: the stored plays are counted episode by
+    episode, and a frozen month's breakdown was written from such counts.
     """
     if not isinstance(per_source, Mapping):
         return {}
-    y = int(total or 0)
-    return {str(source): (y if int(count or 0) == ALL_EPISODES else int(count or 0))
-            for source, count in per_source.items()}
+    return {str(source): int(count or 0) for source, count in per_source.items()}
 
 
-def primary_count(per_source: Mapping[str, int] | int | None, order=(), total=0) -> int:
+def primary_count(per_source: Mapping[str, int] | int | None, order=()) -> int:
     """The ONE number for callers that can only carry one — a frozen month's
     `watched` column, the announcement post, a bucket comparison.
 
@@ -89,17 +67,12 @@ def primary_count(per_source: Mapping[str, int] | int | None, order=(), total=0)
 
     A bare number is accepted and returned unchanged, so a caller holding a count
     from somewhere other than the watch state does not have to wrap it.
-
-    `total` is what an "all of it" claim resolves to (see ALL_EPISODES). It
-    defaults to nothing rather than being required, because most callers hold
-    plain counts — but a caller that has the season's total should pass it, or a
-    service that only claimed completeness contributes a zero here.
     """
     if per_source is None:
         return 0
     if not isinstance(per_source, Mapping):
         return int(per_source or 0)
-    per_source = resolve(per_source, total)
+    per_source = as_numbers(per_source)
     for source in order:
         if str(source) in per_source:
             return int(per_source[str(source)] or 0)
@@ -134,7 +107,7 @@ def finished_by(per_source: Mapping[str, int] | int | None, total) -> set[str]:
     y = int(total or 0)
     if y <= 0:
         return set()
-    return {name for name, count in resolve(per_source, y).items() if count >= y}
+    return {name for name, count in as_numbers(per_source).items() if count >= y}
 
 
 def unbacked_by_decider(now: Mapping[str, int] | int | None, total, order=()) -> str:
@@ -217,8 +190,8 @@ def counts_detail(per_source: Mapping[str, int] | int | None, total,
     WHAT THE ROW ITSELF CANNOT SAY. `counts_label` has one line to work with, so
     it shows the numbers and nothing else — and three different situations look
     identical in it: a service that agrees, a service nobody asked whose number
-    is a leftover from before its link lapsed, and a service that reported "all
-    of it" without itemizing an episode. Telling those apart meant reading the
+    is a leftover from before its link lapsed, and a service that holds no watch
+    dates for the season. Telling those apart meant reading the
     database, which is not something a viewer can do.
 
     ONE LINE PER LINKED SERVICE, INCLUDING THE ONES HOLDING NOTHING. A service
@@ -260,7 +233,7 @@ def counts_detail(per_source: Mapping[str, int] | int | None, total,
         # the month was written, and no amount of looking will recover it.
         return (f"{int(per_source or 0)} of {int(total or 0)} — recorded before "
                 f"this month kept each service's count separately")
-    counts = resolve(per_source, total)
+    counts = as_numbers(per_source)
     when = dates or {}
     asked_names = {str(name) for name in asked}
     retired_names = {str(name) for name in retired}
@@ -302,7 +275,7 @@ def counts_detail(per_source: Mapping[str, int] | int | None, total,
     return "\n".join(lines)
 
 
-def split(per_source: Mapping[str, int] | int | None, total, asked=()) -> bool:
+def split(per_source: Mapping[str, int] | int | None, asked=()) -> bool:
     """Whether the services tell this season's count differently: they disagree,
     or only some of the services `asked` hold it at all.
 
@@ -320,9 +293,7 @@ def split(per_source: Mapping[str, int] | int | None, total, asked=()) -> bool:
     if not isinstance(per_source, Mapping) or not per_source:
         return False
     complete = len(asked) <= 1 or {str(source) for source in asked} <= set(per_source)
-    # Resolved against the total, so a service that said "all of it" agrees with
-    # one that counted every episode rather than reading as a zero beside it.
-    return not (agreed(resolve(per_source, total)) and complete)
+    return not (agreed(per_source) and complete)
 
 
 class RowCount(NamedTuple):
@@ -353,7 +324,7 @@ def row_count(per_source: Mapping[str, int] | int | None, total, order=(),
     numbers ("2/2 (Trakt) · 3/2 (Simkl)") are too wide for it.
     """
     y = int(total or 0)
-    return RowCount(primary_count(per_source, order, y), y, split(per_source, y, asked))
+    return RowCount(primary_count(per_source, order), y, split(per_source, asked))
 
 
 def counts_label(per_source: Mapping[str, int] | int | None, total,
@@ -371,12 +342,8 @@ def counts_label(per_source: Mapping[str, int] | int | None, total,
     y = int(total or 0)
     if not isinstance(per_source, Mapping) or not per_source:
         return f"{int(per_source or 0)}/{y}"
-    # Resolved HERE as well as at every other reader, because this is the one
-    # function that is handed both halves of "x/y" by every caller in the app —
-    # so a claim that reached a row through some path nobody updated still renders
-    # as the number the service meant rather than as a negative one.
-    per_source = resolve(per_source, y)
-    if not split(per_source, y, asked):
+    per_source = as_numbers(per_source)
+    if not split(per_source, asked):
         return f"{primary_count(per_source, order)}/{y}"
     names = [str(s) for s in order if str(s) in per_source]
     names += [s for s in sorted(per_source) if s not in names]

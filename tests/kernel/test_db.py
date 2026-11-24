@@ -20,6 +20,17 @@ from unittest.mock import patch
 from app import db
 from tests.support import APP_DIR, TMP, new_db_path
 
+
+def _migrate_through_52(conn) -> int:
+    """Every migration up to and including 52, and not 53 — for a test of an
+    OLDER migration that asserts about what it made. Migration 53 drops a board
+    row's and a tracker row's words, the per-service tables migration 49 retired
+    and the tracker's old watch tables, and refuses words no record says were
+    copied into the title store — none of which is what such a test is about."""
+    with patch.object(db, "MIGRATIONS", [m for m in db.MIGRATIONS if m[0] <= 52]):
+        return db.migrate_sync(conn)
+
+
 EXPECTED_TABLES = {
     "users", "user_prefs", "linked_identities", "sessions", "login_attempts",
     "auth_handshakes", "invites", "invite_redemptions", "retired_identifiers",
@@ -30,9 +41,10 @@ EXPECTED_TABLES = {
     # Migration 3 — public share links.
     "share_links",
     # Migration 4 — the per-user distrakt tracker data model. (distrakt_shows was
-    # split into the two record tables below by migration 19 and dropped.)
-    "distrakt_months", "distrakt_watch_state",
-    "distrakt_show_progress", "distrakt_movie_watches",
+    # split into the two record tables below by migration 19 and dropped; the
+    # watch state, per-season progress and film watches were dropped by 53, the
+    # stored plays having replaced them.)
+    "distrakt_months",
     # Migration 9 / 10 — per-user emoji map, and show-level not-watching.
     "distrakt_prefs", "not_watching_shows",
     # Migration 11 — configuration consolidated out of settings.json.
@@ -391,7 +403,7 @@ class MigrationTests(DbTestCase):
         path = TMP / "migration-46-listed.db"
         conn = self._at_45_with_listed_sets(path)
         try:
-            db.migrate_sync(conn)
+            _migrate_through_52(conn)
             listed = conn.execute(
                 "SELECT user_id, source, service_id FROM distrakt_listed_ids "
                 "ORDER BY service_id").fetchall()
@@ -407,7 +419,7 @@ class MigrationTests(DbTestCase):
         path = TMP / "migration-46-slug.db"
         conn = self._at_45_with_listed_sets(path)
         try:
-            db.migrate_sync(conn)
+            _migrate_through_52(conn)
             for table in ("distrakt_user_seasons", "distrakt_month_records",
                           "distrakt_unsettled_rows"):
                 columns = {c["name"] for c in conn.execute(f"PRAGMA table_info({table})")}
@@ -424,7 +436,7 @@ class MigrationTests(DbTestCase):
         path = TMP / "migration-46-watchlist.db"
         conn = self._at_45_with_listed_sets(path)
         try:
-            db.migrate_sync(conn)
+            _migrate_through_52(conn)
             conn.execute("PRAGMA foreign_keys = ON")
             columns = {table: [c["name"] for c in conn.execute(f"PRAGMA table_info({table})")]
                        for table in ("watchlist_targets", "watchlist_writes")}
@@ -481,7 +493,7 @@ class MigrationTests(DbTestCase):
                 "removed_at, item_json) VALUES (7, 'show', 'tmdb', '1399', ?, '{}')", (now,))
             conn.commit()
 
-            db.migrate_sync(conn)
+            _migrate_through_52(conn)
 
             rows = {r["id"]: dict(r) for r in conn.execute("SELECT * FROM tier_items")}
             self.assertEqual(set(rows), {501, 502}, "a row was lost or renumbered")
@@ -558,7 +570,7 @@ class MigrationTests(DbTestCase):
                 (now, now, now))
             before = [dict(r) for r in conn.execute("SELECT * FROM tier_items ORDER BY id")]
 
-            db.migrate_sync(conn)
+            _migrate_through_52(conn)
 
             after = [dict(r) for r in conn.execute("SELECT * FROM tier_items ORDER BY id")]
             self.assertEqual([row.pop("season_name") for row in after], [None, None, None])
@@ -635,9 +647,10 @@ class MigrationTests(DbTestCase):
         self.assertEqual(tuple(joined), ("A Show", "Second"))
         self.assertIn("season_totals_order_json",
                       [c[1] for c in conn.execute("PRAGMA table_info(source_prefs)")])
-        # Every later migration ran after it, the way an upgrading instance's do.
+        # Every later migration up to 52 ran after it, the way an upgrading
+        # instance's do (`_migrate_through_52` says why it stops there).
         self.assertEqual(conn.execute("SELECT version FROM schema_version").fetchone()[0],
-                         max(version for version, _step in db.MIGRATIONS))
+                         52)
 
     async def test_migration_47_from_the_development_schema_renames_the_store_in_place(self):
         """The development database is at 46: the calendar's title and episode
@@ -645,7 +658,7 @@ class MigrationTests(DbTestCase):
         path = TMP / "migration-47-from-46.db"
         conn = self._at_version_with_titles(path, 46)
         try:
-            db.migrate_sync(conn)
+            _migrate_through_52(conn)
             self._assert_the_store_after_47(conn)
         finally:
             conn.close()
@@ -657,7 +670,7 @@ class MigrationTests(DbTestCase):
         path = TMP / "migration-47-from-39.db"
         conn = self._at_version_with_titles(path, 39)
         try:
-            db.migrate_sync(conn)
+            _migrate_through_52(conn)
             self._assert_the_store_after_47(conn)
             self.assertEqual(conn.execute("PRAGMA integrity_check").fetchone()[0], "ok")
         finally:
@@ -699,7 +712,7 @@ class MigrationTests(DbTestCase):
                     conn.execute("INSERT INTO user_prefs (user_id, endpoint, card_style, "
                                  "day_packing, tv_genres) VALUES (?, 'shows/new', 'vertical', "
                                  "'stacked', ?)", (user_id, "-anime"))
-                    db.migrate_sync(conn)
+                    _migrate_through_52(conn)
                     self._assert_after_48(conn)
                     self.assertEqual(conn.execute("SELECT tv_genres FROM user_prefs").fetchone()[0],
                                      "-anime")
@@ -884,7 +897,7 @@ class MigrationTests(DbTestCase):
                 "VALUES (1, '2026-03-20', '{\"ep_watched\": \"2026-03-20T00:00:00Z\"}')")
             conn.commit()
 
-            db.migrate_sync(conn)
+            _migrate_through_52(conn)
 
             progress = conn.execute("SELECT * FROM distrakt_show_progress").fetchall()
             self.assertEqual(len(progress), 1)
@@ -953,7 +966,7 @@ class MigrationTests(DbTestCase):
                 "VALUES (1, NULL, 'not json at all')")
             conn.commit()
 
-            db.migrate_sync(conn)
+            _migrate_through_52(conn)
 
             state = conn.execute("SELECT * FROM distrakt_watch_state").fetchall()
             # The ROW survives — it is one per user and dropping it would be a
@@ -1082,7 +1095,7 @@ class MigrationTests(DbTestCase):
                 "VALUES (1, '{\"trakt\": \"2026-08-01\"}', '{\"trakt\": {}}')")
             conn.commit()
 
-            db.migrate_sync(conn)
+            _migrate_through_52(conn)
 
             row = conn.execute("SELECT * FROM distrakt_watch_state").fetchone()
             self.assertEqual(row["cursors_json"], '{"trakt": "2026-08-01"}')
@@ -1254,7 +1267,7 @@ class MigrationTests(DbTestCase):
                 "'', 3, 8, 1, 0, 0, 'manual', ?)", (now,))
             conn.commit()
 
-            db.migrate_sync(conn)
+            _migrate_through_52(conn)
 
             settled = conn.execute(
                 "SELECT * FROM distrakt_month_records WHERE month = '2026-01'").fetchone()
@@ -1299,7 +1312,7 @@ class MigrationTests(DbTestCase):
                 "'', 0, 8, 1, 0, 0, 'manual', ?)", (now,))
             conn.commit()
 
-            db.migrate_sync(conn)
+            _migrate_through_52(conn)
 
             row = conn.execute("SELECT * FROM distrakt_user_seasons").fetchone()
             self.assertIsNone(row["simkl_id"])

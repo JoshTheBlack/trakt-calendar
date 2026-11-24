@@ -24,7 +24,6 @@ class Endpoint:
     key: str            # stable id used in the ?endpoint= param / state filenames
     label: str          # human label shown in the dropdown
     media: Media        # which object each item wraps
-    has_episode: bool   # whether items include an "episode" object (SxxEyy)
     description: str
     # THIS CALENDAR'S BIT in the title store's `calendars` masks — which
     # calendars a service lists an episode's instant on, one integer per
@@ -54,7 +53,6 @@ ENDPOINTS: dict[str, Endpoint] = {
         bit=1,
         label="Series Premieres",
         media=Media.SHOW,
-        has_episode=True,
         description="Brand-new shows premiering their very first episode.",
         short="Series",
     ),
@@ -63,7 +61,6 @@ ENDPOINTS: dict[str, Endpoint] = {
         bit=2,
         label="Season Premieres",
         media=Media.SHOW,
-        has_episode=True,
         description="Season premieres (episode 1 of any season).",
         short="Seasons",
     ),
@@ -72,7 +69,6 @@ ENDPOINTS: dict[str, Endpoint] = {
         bit=4,
         label="Season Finales",
         media=Media.SHOW,
-        has_episode=True,
         description="Season/series finales airing this month.",
         short="Finales",
         marked=True,
@@ -82,7 +78,6 @@ ENDPOINTS: dict[str, Endpoint] = {
         bit=8,
         label="All Episodes",
         media=Media.SHOW,
-        has_episode=True,
         description="Every episode of every show airing this month.",
         short="Episodes",
     ),
@@ -91,7 +86,6 @@ ENDPOINTS: dict[str, Endpoint] = {
         bit=16,
         label="Movie Premieres",
         media=Media.MOVIE,
-        has_episode=False,
         description="Theatrical / streaming movie premieres this month.",
         short="Movies",
     ),

@@ -1,0 +1,21 @@
+{% import '_second_press.html' as second %}
+{# "ARE YOU SURE?" FOR REMOVING EVERY VIEWING OF A SEASON THE VIEWER MARKED HERE —
+   the answer to the first press of a season's "Remove my marks"
+   (_details_episodes.html), drawn into the slot beside it. Nothing has been
+   removed: only this dialog's button, carrying the token the server sealed for
+   exactly this season and this count (app/auth/second_press.py), can, and its
+   answer replaces the season's whole block, which takes the dialog with it.
+
+   Or, where there is nothing to remove, the sentence saying so, in the slot.
+
+   Context: `step` (`id`, `heading`, `sentence`, `token`, `key`, `season`) or
+   `said`. #}
+{%- if said %}<span class="ep-wipe-said">{{ said }}</span>
+{%- else %}
+{% call second.dialog(step.id, step.heading, step.sentence) %}
+<button type="button" class="btn-primary danger"
+        hx-post="/api/distrakt/wipe-season" hx-json-enc
+        hx-vals='{{ {"key": step.key, "season": step.season, "confirm": step.token} | tojson }}'
+        hx-target="closest .ep-progress" hx-swap="outerHTML">Remove them</button>
+{% endcall %}
+{%- endif %}

@@ -13,7 +13,6 @@ import os
 import unittest
 from io import BytesIO
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from PIL import Image
@@ -21,7 +20,7 @@ from PIL import Image
 from app import db
 from app.config import Settings
 from app.providers.base import Source
-from app.media import artwork, logos, posters
+from app.media import artwork, posters
 from app.providers.tmdb import transport as tmdb_client
 from tests.support import TMP, migrated_db
 

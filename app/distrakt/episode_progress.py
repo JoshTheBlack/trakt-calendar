@@ -23,14 +23,18 @@ is one call rather than a second assembly of the same parts.
 
 WHAT A PANEL DRAWS OF A PLAY IS DECIDED HERE TOO: how many times an episode or a
 film was watched, and every day it was (`Plays`), only where the caller asked
-for them — the share page does not.
+for them — the share page does not. AND WHAT THE VIEWER MAY DO ABOUT IT: whether
+they are offered a mark (`markable`, marks.offered's answer — never on the share
+page, which builds no plays), which of their plays they may take back (the app's
+own, `Viewing.removable`) and, for a tracker row, the next episode a mark would
+fill (`next_episode`).
 """
 from __future__ import annotations
 
 from typing import Mapping, NamedTuple, Sequence
 from zoneinfo import ZoneInfo
 
-from . import watch_history
+from . import marks, watch_history
 from .. import providers
 from ..auth import viewer
 from ..providers.base import ItemKey
@@ -50,17 +54,27 @@ class Tick(NamedTuple):
     keeps one column per service down every row, but drawn as NOT ASKED rather
     than as a hollow "not recorded": the two used to look identical, and the
     second is a claim about the service that had never been put to it.
+
+    `label` IS THE HISTORY SOURCE'S OWN NAME (providers.history_source) and
+    `service` whether it is a SERVICE — read from somewhere, with a page to open
+    and a picture to draw (`has_remote_pass`). The app's own history is neither:
+    it is no registered service, so a template asking the services' table for its
+    name or its mark would fail the whole pane.
     """
     source: str
     seen: bool
     url: str
     asked: bool = True
+    label: str = ""
+    service: bool = True
 
 
 class SourceCount(NamedTuple):
-    """How many episodes of the season one service recorded."""
+    """How many episodes of the season one history source recorded, and what
+    that source is called (providers.history_source)."""
     source: str
     count: int
+    label: str = ""
 
 
 class Viewing(NamedTuple):
@@ -79,10 +93,12 @@ class Viewing(NamedTuple):
     source: str
     library: bool
     label: str
-    # The play's own instant, as stored, and whether the viewer may remove it
-    # here: only the app's own plays, of a film (`Plays.key`) — a service's play
-    # would be read back from the service on its next pass, so a ✕ beside one
-    # could only lie.
+    # The play's own instant, as stored ("" with no day), and whether the viewer
+    # may remove it here: only the app's own plays (`Plays.key` names what they
+    # are of) — a service's play would be read back from the service on its next
+    # pass, so a ✕ beside one could only lie. An undated one too: the app names
+    # its one undated play of a thing by an id the server works out again
+    # (marks.play_id), so the ✕ needs no id from the page.
     when: str = ""
     removable: bool = False
 
@@ -104,14 +120,21 @@ class Plays:
     date) is still on screen."""
 
     def __init__(self, by_source: Mapping[str, Sequence[str]], tz: ZoneInfo,
-                 key: str = ""):
+                 key: str = "", *, season: int | None = None, number: int | None = None,
+                 markable: bool = False):
         self._by_source = {str(source): list(whens) for source, whens in by_source.items()}
         self._tz = tz
         self._logs = watch_history.play_logs()
-        # THE FILM'S KEY, where these are a film's plays — what a removal names. An
-        # episode's plays carry none, and offer no removal: the app keeps no plays
-        # of an episode of its own yet.
+        # WHAT THESE ARE PLAYS OF — the title's key, and an episode's season and
+        # number (neither, for a film) — which is what a removal and a mark name.
+        # Built without a key (a caller that offers no removal), nothing is
+        # removable.
         self.key = str(key or "")
+        self.season = season
+        self.number = number
+        # Whether the viewer is offered a mark here (marks.offered): a film's block
+        # draws its mark control by it, watched or not.
+        self.markable = markable
 
     @property
     def times(self) -> int:
@@ -125,8 +148,7 @@ class Plays:
         return tuple(Viewing(watch_history.day_label(watch_history.local_day(when, self._tz)),
                              source, source not in self._logs,
                              providers.history_source(source).label, str(when or ""),
-                             bool(self.key) and source == providers.LOCAL_HISTORY
-                             and bool(when))
+                             bool(self.key) and source == providers.LOCAL_HISTORY)
                      for when, source in plays)
 
 
@@ -154,7 +176,13 @@ class SeasonProgress:
     def __init__(self, services: Sequence[str], by_source: Mapping[str, Sequence[int]],
                  source_ids: Mapping[str, str], slugs: Mapping[str, str], season: int,
                  plays: Mapping[str, Mapping[int, Sequence[str]]] | None = None,
-                 tz: ZoneInfo | None = None):
+                 tz: ZoneInfo | None = None, *, key: str = "", markable: bool = False):
+        # THE TITLE'S KEY, what a mark and a removal name (the title store's, which
+        # the plays are filed under), and whether the viewer is offered a mark —
+        # marks.offered, only where plays were asked for: the share page builds
+        # ticks alone and offers nothing.
+        self.key = str(key or "")
+        self.markable = bool(markable) and plays is not None
         # EVERY PLAY, {source: {episode: [watched_at, ...]}} — or None, and then
         # no episode has a count or a list of days (`plays`). See `Plays`.
         self._plays = None if plays is None else {
@@ -168,11 +196,16 @@ class SeasonProgress:
         # "this account has no Simkl". See `_services_for` for the fallbacks
         # behind it.
         self._services = _services_for(services, by_source, source_ids)
+        # EACH SOURCE'S NAME, AND WHICH ARE SERVICES — read once, from the one
+        # table of history sources, which raises for a name nothing declares.
+        found = {name: providers.history_source(name) for name in self._services}
+        self._labels = {name: source.label for name, source in found.items()}
+        self._remote = {name for name, source in found.items() if source.declared.has_remote_pass}
         self._by_source = {name: {_as_number(n) for n in numbers}
                            for name, numbers in by_source.items()}
         self._ids = {name: str(source_ids.get(name) or "") for name in self._services}
         self._slugs = {name: str(slugs.get(name) or "") for name in self._services}
-        self._season = season
+        self.season = season
         self._watched = {n for numbers in self._by_source.values() for n in numbers}
         # A SERVICE THAT ANSWERED FOR FEWER EPISODES THAN THE UNION HOLDS is one
         # the reader has to be told about; agreement needs no caption, and
@@ -199,7 +232,7 @@ class SeasonProgress:
         services agree."""
         if not self._disagree:
             return ()
-        return tuple(SourceCount(name, len(self._by_source.get(name, ())))
+        return tuple(SourceCount(name, len(self._by_source.get(name, ())), self._labels[name])
                      for name in self._services)
 
     def watched(self, number) -> bool:
@@ -243,33 +276,58 @@ class SeasonProgress:
         n = _as_number(number)
         found = {source: episodes[n] for source, episodes in self._plays.items()
                  if episodes.get(n)}
-        return Plays(found, self._tz) if found else None
+        return (Plays(found, self._tz, self.key, season=self.season, number=n)
+                if found else None)
+
+    @property
+    def removable(self) -> bool:
+        """Whether the app's own history holds a play of this season the viewer
+        could take back — what the season's "remove all my marks" is drawn by. A
+        viewer who linked a service after marking keeps it: removing one's own
+        plays is always allowed."""
+        return self._plays is not None and bool(self.key) and any(
+            (self._plays.get(providers.LOCAL_HISTORY) or {}).values())
+
+    def catches_up(self, number, listed: Sequence) -> bool:
+        """Whether marking every episode up to and including `number` would mark
+        more than that one — an earlier episode of `listed` (the season's episode
+        numbers, as the panel draws them) that nothing holds. Where it would not,
+        the catch-up control would only repeat the episode's own mark, and is not
+        drawn."""
+        n = _as_number(number)
+        return any(-1 < _as_number(other) < n and _as_number(other) not in self._watched
+                   for other in listed)
 
     def ticks(self, number) -> tuple[Tick, ...]:
         n = _as_number(number)
         return tuple(Tick(name, n in self._by_source.get(name, ()), self._url_for(name, n),
-                          self._asked(name))
+                          self._asked(name), self._labels[name], name in self._remote)
                      for name in self._services)
 
     def _asked(self, name: str) -> bool:
-        """Whether this service could be asked about this title: it has an id for
+        """Whether this source could be asked about this title: it has an id for
         it — the same test `checked_by` makes — or it recorded something of the
         season anyway, which it could only have done by being asked. A library
         read matches titles on the shared identity rather than on an id, so the
-        second half is not hypothetical."""
-        return bool(self._ids[name]) or bool(self._by_source.get(name))
+        second half is not hypothetical. A history held HERE (the app's own,
+        filed under the title's own key) knows every title."""
+        return (name not in self._remote or bool(self._ids[name])
+                or bool(self._by_source.get(name)))
 
     def _url_for(self, name: str, number: int) -> str:
         """Where this service's tick goes: the service's own answer
-        (`Provider.episode_url`), from its own id and slug alone.
+        (`Provider.episode_url`), from its own id and slug alone — and nowhere
+        for a history held here, which has no page anywhere to open.
 
         ASKED OF THE REGISTRY, NEVER BY NAME. This used to know two services'
         addresses and send every other service's tick nowhere; a name the
         registry does not know now raises rather than quietly drawing a tick
         that cannot be followed — every name here came from the tracker's own
         sources, so an unknown one is a bug to see, not a case to tolerate."""
+        if name not in self._remote:
+            return ""
         ids = {name: self._ids[name], f"{name}_slug": self._slugs[name]}
-        return providers.get(name).episode_url(ids, self._season, number)
+        return providers.get(name).episode_url(ids, self.season, number)
 
 
 def _services_for(services: Sequence[str], by_source: Mapping[str, Sequence[int]],
@@ -297,12 +355,29 @@ def _services_for(services: Sequence[str], by_source: Mapping[str, Sequence[int]
     surface where the link is the entire point.
     """
     if services:
-        return tuple(services)
+        # AND BEHIND THEM, ANY SOURCE THAT RECORDED SOMETHING OF THE SEASON
+        # without counting for the account — a service unlinked whose plays are
+        # still stored. Its episodes are in the row's watched mark (the union),
+        # so a filled row with no tick saying whose it is would be a claim with
+        # nobody behind it; its tick says who.
+        return (*services, *(name for name in sorted(by_source) if name not in services))
     if by_source:
         return tuple(sorted(by_source))
     trackers = providers.tracker_sources()
     return tuple(str(source) for source in providers.registered()
                  if str(source) in trackers and str((ids or {}).get(str(source)) or ""))
+
+
+def next_episode(total, held) -> int | None:
+    """The lowest episode of a season of `total` episodes that nothing holds
+    (`held`, watch_history.held_episodes) — what a tracker row's "watched the next
+    one" marks — or None: every episode held, or the season's length not known."""
+    try:
+        count = int(total or 0)
+    except (TypeError, ValueError):
+        return None
+    taken = {_as_number(number) for number in held}
+    return next((n for n in range(1, count + 1) if n not in taken), None)
 
 
 def _as_number(value) -> int:
@@ -387,12 +462,15 @@ async def for_season(user_id: int, key: ItemKey, season: int,
         slugs={name: str(ids.get(f"{name}_slug") or "") for name in services},
         season=season,
         plays=watch_history.season_plays(state, key, season) if plays else None,
-        tz=watch_history.viewer_tz(settings) if plays else None)
+        tz=watch_history.viewer_tz(settings) if plays else None,
+        key=str(key),
+        markable=plays and await marks.offered(user_id))
 
 
 async def for_film(user_id: int, key: ItemKey, ids: Mapping[str, object]) -> Plays | None:
     """Every play of one film this viewer has watched, for the panel's "Watched N
-    times" — or None where they have none.
+    times", and whether they are offered a mark of it — or None where they have
+    no play and no mark to make.
 
     The same reading a season's plays are (`for_season`): by the film's key and
     its services' own ids, any film watched, tracked or not, no call made. A film
@@ -403,10 +481,11 @@ async def for_film(user_id: int, key: ItemKey, ids: Mapping[str, object]) -> Pla
     found: dict[str, list[str]] = {}
     for when, source in watch_history.film_plays(state, key):
         found.setdefault(source, []).append(when)
-    if not found:
+    markable = await marks.offered(user_id)
+    if not found and not markable:
         return None
     settings = await viewer.settings_for_user(user_id)
-    return Plays(found, watch_history.viewer_tz(settings), key=str(key))
+    return Plays(found, watch_history.viewer_tz(settings), key=str(key), markable=markable)
 
 
 def _source_ids(services: Sequence[str], ids: Mapping[str, object],

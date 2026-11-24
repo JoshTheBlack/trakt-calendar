@@ -20,7 +20,6 @@ No network: the transport's sender and the activity read are an in-memory Trakt.
 """
 from __future__ import annotations
 
-import asyncio
 import math
 import unittest
 from datetime import datetime, timezone

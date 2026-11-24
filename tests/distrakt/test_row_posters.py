@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from datetime import date
 from html import unescape
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
@@ -26,7 +27,7 @@ from zoneinfo import ZoneInfo
 
 from app import db
 from app import distrakt as distrakt_store
-from app.distrakt import watch_history
+from app.distrakt import marks, watch_history
 from app.media import artwork, posters
 from app.metadata import pictures
 from app.metadata import refresh as metadata_refresh
@@ -224,10 +225,9 @@ class FilmRowPosterTests(MonthFragmentTestCase):
         """The Matrix added by hand on the 1st, as the add-film route records it —
         the words it was found by seeding the store."""
         year, month = self.current
-        asyncio.run(watch_history.record_film(
-            self.user_id, "movie:tmdb:603", {"tmdb": 603, "trakt": 481},
-            watch_history.watched_at_epoch(f"{year:04d}-{month:02d}-01T12:00:00Z"),
-            title="The Matrix", year=1999))
+        asyncio.run(marks.mark(
+            self.user_id, marks.Film("movie:tmdb:603", {"tmdb": 603, "trakt": 481}),
+            marks.On(date(year, month, 1)), settings=None, title="The Matrix", year=1999))
 
     def film_row(self, year=None, month=None) -> str:
         year, month = (year, month) if year else self.current

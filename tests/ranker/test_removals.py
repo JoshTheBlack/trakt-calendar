@@ -22,7 +22,7 @@ from unittest import mock
 from app import authz, db
 from app.main import app
 from app.ranker import core as ranker
-from tests.support import STATIC_DIR, TEMPLATES_DIR, AppTestCase
+from tests.support import STATIC_DIR, AppTestCase
 
 BOARD = "b1"
 

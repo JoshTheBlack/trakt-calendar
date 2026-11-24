@@ -30,7 +30,7 @@ from app.providers import detail_source
 from app.providers.base import SeasonsAnswer, Source
 from app.providers import season_choices
 from app.ranker import core as ranker, seasons
-from tests.ranker.test_removals import BOARD, key, show_ref
+from tests.ranker.test_removals import BOARD, key
 from tests.ranker.test_seasons import _SeasonsTestCase, season_key
 
 NOW = datetime(2026, 9, 27, 12, 0, tzinfo=timezone.utc)

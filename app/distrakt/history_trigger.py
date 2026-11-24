@@ -71,5 +71,8 @@ class HistoryPassTrigger:
         if not started or not _a_page(started[0]):
             return
         user = state.get("auth_user") if isinstance(state, dict) else None
+        # THE IDENTITY STAYS ASKED HERE though the tracker's gate is its grant
+        # alone: a pass reads a linked service, and a viewer with none linked —
+        # whose history is what they marked here — has nothing for one to read.
         if user is not None and user.distrakt_approved and user.has_tracker_identity:
             history_passes.start_due(user.user_id)

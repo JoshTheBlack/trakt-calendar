@@ -19,19 +19,20 @@
   {% endif %}
 
   {# Only ever shown to someone who already HAS the tracker grant, so it
-     discloses nothing to anyone else. For them it is the missing half of the
-     gate, and without it the tracker just silently refuses with no way to work
-     out why. #}
+     discloses nothing to anyone else. The tracker works without a linked
+     service — what the viewer marks watched there is a history of its own — so
+     this is not a missing half of anything: it says what linking ADDS, while
+     nothing that could add it is linked. #}
   {# The services are named from the registry rather than written in, because
-     more than one of them can supply a watch history now and this notice
-     appears only while NONE of them is connected — so naming one of them
-     would tell somebody to link a service they may have chosen against. #}
+     more than one of them can supply a watch history and this notice appears
+     only while NONE of them is connected — so naming one of them would point
+     somebody at a service they may have chosen against. #}
   {% if user.distrakt_approved and not user.has_tracker_identity %}
-  <p class="auth-notice"><strong>Connect {{ tracker_services_missing | join(' or ') }}
-    to finish setting up distrakt.</strong>
-    It reads your own watch history with your own token, so it has nothing to read
-    until one of your accounts is connected, on the
-    <label class="auth-tab-link" for="account-tab-sign-in">Sign-in</label> tab.</p>
+  <p class="auth-notice"><strong>distrakt keeps what you mark watched there.</strong>
+    Connect {{ tracker_services_missing | join(' or ') }} on the
+    <label class="auth-tab-link" for="account-tab-sign-in">Sign-in</label> tab and it
+    reads your watch history from there too, so you don't have to mark it by hand.
+    Linking is optional.</p>
   {% endif %}
 
   <nav class="account-tab-strip" aria-label="Account sections">

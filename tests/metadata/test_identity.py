@@ -14,7 +14,6 @@ from __future__ import annotations
 import json
 
 from app import db
-from app.calendar import cache as calendar_cache
 from app.metadata import identity
 from app.metadata import ids as id_rules
 from app.providers.base import Media, Record, Source, render

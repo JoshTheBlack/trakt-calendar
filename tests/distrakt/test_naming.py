@@ -19,7 +19,6 @@ from datetime import date, datetime, timezone
 from app import db, distrakt
 from app.config import Settings
 from app.calendar import cache as calendar_cache
-from app.calendar import entries as calendar_entries
 from app.metadata import rows as title_rows
 from app.distrakt import naming, store
 from app.providers.base import ItemKey, Media, Record, Source
