@@ -350,7 +350,29 @@ async def apply(user_id: int, settings, month_key: str, chosen: Collection[str])
     A MONTH THAT GAINS NOTHING IS NOT TOUCHED: a press whose every address has
     gone is no reason to create or close a month nobody tracked.
     """
+    return await _write(user_id, month_key, await survey(user_id, settings, month_key), chosen)
+
+
+async def fill(user_id: int, settings, month_key: str, *,
+               also: Collection[str] = ()) -> Applied:
+    """Backfill `month_key` with everything its dialog would draw ticked, and the
+    addresses `also` names whatever their tick — the dialog's press without the
+    dialog, made by a finished season's "Fill in that month" on the tracker's
+    list (routes' api_distrakt_fill_month).
+
+    THAT SEASON RIDES IN `also` because it is the reason for the press: the
+    dialog draws a season watched right through again unticked, and the season
+    the row names is written either way. Everything else is the dialog's own
+    default, so filling a month from a row and from its page's dialog, ticks
+    untouched, write the same records. One survey, as the dialog's press makes."""
     found = await survey(user_id, settings, month_key)
+    return await _write(user_id, month_key, found,
+                        [*(offer.ref for offer in found.offers if offer.ticked), *also])
+
+
+async def _write(user_id: int, month_key: str, found: Survey,
+                 chosen: Collection[str]) -> Applied:
+    """Write what `chosen` names of `found` onto `month_key` — `apply`'s rules."""
     offered = {offer.ref: offer for offer in found.offers}
     picked = [offered[ref] for ref in dict.fromkeys(chosen) if ref in offered]
     unmatched = set(chosen) - set(offered)

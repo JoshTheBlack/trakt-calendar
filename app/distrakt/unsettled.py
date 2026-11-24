@@ -71,7 +71,7 @@ from .. import db
 from ..metadata import descriptions
 from ..providers.base import collect_ids
 from ..providers.trakt import TraktError
-from . import counts, discord_fmt, lifecycle, live, store, watch_history
+from . import discord_fmt, lifecycle, live, store
 from .store import ID_COLUMNS, RecordKind
 
 logger = logging.getLogger(__name__)
@@ -234,30 +234,17 @@ async def _record_completions(user_id: int, settings) -> None:
     listed = await store.user_records(user_id)
     if not listed:
         return
-    state = await watch_history.current_state(settings, user_id, listed)
     # Nothing is recorded from a history still being read for the first time
     # (history_passes.FirstReads.holds); the month under way records these
     # completions itself once it is decided again (lifecycle.advance).
-    if watch_history.first_reads(state).holds:
+    reading = await lifecycle.read_finishes(user_id, listed, settings=settings)
+    if reading is None:
         return
-    watched = watch_history.watched_map(state)
-    completed_on = watch_history.season_completed_map(
-        state, watch_history.viewer_tz(settings))
-    # WHICH SERVICE DECIDES, ONCE FOR THE WHOLE DRAIN — the account's linked
-    # trackers, most trusted first (watch_history.history_sources). The same
-    # question the live pass asks, so a season settled here and one settled by
-    # lifecycle.advance are settled on the same service's number; asking the
-    # registry here instead would have this path record a verdict the open month
-    # would then disagree with.
-    order = await watch_history.history_sources(settings, user_id)
     settled = 0
-    for record in listed:
-        # ONE NUMBER, THE PRIMARY SOURCE'S. Deciding whether a season is finished
-        # is a verdict that gets written onto a month, and a verdict cannot be
-        # two numbers — see app/distrakt/counts.py, which owns which one it is.
-        row = {**record, "watched": counts.primary_count(
-            watched.get(live.live_key(record)), order)}
-        settled += await lifecycle.finish_if_done(user_id, row, completed_on)
+    for row in reading.rows:
+        found = await lifecycle.finish_if_done(user_id, row, reading.completed_on,
+                                               reading.tracked)
+        settled += found is not None and found.files
     if settled:
         logger.info(
             "Recorded %d season(s) the viewer had already finished onto the months "

@@ -713,6 +713,15 @@ def _rows_for(shape: lifecycle.MonthShape,
     for show in (*announced, *shape.listed, *shape.settled):
         if show["bucket"] not in allowed:
             continue
+        # A FINISHED SEASON THE TRACKER COULD NOT FILE (lifecycle.finish_of, the
+        # decision `advance` made and left on the row as `unfiled`): its row says
+        # why, and offers taking it off the list and — for a month that is over —
+        # filling that month in. Only a listed row: nothing else is waiting.
+        unfiled = show.get("unfiled") if show["bucket"] in _LISTED_BUCKETS else None
+        show = {**show,
+                "unfiled_said": lifecycle.unfiled_sentence(unfiled) if unfiled else "",
+                "unfiled_fills": bool(unfiled and unfiled.month and distrakt_store.month_standing(
+                    unfiled.month) is distrakt_store.MonthStanding.PAST)}
         # The stored flag under the name the browser draws the marker from, and
         # the counts string the row draws — which a live show already carries and
         # a row read straight out of storage does not. Built here rather than in
@@ -4640,6 +4649,82 @@ async def api_distrakt_backfill(request: Request):
     said = _backfilled_message(applied)
     if not applied.seasons and not applied.films:
         return _month_refusal(request, said)
+    return await _month_answer(request, user_id, year, month, settings, message=said)
+
+
+# ---------------------------------------------------------------------------
+# a finished season the tracker could not file: the row's two buttons
+# ---------------------------------------------------------------------------
+#
+# lifecycle.finish_of leaves a finished season on the list where the month its
+# history names is one the tracker never held, or no play dates its finish, and
+# NOTHING FILES OR REMOVES IT BY ITSELF — the row says why and offers these. Each
+# press asks the same decision again (lifecycle.standing_finish), so it acts only
+# on a season still waiting there, and answers with the month, which files what
+# can now be filed.
+
+NOT_WAITING = "That season isn't waiting on your list any more."
+
+
+@guard.post("/api/distrakt/take-off", AuthLevel.DISTRAKT_APPROVED)
+async def api_distrakt_take_off(request: Request):
+    """"Take it off my list": a finished season the tracker could not file
+    leaves the viewer's list with NO month record (lifecycle.take_off_list says
+    why it is no departure at the services). Its plays are untouched, so they
+    still say it was watched, and a backfill of its month can still file it."""
+    user_id = await _distrakt_user_id(request)
+    data = await authz.json_body(request)
+    try:
+        key, season = _row_target(data)
+    except RequestError as exc:
+        return _month_refusal(request, str(exc))
+    settings = await viewer.settings_for_user(user_id)
+    found = await lifecycle.standing_finish(user_id, key, season, settings=settings)
+    if found is None or found.files or not await lifecycle.take_off_list(user_id, key, season):
+        return _month_refusal(request, NOT_WAITING)
+    logger.info("tracker: user %s took finished %s S%s off the list unfiled (%s)", user_id,
+                key, season, found.month or "undated")
+    year, month = _viewed_month(request)
+    return await _month_answer(request, user_id, year, month, settings,
+                               message="Taken off your list. Its plays still say you watched it.")
+
+
+@guard.post("/api/distrakt/fill-month", AuthLevel.DISTRAKT_APPROVED)
+async def api_distrakt_fill_month(request: Request):
+    """"Fill in that month": the past month a finished season's history names,
+    backfilled from the stored history as its own Backfill dialog would with its
+    ticks untouched — and that season whatever its tick (backfill.fill). The
+    month is then one the tracker holds, so the answer — the month under way,
+    built again — files the season there like any other finish.
+
+    Only for a season still waiting, on a month that is over, for a viewer the
+    dialog would serve (`_backfill_refusal`, the dialog's own refusals)."""
+    user_id = await _distrakt_user_id(request)
+    data = await authz.json_body(request)
+    try:
+        key, season = _row_target(data)
+    except RequestError as exc:
+        return _month_refusal(request, str(exc))
+    settings = await viewer.settings_for_user(user_id)
+    found = await lifecycle.standing_finish(user_id, key, season, settings=settings)
+    if found is None or found.files or not found.month:
+        return _month_refusal(request, NOT_WAITING)
+    refusal = await _backfill_refusal(user_id, settings, found.month)
+    if refusal:
+        return _month_refusal(request, refusal)
+    # The season as the backfill's survey names it: under the key the title
+    # store files its plays by now, which a re-key may have moved past the key
+    # the list row was written with.
+    known = await title_identity.known(str(key))
+    filed_as = str(known.triple) if known is not None and known.triple is not None else str(key)
+    applied = await backfill.fill(user_id, settings, found.month,
+                                  also=[backfill.season_ref(filed_as, season)])
+    filled_year, filled_month = distrakt_store.parse_month_key(found.month)
+    said = (f"{date(filled_year, filled_month, 1):%B} {filled_year}: "
+            f"{_backfilled_message(applied)}")
+    if not applied.seasons and not applied.films:
+        return _month_refusal(request, said)
+    year, month = _viewed_month(request)
     return await _month_answer(request, user_id, year, month, settings, message=said)
 
 

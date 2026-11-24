@@ -390,6 +390,28 @@ hx-post="{{ url }}{{ month_query }}" hx-json-enc hx-vals='{{ vals | tojson }}'
 </div>
 {%- if show.next_episode %}{{ when.room({'key': show.key, 'season': show.season,
                                          'number': show.next_episode}, 'row') }}{% endif %}
+{%- if show.unfiled_said %}
+{#- A FINISHED SEASON THE TRACKER COULD NOT FILE (lifecycle.finish_of): the
+    month its history names is one the tracker never held, or no play dates its
+    finish. Nothing files or removes it by itself, so the row says why in one
+    sentence and offers the two things the viewer may do — fill that month in
+    from the history (a month that is over only; it then files there), or take
+    it off the list with no month record. Drawn under the row rather than in it,
+    so the sentence has a line of its own and a click on it opens no panel. -#}
+<div class="distrakt-unfiled">
+    <span class="distrakt-unfiled-text">{{ show.unfiled_said }}</span>
+    <span class="distrakt-unfiled-actions">
+        {%- if show.unfiled_fills %}
+        <button type="button" class="btn-ghost small"
+                title="Backfill that month from your watch history — this season is filed on it"
+                {{ month_post('/api/distrakt/fill-month', {'key': show.key, 'season': show.season}) }}>Fill in that month</button>
+        {%- endif %}
+        <button type="button" class="btn-ghost small"
+                title="Off your list with no month record — your plays still say you watched it"
+                {{ month_post('/api/distrakt/take-off', {'key': show.key, 'season': show.season}) }}>Take it off my list</button>
+    </span>
+</div>
+{%- endif %}
 {% endmacro %}
 
 {# A watched film: no buckets, no counts, no progress — a play on a day. The one
