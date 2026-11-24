@@ -3762,11 +3762,9 @@ async def _marks_block(request: Request, user_id: int, settings, target: _MarkTa
         "progress": progress, "notice": notice, "wipe_step": wipe_step})
 
 
-def _mark_refusal(request: Request, on: str, message: str) -> Response:
-    """A mark route declining, said where its answer would have landed: the
-    month's toast for a row, the popup or block's place for a panel."""
-    if on == "row":
-        return _month_refusal(request, message)
+def _popup_refusal(request: Request, message: str) -> Response:
+    """The "when?" popup, or a page of its viewings, declining: the sentence,
+    drawn in the popover it was asked into."""
     return templates.TemplateResponse(request, "_mark_when_popup.html",
                                       {"request": request, "refusal": message})
 
@@ -3794,11 +3792,11 @@ async def distrakt_mark_when(request: Request):
     params = request.query_params
     on = _mark_on(params)
     if not await marks.offered(user_id):
-        return _mark_refusal(request, "panel", NOT_OFFERED)
+        return _popup_refusal(request, NOT_OFFERED)
     try:
         target, ids = await _mark_target(params)
     except RequestError as exc:
-        return _mark_refusal(request, "panel", str(exc))
+        return _popup_refusal(request, str(exc))
     settings = await viewer.settings_for_user(user_id)
     tz = watch_history.viewer_tz(settings)
 
@@ -3849,11 +3847,11 @@ async def distrakt_mark_between(request: Request):
     params = request.query_params
     on = _mark_on(params)
     if not await marks.offered(user_id):
-        return _mark_refusal(request, "panel", NOT_OFFERED)
+        return _popup_refusal(request, NOT_OFFERED)
     try:
         target, _ids = await _mark_target(params)
     except RequestError as exc:
-        return _mark_refusal(request, "panel", str(exc))
+        return _popup_refusal(request, str(exc))
     settings = await viewer.settings_for_user(user_id)
     tz = watch_history.viewer_tz(settings)
     cursor = None
@@ -3904,20 +3902,38 @@ async def api_distrakt_mark(request: Request):
     A CATCH-UP marks the episodes of the season up to and including the one
     pressed that NO source holds (`_caught_up`), so E1–E5 held and "up to E8"
     marks E6–E8. The answer carries an Undo naming exactly what this press
-    inserted (mark_undo)."""
+    inserted (mark_undo).
+
+    A REFUSAL IS SAID WHERE THE ANSWER LANDS, LIKE WHAT A PRESS DID: the month's
+    toast for a row; for a panel, the block the control sits in drawn again with
+    the sentence as its notice. The panel's press swaps that whole block, so an
+    answer that was the sentence alone took the season's episode rows off the
+    panel with it. Only a target that names nothing has no block to draw, and
+    says so as the panel does."""
     user_id = await _distrakt_user_id(request)
     data = await authz.json_body(request)
     on = _mark_on(data)
-    if not await marks.offered(user_id):
-        return _mark_refusal(request, on, NOT_OFFERED)
     settings = await viewer.settings_for_user(user_id)
     try:
         target, ids = await _mark_target(data)
+    except RequestError as exc:
+        return (_month_refusal(request, str(exc)) if on == "row"
+                else details_panel.gap(request, str(exc)))
+
+    async def refused(message: str) -> Response:
+        if on == "row":
+            return _month_refusal(request, message)
+        return await _marks_block(request, user_id, settings, target, ids,
+                                  {"message": message, "ok": False})
+
+    if not await marks.offered(user_id):
+        return await refused(NOT_OFFERED)
+    try:
         when = _when_of(data, watch_history.viewer_tz(settings))
     except RequestError as exc:
-        return _mark_refusal(request, on, str(exc))
+        return await refused(str(exc))
     if target.upto and (await history_passes.first_reads(settings, user_id)).holds:
-        return _mark_refusal(request, on, STILL_READING)
+        return await refused(STILL_READING)
     details = None
     if target.season is None:
         numbers: tuple = ()

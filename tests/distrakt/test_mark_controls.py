@@ -128,6 +128,55 @@ class MarkingTests(_ControlsCase):
         self.assertIn("month-changed", resp.headers.get("HX-Trigger", ""))
         self.assertEqual([(s, n) for s, n, _at in self.local_plays()], [(1, 3)])
 
+    def undo_in_the_panel(self, html: str, body: dict) -> str:
+        """Press the Undo the panel's answer drew, as the panel posts it."""
+        token = self.undo_token(html)
+        self.assertTrue(token, "the answer drew no Undo")
+        return unescape(self.post("/api/distrakt/undo", {"token": token, "on": "panel",
+                                                         **body}).text)
+
+    def test_a_panel_catch_up_says_what_it_marked_and_its_undo_takes_it_back(self):
+        resp = self.mark({"number": 3, "upto": 1, "when": "now"})
+        html = unescape(resp.text)
+        self.assertIn('class="ep-progress" id="epProgress-1"', html)
+        self.assertIn('class="ep-notice" role="status">Marked E01–E03 watched.', html)
+        undone = self.undo_in_the_panel(resp.text, {"key": SHOW, "season": 1})
+        self.assertIn("Took back 3 plays.", undone)
+        self.assertIn('class="ep-progress" id="epProgress-1"', undone)
+        self.assertEqual(self.local_plays(), [])
+
+    def test_an_episodes_undo_from_the_panel_takes_it_back(self):
+        resp = self.mark({"number": 2, "when": "now"})
+        undone = self.undo_in_the_panel(resp.text, {"key": SHOW, "season": 1})
+        self.assertIn("Took back 1 play.", undone)
+        self.assertEqual(self.local_plays(), [])
+
+    def test_a_films_panel_says_what_it_marked_and_its_undo_takes_it_back(self):
+        asyncio.run(descriptions.store(Source.TRAKT, "movie", "603", {
+            **_answer("trakt", 603, None, first_aired="1999-03-31"),
+            "ids": {"trakt": 603, "tmdb": 603}}, asked_season=None, tz=ZoneInfo("UTC")))
+        resp = self.post("/api/distrakt/mark", {"key": "movie:tmdb:603", "when": "now"})
+        html = unescape(resp.text)
+        self.assertIn("film-watched", html)
+        self.assertIn('class="ep-notice" role="status">Marked watched.', html)
+        undone = self.undo_in_the_panel(resp.text, {"key": "movie:tmdb:603"})
+        self.assertIn("Took back 1 play.", undone)
+        self.assertIn("film-watched", undone)
+        self.assertEqual(asyncio.run(db.fetch_all(
+            "SELECT 1 FROM watch_plays WHERE user_id = ? AND media = 'movie'",
+            (self.user_id,))), [])
+
+    def test_a_refused_panel_mark_keeps_the_block_and_says_why_in_it(self):
+        """The panel's press swaps its whole block, so a refusal is drawn as the
+        block again with the sentence as its notice — never the sentence alone,
+        which took the season's episode rows off the panel."""
+        html = unescape(self.mark({"number": 1, "when": "sometime"}).text)
+        self.assertIn('class="ep-progress" id="epProgress-1"', html)
+        self.assertIn('class="ep-notice err" role="status">Say when you watched it.', html)
+        self.assertIn('class="ep-num">E01<', html)
+        self.assertNotIn("mw-refusal", html)
+        self.assertEqual(self.local_plays(), [])
+
     def test_on_its_air_date_files_each_episode_on_its_day(self):
         self.mark({"number": 4, "upto": 1, "when": "aired"})
         self.assertEqual([(n, datetime.fromtimestamp(at, timezone.utc).date().isoformat())
@@ -187,6 +236,7 @@ class MarkingTests(_ControlsCase):
         self.link_identity(self.user_id, "trakt", 901, "tok")
         resp = self.mark({"number": 1, "when": "now"})
         self.assertIn(distrakt_routes.NOT_OFFERED, unescape(resp.text))
+        self.assertIn('class="ep-progress"', resp.text)
         self.assertEqual(self.local_plays(), [])
         popup = self.client.get(f"/distrakt/fragments/mark-when?key={SHOW}&season=1&number=1")
         self.assertIn(distrakt_routes.NOT_OFFERED, unescape(popup.text))
