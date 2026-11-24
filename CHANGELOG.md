@@ -6,6 +6,7 @@ All notable changes to this project are documented here. Format loosely follows 
 
 ### ⚠️ Upgrading
 - 🗄️ **Start 1.3.0 once before upgrading, and back up `data/app.db` first.** This release's first start drops the old copies of each title's name that 1.3.0 moves into the title store on its own first start — the app refuses to start on a database 1.3.0 never ran on, and drops nothing. The drop can't be undone.
+- 🧽 **Optional, once: give the dropped space back to the disk.** The file keeps its size after the drop and reuses the space as it grows. To shrink it now — about 47 MB off a 250 MB database, in about 3 seconds — stop the app after its first 1.3.1 start, back up `data/app.db`, and run from the folder holding `data/`: `python -c "import sqlite3; sqlite3.connect('data/app.db').execute('VACUUM')"`
 
 ### Added
 - 🔗 **Unlinking a service can also delete the watch history read from it**, after a second "are you sure?". Left unticked, the history stays — and unlinking stops every call to the service either way.

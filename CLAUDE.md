@@ -867,7 +867,20 @@ FIRST plays — inside the viewer's floor where one is set — so a finale watch
 again no longer moves the month a season is recorded on (266 of one viewer's
 1,941 seasons did); a season no log dated keeps the finale's day, the limit of a
 record holding one (latest) date per episode. Frozen months are snapshots and
-never move. THE RE-WATCH QUESTION OFFERS EVERY RUN (`passes`, read UNFLOORED,
+never move. A FINISH FILES ONLY ONTO A MONTH THE TRACKER HOLDS, decided by ONE
+function of the row, the history's finish day and the tracked months
+(`lifecycle.finish_of`, which `advance`, the held-row drain and both buttons
+below ask — the last two through one reading, `read_finishes`): a finish dated
+to a month the account never tracked, or one no play dates, is NEVER filed or
+removed by itself. The row stays on the list and says why ("Finished in
+September 2022 — a month you don't track" / "Finished — no date says when",
+`unfiled_sentence`, laid on the row by `advance` as `unfiled`) and offers "Take
+it off my list" (`lifecycle.take_off_list`: the list's own removal and
+`departed`, no month record, plays untouched, and NO watchlist departure — a
+finish is not a ✕ or an abandon) and, for a month that is over, "Fill in that
+month" (`backfill.fill`: the month's Backfill with its default ticks plus that
+season, after which the month answer files the row there); each press asks the
+decision again (`standing_finish`). THE RE-WATCH QUESTION OFFERS EVERY RUN (`passes`, read UNFLOORED,
 since its answer is the floor): a log is cut where a play goes back onto an
 episode its run already holds — out-of-order viewing is one run, a single
 replayed episode a run of its own, one viewing logged twice within the hour
@@ -935,7 +948,14 @@ day the viewer named — between two of the viewer's dated plays named by
 walk answers with states it, `panel.episode_air_times`), anything still ahead
 refused; within SAME_VIEWING_SECONDS of another of the app's own plays of the
 same thing is refused "Already marked" (a service's play nearby is another log),
-read and written inside `history_passes.writing`; an episode's mark is news, a
+and A DAY IS A DAY: where either side names a day and no time of it — a day the
+viewer picked (`On`, so "add a film"), an air date stated as a bare date
+(`Resolved.day_only`), or a play already stored at noon UTC exactly
+(`names_a_day`) — any of the app's own plays of it on the same VIEWER-LOCAL day
+(`watch_history.local_day`) is that viewing, either way round; real times (now,
+a moment, a between, an air date the service states WITH its time) keep the
+hour rule (`already_marked`). All of it read and written inside
+`history_passes.writing`; an episode's mark is news, a
 film's is not, and a film's words seed the store. Where a mark could instead be
 sent to a linked service is decided there and nowhere else. UNMARKING REOPENS:
 every removal of the app's own plays calls `lifecycle.plays_removed` after
@@ -1502,7 +1522,9 @@ the episode half of a season pane is one template (`_details_episodes.html`) and
 film's block one macro: a mark per episode and a catch-up, a film's mark, each
 asking "when?" — just now, on its air (or release) date, disabled where the store
 knows none, day unknown, a datetime-local moment read in the viewer's zone, or
-between two of their viewings paged ten at a time by `intersect once` — and the
+between two of their viewings paged ten at a time by `intersect once` in a scroll box of its own (style.css's
+`.mw-between`: in Firefox a top-layer popover's own scrolling did not hide a
+row from the observer, and a tall window loaded every page at once) — and the
 ✕ and "Remove my marks" for the app's own plays. MEASURED in Chromium, Firefox and
 WebKit (WebKit not on Apple hardware): the popover anchors under its button and fits
 a 390 px window, every post is application/json, and the CSP logs nothing.
