@@ -94,6 +94,16 @@ KEY_UNHEALTHY = "key_unhealthy"
 TOO_MANY_REGISTRATIONS = "Too many sign-up attempts from this address. Try again later."
 
 
+# THE STATUS OF A SIGN-IN OR LINK PAGE THAT FAILED ON THE SERVER'S SIDE — the
+# service not configured here, or the service not answering the exchange. 500,
+# NEVER 502, 503 OR 504, although those name the causes more exactly: a reverse
+# proxy in front of the app may replace every 502/503/504 with its own "service
+# unavailable" page (Traefik's `errors` middleware does), and the visitor would
+# then read "this app is down" in place of the page saying which service failed
+# and where to go back to. A 500 reaches them as the app drew it.
+SERVER_SIDE_FAILURE = 500
+
+
 @dataclass(frozen=True)
 class Refusal:
     """A completion that may not proceed, and everything both media need to say

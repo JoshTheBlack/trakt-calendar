@@ -86,7 +86,7 @@ class SharedRedirectSignInTests(_RedirectProvider):
             # remove the stored credential on its own — see config.save_settings.
             save_settings(self.settings_with(**{missing: ""}), clear_unset_secrets=True)
             resp = self.client.get(self.path("start"), follow_redirects=False)
-            self.assertEqual(resp.status_code, 503, missing)
+            self.assertEqual(resp.status_code, 500, missing)
         self.assertEqual(int(asyncio.run(db.fetch_value(
             "SELECT COUNT(*) FROM auth_handshakes"))), 0)
 
@@ -392,7 +392,7 @@ class SharedRedirectSignInTests(_RedirectProvider):
             resp = self.client.get(self.path("callback"),
                                    params={"state": state, "code": "c"},
                                    follow_redirects=False)
-        self.assertEqual(resp.status_code, 502)
+        self.assertEqual(resp.status_code, 500)
         self.assertEqual(self.identities(), [])
 
     # -- a stored token ------------------------------------------------------

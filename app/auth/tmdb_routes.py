@@ -127,7 +127,7 @@ async def tmdb_link(request: Request):
     if await auth.handshake_start_limited(request, settings):
         return await _notice(request, "Too many attempts", TOO_MANY_STARTS, status=429)
     if not settings.tmdb_link_configured:
-        return await _notice(request, "Not available", NOT_CONFIGURED, status=503)
+        return await _notice(request, "Not available", NOT_CONFIGURED, status=provider_login.SERVER_SIDE_FAILURE)
     if await _holds_a_link(user.user_id):
         return await _notice(request, "Already connected", ALREADY_CONNECTED, status=409)
     # The row is made FIRST, so its state can ride in the address TMDB is given;
@@ -139,7 +139,7 @@ async def tmdb_link(request: Request):
             settings, tmdb_auth.redirect_to(settings.public_base_url, state))
     except tmdb_auth.TmdbAuthError as exc:
         logger.warning("TMDB link could not start: %s", exc)
-        return await _notice(request, "Link failed", UPSTREAM_FAILED, status=502)
+        return await _notice(request, "Link failed", UPSTREAM_FAILED, status=provider_login.SERVER_SIDE_FAILURE)
     await auth.hold_on_handshake(state, token)
     response = RedirectResponse(tmdb_auth.approve_url(token), status_code=303)
     auth.set_handshake_cookie(response, state, settings, request)
@@ -169,7 +169,7 @@ async def tmdb_callback(request: Request):
     if handshake["purpose"] != "link":  # pragma: no cover — no route makes another kind
         return await _notice(request, "Link not valid", auth.HANDSHAKE_REJECTED)
     if not settings.tmdb_link_configured:  # pragma: no cover — cleared mid-flow
-        return await _notice(request, "Not available", NOT_CONFIGURED, status=503)
+        return await _notice(request, "Not available", NOT_CONFIGURED, status=provider_login.SERVER_SIDE_FAILURE)
     request_token = auth.held_on_handshake(handshake)
     if not request_token:
         return await _notice(request, "Link not valid", auth.HANDSHAKE_REJECTED)
@@ -190,7 +190,7 @@ async def tmdb_callback(request: Request):
     except tmdb_auth.TmdbAuthError as exc:
         logger.warning("TMDB link: the account read failed: %s", exc)
         await _revoke_quietly(settings, grant.access_token)
-        return await _notice(request, "Link failed", UPSTREAM_FAILED, status=502)
+        return await _notice(request, "Link failed", UPSTREAM_FAILED, status=provider_login.SERVER_SIDE_FAILURE)
     identity = auth.ProviderIdentity(
         provider=PROVIDER,
         # TMDB's account object id: permanent, and what its account reads are

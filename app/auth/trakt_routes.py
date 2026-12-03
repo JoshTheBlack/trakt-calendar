@@ -156,7 +156,7 @@ async def _begin(
     if await auth.handshake_start_limited(request, settings):
         return await _notice(request, "Too many attempts", TOO_MANY_STARTS, status=429)
     if not settings.trakt_login_configured:
-        return await _notice(request, "Not available", NOT_CONFIGURED, status=503)
+        return await _notice(request, "Not available", NOT_CONFIGURED, status=provider_login.SERVER_SIDE_FAILURE)
     state = await auth.create_handshake(
         provider=PROVIDER, purpose=purpose, session_id=session_id,
         invite_token=invite_token or None,
@@ -229,7 +229,7 @@ async def trakt_callback(request: Request):
     if not code:
         return await _handshake_refused(request)
     if not settings.trakt_login_configured:  # pragma: no cover — cleared mid-flow
-        return await _notice(request, "Not available", NOT_CONFIGURED, status=503)
+        return await _notice(request, "Not available", NOT_CONFIGURED, status=provider_login.SERVER_SIDE_FAILURE)
 
     try:
         token = await trakt_auth.exchange_code(
@@ -243,7 +243,7 @@ async def trakt_callback(request: Request):
         # Deliberately vague to the visitor and specific in the log: the
         # exception text can carry the request URL, and that carries the code.
         logger.warning("Trakt authorization exchange failed: %s", type(exc).__name__)
-        return await _notice(request, "Sign-in failed", UPSTREAM_FAILED, status=502)
+        return await _notice(request, "Sign-in failed", UPSTREAM_FAILED, status=provider_login.SERVER_SIDE_FAILURE)
 
     identity = auth.ProviderIdentity(
         provider=PROVIDER,

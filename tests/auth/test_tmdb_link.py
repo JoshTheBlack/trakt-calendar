@@ -211,7 +211,7 @@ class TheLinkTests(TmdbLinkTestCase):
         has just minted is ended there rather than left standing unused."""
         self.tmdb.account_ok = False
         state, _ = self.start()
-        self.assertEqual(self.callback(state).status_code, 502)
+        self.assertEqual(self.callback(state).status_code, 500)
         self.assertIsNone(self.stored())
         self.assertEqual(self.tmdb.revoked, {USER_TOKEN})
 
@@ -235,7 +235,7 @@ class TheLinkTests(TmdbLinkTestCase):
     def test_connect_is_not_offered_without_a_public_base_url(self):
         save_settings(Settings(simkl_public_calendar_enabled=False, tmdb_api_key=READ_TOKEN))
         resp = self.client.get("/auth/tmdb/link", follow_redirects=False)
-        self.assertEqual(resp.status_code, 503)
+        self.assertEqual(resp.status_code, 500)
         self.assertEqual(self.tmdb.calls, [])
         page = self.client.get("/me").text
         self.assertNotIn('href="/auth/tmdb/link"', page)

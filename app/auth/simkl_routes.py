@@ -194,7 +194,7 @@ async def _begin(
     if await auth.handshake_start_limited(request, settings):
         return await _notice(request, "Too many attempts", TOO_MANY_STARTS, status=429)
     if not settings.simkl_login_configured:
-        return await _notice(request, "Not available", NOT_CONFIGURED, status=503)
+        return await _notice(request, "Not available", NOT_CONFIGURED, status=provider_login.SERVER_SIDE_FAILURE)
     # PKCE is mandatory under Simkl's v2 authorization — see app/auth/simkl.py's
     # docstring. The verifier is stored on THIS handshake row and never leaves
     # the server; only the challenge derived from it goes to Simkl.
@@ -272,7 +272,7 @@ async def simkl_callback(request: Request):
     if not code:
         return await _handshake_refused(request)
     if not settings.simkl_login_configured:  # pragma: no cover — cleared mid-flow
-        return await _notice(request, "Not available", NOT_CONFIGURED, status=503)
+        return await _notice(request, "Not available", NOT_CONFIGURED, status=provider_login.SERVER_SIDE_FAILURE)
 
     # The verifier for THIS handshake, and only this one — read off the row
     # consume_handshake just claimed, never regenerated or reused across rows.
@@ -289,7 +289,7 @@ async def simkl_callback(request: Request):
         # Deliberately vague to the visitor and specific in the log: the
         # exception text can carry the request URL, and that carries the code.
         logger.warning("Simkl authorization exchange failed: %s", type(exc).__name__)
-        return await _notice(request, "Sign-in failed", UPSTREAM_FAILED, status=502)
+        return await _notice(request, "Sign-in failed", UPSTREAM_FAILED, status=provider_login.SERVER_SIDE_FAILURE)
 
     # THE SCOPE CHECK, BEFORE ANYTHING IS STORED. See this module's docstring:
     # a token this app cannot use to write later must be refused now, while
@@ -311,7 +311,7 @@ async def simkl_callback(request: Request):
         )
     except simkl_auth.AccountLookupError as exc:
         logger.warning("Simkl authorization exchange failed: %s", type(exc).__name__)
-        return await _notice(request, "Sign-in failed", UPSTREAM_FAILED, status=502)
+        return await _notice(request, "Sign-in failed", UPSTREAM_FAILED, status=provider_login.SERVER_SIDE_FAILURE)
 
     identity = auth.ProviderIdentity(
         provider=PROVIDER,
