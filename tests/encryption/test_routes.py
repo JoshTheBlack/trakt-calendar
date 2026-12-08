@@ -134,7 +134,7 @@ class EncryptionRouteTestCase(unittest.TestCase):
 
         # The ordinary admin API is refused while unhealthy.
         gated = self.client.get("/settings/fragments/panel")
-        self.assertEqual(gated.status_code, 503)
+        self.assertEqual(gated.status_code, 500)
         self.assertEqual(gated.json()["reason"], "key_mismatch")
 
     def test_the_login_page_still_renders_under_a_wrong_key(self):

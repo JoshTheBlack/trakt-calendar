@@ -491,7 +491,11 @@ def _install_key_mismatch_gate(app: FastAPI) -> None:
         # under a key the current one cannot open — so once that state is derived at
         # startup, every request but the recovery ones is steered here instead of
         # letting each load 500 in turn. A browser is redirected to the screen; a
-        # script gets a status it can act on.
+        # script gets a status it can act on — 500, NEVER 503, though 503 names
+        # the state more exactly: a reverse proxy in front of the app may replace
+        # every 502/503/504 with its own "service unavailable" page (Traefik's
+        # `errors` middleware does), and the JSON below saying what is wrong and
+        # where it is fixed would never reach the script that shows it.
         if encryption_flow.health() != encryption_flow.KEY_MISMATCH:
             return await call_next(request)
         path = request.url.path
@@ -501,7 +505,7 @@ def _install_key_mismatch_gate(app: FastAPI) -> None:
             from .auth.encryption_routes import RECOVERY_PATH
             return RedirectResponse(RECOVERY_PATH, status_code=303)
         return _deny(
-            503, "key_mismatch",
+            500, "key_mismatch",
             "The encryption key does not match the stored secrets. An administrator "
             "must resolve this from the recovery screen.",
         )
