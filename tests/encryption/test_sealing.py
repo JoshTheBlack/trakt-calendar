@@ -133,14 +133,19 @@ class IdentityTokenSealingTests(unittest.IsolatedAsyncioTestCase):
         with _KeyEnv(KEY):
             self.assertEqual(await trakt_routes.access_token_for_user(user_id), "acc-token")
 
-    async def test_sealed_token_with_wrong_key_fails_loud(self):
+    async def test_sealed_token_no_configured_key_opens_reads_as_no_token(self):
+        # A wholly wrong key is the canary's to refuse at start (the recovery
+        # gate); a reader past it treats a token no configured key opens as no
+        # token, never sending ciphertext and never writing over it.
         with _KeyEnv(KEY):
-            user_id, _ = await self._make_identity()
+            user_id, identity_id = await self._make_identity()
+            before = await self._raw(identity_id, "access_token")
         with _KeyEnv(OTHER_KEY):
+            self.assertIsNone(await trakt_routes.access_token_for_user(user_id))
+            self.assertIsNone(await trakt_routes.stored_access_token(user_id))
             with self.assertRaises(secrets_box.SealedButWrongKey):
-                await trakt_routes.access_token_for_user(user_id)
-            with self.assertRaises(secrets_box.SealedButWrongKey):
-                await trakt_routes.stored_access_token(user_id)
+                secrets_box.open_(before)
+        self.assertEqual(await self._raw(identity_id, "access_token"), before)
 
 
 class AppSecretSealingTests(unittest.TestCase):
@@ -198,12 +203,13 @@ class AppSecretSealingTests(unittest.TestCase):
         with _KeyEnv(None):
             self.assertEqual(load_settings().sonarr_api_key, "")
 
-    def test_sealed_secret_with_wrong_key_fails_loud_on_load(self):
+    def test_sealed_secret_no_configured_key_opens_reads_as_unset_on_load(self):
         with _KeyEnv(KEY):
             save_settings(Settings(sonarr_api_key="sonarr-secret"))
+            before = self._raw_secret("sonarr_api_key")
         with _KeyEnv(OTHER_KEY):
-            with self.assertRaises(secrets_box.SealedButWrongKey):
-                load_settings()
+            self.assertEqual(load_settings().sonarr_api_key, "")
+        self.assertEqual(self._raw_secret("sonarr_api_key"), before)
 
     def test_automatic_file_reduction_never_blanks_a_sealed_secret(self):
         """The read-only-degradation guard: with the key missing, a hand-edit that

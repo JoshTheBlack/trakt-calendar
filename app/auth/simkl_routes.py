@@ -278,7 +278,7 @@ async def simkl_callback(request: Request):
     # consume_handshake just claimed, never regenerated or reused across rows.
     # Sealed at rest like every other stored secret; opened here, at the point
     # of use.
-    verifier = secrets_box.open_(handshake["pkce_verifier"]) or ""
+    verifier = secrets_box.readable(handshake["pkce_verifier"]) or ""
 
     try:
         token = await simkl_auth.exchange_code(
@@ -418,8 +418,9 @@ async def access_token_for_user(user_id: int, settings: Settings | None = None) 
     # With no key set they pass through unchanged; a sealed value whose key is
     # missing opens to None, so the row degrades to "no usable token" (fail open)
     # and — because the refresh guard below then short-circuits — nothing is
-    # written back over the intact ciphertext. A wrong key raises out of open_().
-    access_token = secrets_box.open_(row["access_token"])
+    # written back over the intact ciphertext. A value no configured key opens
+    # reads the same way (`secrets_box.readable`).
+    access_token = secrets_box.readable(row["access_token"])
     if not _is_v2_token(access_token):
         return None
     expires_at = row["token_expires_at"]
@@ -430,7 +431,7 @@ async def access_token_for_user(user_id: int, settings: Settings | None = None) 
     # needs a much bigger absolute margin to stay meaningfully "proactive".
     if not expires_at or time.time() < int(expires_at) - 86400:
         return access_token
-    refresh_token = secrets_box.open_(row["refresh_token"])
+    refresh_token = secrets_box.readable(row["refresh_token"])
     if not (refresh_token and cfg.simkl_client_id and cfg.simkl_client_secret):
         return access_token
     if not await auth.claim_identity_refresh(int(row["id"])):
@@ -469,7 +470,7 @@ async def stored_access_token(user_id: int) -> str | None:
         "SELECT access_token FROM linked_identities WHERE user_id = ? AND provider = ?",
         (user_id, PROVIDER),
     )
-    token = secrets_box.open_(row["access_token"]) if row else None
+    token = secrets_box.readable(row["access_token"]) if row else None
     return token or None
 
 

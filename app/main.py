@@ -108,8 +108,9 @@ async def _warn_on_key_state(health: str) -> None:
     if health == encryption_flow.KEY_MISMATCH:
         logger.error(
             "ENCRYPTION_KEY does not match the stored secrets — the app is gated to the "
-            "admin recovery screen. Restore the original key to get everything back, or "
-            "run the recovery reset to discard the unrecoverable values.",
+            "admin recovery screen. If you just changed ENCRYPTION_KEY, add the old key as "
+            "ENCRYPTION_KEY_PREVIOUS and restart: nothing has been lost. Otherwise restore "
+            "the original key, or run the recovery reset to discard the unrecoverable values.",
         )
         return
     if health == encryption_flow.KEY_MISSING:
@@ -284,6 +285,11 @@ async def lifespan(_app: FastAPI):
     # And loudest of the three: an instance running on a faked date must say so
     # every single time it boots, because nothing else about it looks unusual.
     clock.warn_if_overridden()
+    # The keys first, and outside the broad catch below: a malformed ENCRYPTION_KEY
+    # or ENCRYPTION_KEY_PREVIOUS, or previous keys with no current one, raises
+    # InvalidKeyError here and the app does not start, rather than running on until
+    # the first secret it seals or opens.
+    secrets_box.is_enabled()
     # Turn encryption on non-interactively when the escape-hatch env var is set with
     # a valid key, then derive the key-health once so the request gate can steer an
     # administrator to recovery on a wrong key BEFORE any ordinary load hits a sealed

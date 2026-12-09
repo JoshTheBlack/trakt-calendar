@@ -1102,8 +1102,10 @@ def _assemble_settings(conn, open_secrets: bool,
     # Settings fields and knows nothing about sealing. A sealed value with no key
     # opens to None: drop it so the field reads as UNSET rather than shipping
     # `enc:v1:...` to a provider — the ciphertext stays intact in the row and comes
-    # back when the key is restored. A wrong key raises out of open_() (fail loud),
-    # which is deliberately not caught here. `degraded` records that a sealed value
+    # back when the key is restored. A value NO CONFIGURED key opens reads as unset
+    # too (`secrets_box.readable`): a wholly wrong key is the canary's to refuse at
+    # start, and one stray value a rotation left behind must not take every page
+    # down with it, since every request loads these. `degraded` records that a sealed value
     # could not be read, so the automatic file-reduction below is skipped: rewriting
     # secrets while a real value reads as blank would overwrite it for good.
     secrets: dict[str, str] = {}
@@ -1111,7 +1113,7 @@ def _assemble_settings(conn, open_secrets: bool,
     for name, stored in stored_secrets.items():
         if name in OPERATOR_SECRETS_NOT_LOADED or name in VIEWER_FIELDS:
             continue
-        plain = secrets_box.open_(stored)
+        plain = secrets_box.readable(stored)
         if plain is None:
             if stored.startswith(secrets_box.PREFIX):
                 degraded = True

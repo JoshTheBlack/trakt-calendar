@@ -46,13 +46,13 @@ from fastapi.responses import FileResponse, RedirectResponse, Response
 # `auth` is the package this module lives in, reached through the parent so the
 # routes read the public surface app/auth/__init__.py exposes rather than
 # knowing which submodule each name is defined in.
-from .. import auth, authz, chrome, clock, db, providers, route_params, secrets_box
+from .. import auth, authz, chrome, clock, db, providers, route_params
 from ..config import Settings, load_settings, save_settings
 from ..media import user_images
 from ..templating import templates
 # Bound as `trakt_auth` because inside app/auth/ a bare `trakt` would read as the
 # Trakt SOURCE (app/providers/trakt/); this is the login flow.
-from . import passkeys, provider_avatars, revocation, second_press, unlink_consequences
+from . import encryption_flow, passkeys, provider_avatars, revocation, second_press, unlink_consequences
 from . import trakt as trakt_auth
 from .levels import AuthLevel
 
@@ -452,28 +452,24 @@ async def register(request: Request):
 
 async def _settings_even_if_sealed() -> tuple[Settings, bool]:
     """Settings for a page that has to render while the at-rest key may be wrong,
-    and whether it is. `open_secrets=False` on the second attempt, so the fields
-    that come from app_secrets read as unset rather than raising.
+    and whether it is.
 
     THE ONE PAGE THAT MUST NOT 500 ON A KEY MISMATCH IS THIS ONE. Every other route
     is steered to the recovery screen by authz.key_mismatch_gate, and /login is
     deliberately exempt so an administrator whose session has lapsed can get back in
     and fix it — but the recovery screen sends a signed-out viewer here, so a /login
-    that cannot render is a closed loop with no way into the instance at all.
-    Loading secrets is the only part of the page that can fail that way: the sign-in
-    form itself needs the globals and the recovery fields and never a credential.
+    that cannot render is a closed loop with no way into the instance at all. It
+    cannot fail that way: a stored secret no configured key opens reads as unset
+    (`secrets_box.readable`), so every credential the page asks about reads as
+    never set, and the sign-in form needs the globals and the recovery fields alone.
 
-    Not conditioned on encryption_flow.health(), which is what the gate asks. That
-    would be a second copy of the condition, in a route, that has to stay in step
-    with the middleware's — and the direct question here is simply whether the
-    secrets could be opened.
+    WHETHER THE KEY IS WRONG is the canary's answer, `encryption_flow.health()`,
+    the very function the gate asks — one answer, never a route's own copy of the
+    condition. A secret reading as unset cannot say it: a missing key and one stray
+    value a rotation left behind read the same way, and neither is a mismatch.
     """
-    try:
-        return await load_settings(), False
-    except secrets_box.SealedButWrongKey:
-        # Deliberately not logged: the gate already reports this state at startup
-        # and the page is about to say so in the one place a person will see it.
-        return await load_settings(open_secrets=False), True
+    mismatch = encryption_flow.health() == encryption_flow.KEY_MISMATCH
+    return await load_settings(), mismatch
 
 
 @guard.get("/login", AuthLevel.PUBLIC)

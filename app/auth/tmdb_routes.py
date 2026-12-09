@@ -254,7 +254,7 @@ async def grant_for_user(user_id: int) -> Grant | None:
     row = await db.fetch_one(
         "SELECT provider_user_id, access_token FROM linked_identities "
         "WHERE user_id = ? AND provider = ?", (user_id, PROVIDER))
-    token = secrets_box.open_(row["access_token"]) if row else None
+    token = secrets_box.readable(row["access_token"]) if row else None
     if not token:
         return None
     return Grant(token, str(row["provider_user_id"]))

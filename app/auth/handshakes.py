@@ -100,7 +100,7 @@ def held_on_handshake(row) -> str | None:
     """The value `hold_on_handshake` kept (or a PKCE verifier `create_handshake`
     stored), opened at the point it is used, from a row the callback has just
     CONSUMED — so it is read exactly once."""
-    return secrets_box.open_(row["pkce_verifier"]) or None
+    return secrets_box.readable(row["pkce_verifier"]) or None
 
 
 def _check_handshake_row(row, *, provider: str, session_id: str | None, ts: int) -> None:

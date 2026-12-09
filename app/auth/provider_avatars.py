@@ -185,9 +185,9 @@ async def current_url(user_id: int, provider: str) -> str | None:
     for row in await identities.list_identities(user_id):
         if row["provider"] != provider:
             continue
-        # Sealed at rest. `open_` returns None when the at-rest key is missing,
+        # Sealed at rest. `readable` returns None when no configured key opens it,
         # which is the same answer as "no token" here: no picture, no refusal.
-        token = secrets_box.open_(row["access_token"])
+        token = secrets_box.readable(row["access_token"])
         if not token:
             return None
         settings = await load_settings()

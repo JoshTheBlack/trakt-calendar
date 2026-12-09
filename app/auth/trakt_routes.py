@@ -439,7 +439,7 @@ async def stored_access_token(user_id: int) -> str | None:
     )
     # Opened at this point of use — the row stores it sealed — so the revoke call
     # posts the real token to Trakt rather than `enc:v1:...`.
-    token = secrets_box.open_(row["access_token"]) if row else None
+    token = secrets_box.readable(row["access_token"]) if row else None
     return token or None
 
 
@@ -602,12 +602,13 @@ async def access_token_for_user(user_id: int, settings: Settings | None = None) 
     # With no key set they pass through unchanged; a sealed value whose key is
     # missing opens to None, so the row degrades to "no usable token" (fail open)
     # and — because the refresh guard below then short-circuits — nothing is
-    # written back over the intact ciphertext. A wrong key raises out of open_().
-    access_token = secrets_box.open_(row["access_token"])
+    # written back over the intact ciphertext. A value no configured key opens
+    # reads the same way (`secrets_box.readable`).
+    access_token = secrets_box.readable(row["access_token"])
     expires_at = row["token_expires_at"]
     if not expires_at or time.time() < int(expires_at) - 60:
         return access_token
-    refresh_token = secrets_box.open_(row["refresh_token"])
+    refresh_token = secrets_box.readable(row["refresh_token"])
     if not (refresh_token and cfg.trakt_client_id and cfg.trakt_client_secret):
         return access_token
     if not await auth.claim_identity_refresh(int(row["id"])):
