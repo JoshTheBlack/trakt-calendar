@@ -108,6 +108,12 @@ async def maybe_refresh_trakt_token() -> None:
         return
     if not settings.trakt_token_expires_at or time.time() < settings.trakt_token_expires_at:
         return
+    if "trakt_access_token" in await config.unopenable_secrets():
+        # The access token is stored but no configured key opens it (so it loaded
+        # as blank): renewing would write the new pair over that ciphertext, and a
+        # background tick is nobody's decision. "Authorize with Trakt", or the
+        # panel's own refresh button, is the explicit act that replaces it.
+        return
     try:
         token = await trakt_auth.refresh_access_token(
             settings.trakt_client_id, settings.trakt_client_secret, settings.trakt_refresh_token,
@@ -349,12 +355,12 @@ async def save_settings_form(request: Request):
         return _notice(request, _KEY_UNHEALTHY, recovery=True)
     if "cookie_secure" in data and (error := _cookie_secure_error(settings, request)):
         return _notice(request, error)
-    # The one save path allowed to remove a credential. apply_form has already
-    # resolved what the administrator meant — an empty field keeps the stored
-    # value, a ticked clear empties it — so a blank secret on this object is a
-    # decision rather than a gap, which is what save_settings otherwise
-    # (correctly) refuses to assume.
-    await save_settings(settings, clear_unset_secrets=True)
+    # The one save path allowed to remove a credential, and only the ones the
+    # administrator ticked a clear box for (`config.form_clears`). NOT every
+    # blank field: a credential no configured key opens loads as blank
+    # (`secrets_box.readable`), so a blank here can be a value nobody touched,
+    # and a Save of any other setting deleted it for good.
+    await save_settings(settings, cleared=config.form_clears(data))
     # Re-check Sonarr/Radarr/Seerr immediately so buttons reflect the new config
     # right away, and invalidate the library cache so the next fetch re-pulls with
     # the new credentials rather than serving the stale cache until it expires.

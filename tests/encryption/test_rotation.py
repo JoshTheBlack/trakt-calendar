@@ -424,6 +424,55 @@ class StartupTests(RotationTestCase):
                     pass
 
 
+class NoRenewalWritesOverAValueNoKeyOpensTests(RotationTestCase):
+    """A Trakt renewal writes the new pair over the stored one. Where the access
+    token is stored but no configured key opens it, an automatic renewal — a
+    request's expiry check, the heartbeat's tick — is nobody's decision, so it
+    leaves the row byte for byte and asks Trakt nothing."""
+
+    RENEWED = {"access_token": "renewed-access", "refresh_token": "renewed-refresh",
+               "created_at": 0, "expires_in": 7776000}
+
+    def stray(self) -> str:
+        with keys(STRANGER):
+            return secrets_box.seal("an access token sealed under a key nobody configured")
+
+    def test_a_linked_account_due_a_renewal_is_left_as_it_is(self):
+        from app.auth import trakt_routes
+        self.seal_everything_under(NEW)
+        stray = self.stray()
+        run(db.execute("UPDATE linked_identities SET access_token = ?, token_expires_at = 1 "
+                       "WHERE id = ?", (stray, self.identity_id)))
+        owner = run(db.fetch_value("SELECT user_id FROM linked_identities WHERE id = ?",
+                                   (self.identity_id,)))
+        with keys(NEW):
+            save_settings(Settings(trakt_client_id="cid", trakt_client_secret="csecret"))
+            with mock.patch("app.auth.trakt.refresh_access_token",
+                            mock.AsyncMock(return_value=self.RENEWED)) as renew:
+                self.assertIsNone(run(trakt_routes.access_token_for_user(owner)))
+            renew.assert_not_called()
+        self.assertEqual(run(db.fetch_value(
+            "SELECT access_token FROM linked_identities WHERE id = ?", (self.identity_id,))), stray)
+
+    def test_the_heartbeat_leaves_the_app_wide_token_as_it_is(self):
+        from app import settings_routes
+        with keys(NEW):
+            save_settings(Settings(trakt_client_id="cid", trakt_client_secret="csecret",
+                                   trakt_access_token="access", trakt_refresh_token="refresh",
+                                   trakt_token_expires_at=1))
+        stray = self.stray()
+        run(db.execute("UPDATE app_secrets SET value = ? WHERE name = 'trakt_access_token'",
+                       (stray,)))
+        with keys(NEW):
+            self.assertFalse(encryption_flow.secret_writes_blocked())
+            with mock.patch("app.auth.trakt.refresh_access_token",
+                            mock.AsyncMock(return_value=self.RENEWED)) as renew:
+                run(settings_routes.maybe_refresh_trakt_token())
+            renew.assert_not_called()
+        self.assertEqual(run(db.fetch_value(
+            "SELECT value FROM app_secrets WHERE name = 'trakt_access_token'")), stray)
+
+
 class DerivedKeyTests(RotationTestCase):
     """A rotation honours no token signed under a key derived from the old key:
     the rotation is usually made because that key may have been seen."""

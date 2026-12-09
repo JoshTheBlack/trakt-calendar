@@ -608,6 +608,12 @@ async def access_token_for_user(user_id: int, settings: Settings | None = None) 
     expires_at = row["token_expires_at"]
     if not expires_at or time.time() < int(expires_at) - 60:
         return access_token
+    if access_token is None and row["access_token"]:
+        # STORED, AND NO CONFIGURED KEY OPENS IT: a renewal would write the new
+        # pair over that ciphertext, and nobody asked for it to go — this runs
+        # behind whatever request needed a token. Linking the account again is
+        # the explicit act that replaces it.
+        return None
     refresh_token = secrets_box.readable(row["refresh_token"])
     if not (refresh_token and cfg.trakt_client_id and cfg.trakt_client_secret):
         return access_token

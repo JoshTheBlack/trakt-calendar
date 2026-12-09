@@ -391,7 +391,11 @@ degrades. A WRONG KEY IS THE CANARY'S TO REFUSE, ONCE, AT START (the recovery
 gate); past a healthy canary a reader asks `secrets_box.readable`, which reads a
 value no configured key opens as unset too — one such value raising on the
 settings load was a 500 on every page — and only the canary and a caller that
-must tell the two apart asks the loud `open_`. EVERY COLUMN HOLDING ONE IS DECLARED in `app/auth/sealed_stores.py`'s
+must tell the two apart asks the loud `open_`. SO A BLANK IS NO EVIDENCE: such a
+value is deleted only by its ticked clear box (`config.form_clears`, the admin
+Save's `cleared=`; `clear_unset_secrets` skips it), and no automatic Trakt renewal
+writes over one (`trakt_routes.access_token_for_user`, `maybe_refresh_trakt_token`).
+EVERY COLUMN HOLDING ONE IS DECLARED in `app/auth/sealed_stores.py`'s
 `STORES`, the one list the seal-in-place backfill, the lost-key reset and the key
 rotation's re-seal all walk — `tests/encryption/test_sealed_stores.py` fails on a
 sealed value in an undeclared column and on a module calling `secrets_box.seal`

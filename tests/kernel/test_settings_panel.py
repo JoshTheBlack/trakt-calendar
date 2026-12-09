@@ -381,6 +381,50 @@ class NoStoredSecretIsDrawnTests(PanelTestCase):
                     self.assert_no_secret(text)
 
 
+class AValueNoKeyOpensSurvivesASaveTests(PanelTestCase):
+    """A credential sealed under a key no longer configured loads as blank
+    (`secrets_box.readable`) while the canary is healthy, so a blank field on the
+    saved Settings is no evidence that anybody emptied it. Only its ticked clear
+    box removes it; any other save leaves the ciphertext byte for byte."""
+
+    def setUp(self):
+        super().setUp()
+        _set_key(Fernet.generate_key().decode())   # the key it was sealed under
+        save_settings(dataclasses.replace(load_settings(), sonarr_api_key="sealed-under-a-gone-key"))
+        self.stray = self.stored()
+        self.assertTrue(self.stray.startswith(secrets_box.PREFIX))
+        _set_key(Fernet.generate_key().decode())   # a different key; nothing gates writes
+        self.assertFalse(encryption_flow.secret_writes_blocked())
+        self.assertEqual(load_settings().sonarr_api_key, "")
+
+    def stored(self) -> str | None:
+        return asyncio.run(db.fetch_value(
+            "SELECT value FROM app_secrets WHERE name = 'sonarr_api_key'"))
+
+    def test_a_save_clearing_every_blank_field_keeps_it(self):
+        settings = config.apply_form(load_settings(), {})
+        save_settings(settings, clear_unset_secrets=True)
+        self.assertEqual(self.stored(), self.stray)
+
+    def test_a_named_clear_still_removes_it(self):
+        save_settings(config.apply_form(load_settings(), {}), cleared={"sonarr_api_key"})
+        self.assertIsNone(self.stored())
+
+    def test_the_admin_save_of_another_setting_keeps_it(self):
+        self.assertEqual(self.save(endpoint="shows/new").status_code, 204)
+        self.assertEqual(self.stored(), self.stray)
+
+    def test_the_admin_save_with_its_clear_box_ticked_removes_it(self):
+        response = self.save(**{config.clear_field("sonarr_api_key"): "1"})
+        self.assertEqual(response.status_code, 204)
+        self.assertIsNone(self.stored())
+
+    def test_a_value_typed_over_it_replaces_it(self):
+        self.assertEqual(self.save(sonarr_api_key="typed-anew").status_code, 204)
+        self.assertNotEqual(self.stored(), self.stray)
+        self.assertEqual(load_settings().sonarr_api_key, "typed-anew")
+
+
 # ---------------------------------------------------------------------------
 # refusals
 # ---------------------------------------------------------------------------

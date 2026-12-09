@@ -224,11 +224,11 @@ def load_settings(open_secrets: bool = True, *, apply_env_override: bool = True)
         config.load_settings(open_secrets, apply_env_override=apply_env_override))
 
 
-def save_settings(settings, *, clear_unset_secrets: bool = False) -> None:
+def save_settings(settings, *, clear_unset_secrets: bool = False, cleared=()) -> None:
     """`app.config.save_settings`, for a test that is not itself a coroutine."""
     from app import config
-    run_coroutine(config.save_settings(settings,
-                                               clear_unset_secrets=clear_unset_secrets))
+    run_coroutine(config.save_settings(settings, clear_unset_secrets=clear_unset_secrets,
+                                       cleared=cleared))
 
 
 @contextlib.contextmanager

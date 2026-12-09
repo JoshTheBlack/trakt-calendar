@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import re
+from collections.abc import Collection
 from dataclasses import asdict, dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -880,15 +881,16 @@ def apply_form(current: Settings, form: dict) -> Settings:
     `Settings.from_dict` normalizes it (a trailing slash) before it is used.
     """
     declared = _scalar_field_types()
+    cleared = form_clears(form)
     update: dict[str, object] = {}
     for name, spec in Settings.__dataclass_fields__.items():  # type: ignore[attr-defined]
         if name in SECRET_FIELDS:
-            typed = route_params.last_value(form.get(name))
-            if isinstance(typed, str) and typed.strip():
+            typed = _typed_secret(form, name)
+            if typed is not None:
                 if error := _typed_secret_error(name, typed):
                     raise SettingsFormError(error)
                 update[name] = typed
-            elif route_params.ticked(form.get(clear_field(name))):
+            elif name in cleared:
                 update[name] = None
             continue
         if name not in form:
@@ -912,6 +914,28 @@ def apply_form(current: Settings, form: dict) -> Settings:
         if error:
             raise SettingsFormError(error)
     return settings
+
+
+def form_clears(form: dict) -> frozenset[str]:
+    """The credentials a submitted Settings form DELIBERATELY removes: each whose
+    `clear:` box is ticked and whose field holds nothing typed (a typed value
+    replaces the credential, so it wins over the box).
+
+    The one answer to "did the administrator ask for this to go", read by
+    `apply_form` and handed to `save_settings(cleared=...)` by the admin Save,
+    because a blank field on the Settings that apply_form returns cannot say
+    it: a credential no configured key opens LOADS as blank too
+    (`secrets_box.readable`), and deleting every blank one on a Save wiped such
+    a value on any save at all, even one that touched no credential."""
+    return frozenset(
+        name for name in SECRET_FIELDS
+        if _typed_secret(form, name) is None
+        and route_params.ticked(form.get(clear_field(name))))
+
+
+def _typed_secret(form: dict, name: str) -> str | None:
+    typed = route_params.last_value(form.get(name))
+    return typed if isinstance(typed, str) and typed.strip() else None
 
 
 # A credential whose SHAPE says it is the wrong one, refused with a sentence
@@ -1138,23 +1162,33 @@ def _assemble_settings(conn, open_secrets: bool,
     return settings, file_has_db_owned_keys and not degraded
 
 
-async def save_settings(settings: Settings, *, clear_unset_secrets: bool = False) -> None:
+async def save_settings(settings: Settings, *, clear_unset_secrets: bool = False,
+                        cleared: Collection[str] = ()) -> None:
     """Persist to the three homes: the globals JSON to app_settings, each set
     secret to app_secrets, and the two recovery fields to settings.json. The
     Settings dataclass API is unchanged; only the destinations moved.
 
-    A BLANK SECRET IS LEFT ALONE UNLESS `clear_unset_secrets` SAYS OTHERWISE.
+    A BLANK SECRET IS LEFT ALONE UNLESS THE CALLER SAYS OTHERWISE.
     A Settings object cannot tell "the operator emptied this field" apart from
     "this value was never loaded" — both read as "" — and the two want opposite
     outcomes. Deleting by default made the second one destructive: any caller
     holding a partially-populated Settings (load_settings(open_secrets=False), or
     one assembled over a hand-edited settings.json) silently removed every
     credential the instance had, with nothing left to restore them from.
-    So the deleting behaviour is opt-in, and only a path that has genuinely
-    resolved the operator's intent asks for it — settings_routes' save, where
-    config.apply_update has already turned "omitted" into keep and an explicit
-    null into clear. Deleting a row that is not there is a no-op, so an
-    intentional clear still leaves nothing behind.
+    So deleting is opt-in, in two strengths:
+
+      `cleared`              the names somebody DELIBERATELY removed — the admin
+                             Save hands over `form_clears`, its ticked boxes —
+                             and each one's row goes, whatever it held.
+      `clear_unset_secrets`  every blank field's row goes, EXCEPT a value no
+                             configured key opens: that one loads as blank
+                             (`secrets_box.readable`) without anybody having
+                             emptied it, so a blank field is no evidence about
+                             it, and only `cleared` may remove it. A setup path
+                             that builds the whole object itself uses this.
+
+    Deleting a row that is not there is a no-op, so an intentional clear still
+    leaves nothing behind.
 
     THROUGH db.transaction, ON A WORKER THREAD, like every other write: it used to
     take the write lock on whichever thread asked — the event loop — so while
@@ -1165,7 +1199,8 @@ async def save_settings(settings: Settings, *, clear_unset_secrets: bool = False
     from . import db  # local import: db imports this module, so the cycle is broken here
 
     recovery = await db.transaction(
-        lambda conn: write_settings(conn, settings, clear_unset_secrets=clear_unset_secrets))
+        lambda conn: write_settings(conn, settings, clear_unset_secrets=clear_unset_secrets,
+                                    cleared=cleared))
     # File last, and only once the DB write is durable: the DB is the source of
     # truth for globals and secrets, so a crash between the two must leave the DB
     # correct and merely the tiny recovery file stale — never a secret stranded in
@@ -1173,9 +1208,11 @@ async def save_settings(settings: Settings, *, clear_unset_secrets: bool = False
     await anyio.to_thread.run_sync(_write_settings_file, recovery)
 
 
-def write_settings(conn, settings: Settings, *, clear_unset_secrets: bool = False) -> dict:
+def write_settings(conn, settings: Settings, *, clear_unset_secrets: bool = False,
+                   cleared: Collection[str] = ()) -> dict:
     """`save_settings`' database half — the globals and the secrets — inside the
-    caller's transaction (`save_settings` says what `clear_unset_secrets` means).
+    caller's transaction (`save_settings` says what `clear_unset_secrets` and
+    `cleared` mean).
     Returns the recovery fields, for settings.json: the caller writes the file
     once its transaction has committed, since only it knows that it will."""
     from .auth import encryption_flow  # local: encryption_flow -> config would cycle
@@ -1201,6 +1238,9 @@ def write_settings(conn, settings: Settings, *, clear_unset_secrets: bool = Fals
     )
     if not write_secrets:
         return recovery
+    # Read only where a blanket clear could delete: which stored rows no
+    # configured key opens, the ones a blank field says nothing about.
+    unopenable = _unopenable_secrets(conn) if clear_unset_secrets else frozenset()
     for name, value in secrets.items():
         if value:
             # Sealed before it lands in the row when a key is configured, and
@@ -1211,10 +1251,28 @@ def write_settings(conn, settings: Settings, *, clear_unset_secrets: bool = Fals
                 "ON CONFLICT(name) DO UPDATE SET value = excluded.value",
                 (name, secrets_box.seal(value)),
             )
-        elif clear_unset_secrets:
+        elif name in cleared or (clear_unset_secrets and name not in unopenable):
             # An unset secret is absence of a row, so `secrets_set` and storage
             # agree and a cleared credential leaves nothing behind.
             conn.execute("DELETE FROM app_secrets WHERE name = ?", (name,))
-        # Otherwise the stored row stands: see the docstring — a blank field
-        # on this object is not evidence that anybody asked for it to go.
+        # Otherwise the stored row stands, byte for byte: see the docstring — a
+        # blank field on this object is not evidence that anybody asked for it
+        # to go.
     return recovery
+
+
+async def unopenable_secrets() -> frozenset[str]:
+    """The names of the stored secrets no configured key opens — each of which
+    loads as blank, so a caller about to write one of them over can tell a value
+    nobody has from one nobody can read."""
+    from . import db  # local import: db imports this module, so the cycle is broken here
+
+    return await db.run(_unopenable_secrets)
+
+
+def _unopenable_secrets(conn) -> frozenset[str]:
+    """The app_secrets rows that are sealed and that no configured key opens."""
+    return frozenset(
+        row[0] for row in conn.execute("SELECT name, value FROM app_secrets")
+        if isinstance(row[1], str) and row[1].startswith(secrets_box.PREFIX)
+        and secrets_box.readable(row[1]) is None)
