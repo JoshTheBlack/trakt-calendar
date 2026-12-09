@@ -30,7 +30,7 @@ from fastapi.responses import RedirectResponse, Response
 # a route has no business knowing which submodule happens to define it.
 from .. import auth, authz, chrome, db, route_params, secrets_box
 from ..templating import templates
-from . import encryption_flow, secrets_backfill
+from . import encryption_flow, key_rotation, secrets_backfill
 from .levels import AuthLevel
 
 logger = logging.getLogger(__name__)
@@ -84,6 +84,15 @@ async def panel_state() -> dict:
         # set, never gets revisited.
         "needs_reseal": await secrets_backfill.unsealed_present(),
         "env_var": secrets_box.ENV_VAR,
+        "previous_env_var": secrets_box.PREVIOUS_ENV_VAR,
+        "generate_command": secrets_box.GENERATE_COMMAND,
+        # A key rotation's standing — counts and where, never a value. Read only
+        # while the keys open the canary: in the other states the panel says
+        # something more urgent, and the census could not tell them apart.
+        "rotating": secrets_box.rotating(),
+        "duplicates_ignored": secrets_box.duplicates_ignored(),
+        "census": (await key_rotation.census()
+                   if encryption_flow.health() == encryption_flow.HEALTHY else None),
     }
 
 
@@ -149,6 +158,35 @@ async def encryption_encrypt(request: Request):
     return await _panel(request)
 
 
+@guard.post("/admin/encryption/rotate", AuthLevel.ADMIN)
+async def encryption_rotate(request: Request):
+    """A new key to rotate to, revealed once with the swap to make.
+
+    THE SAME REVEAL AS TURNING ENCRYPTION ON: the key is in this answer and nowhere
+    else, and pressing again answers a different one. Nothing changes until the
+    operator moves the current key to ENCRYPTION_KEY_PREVIOUS, puts this one in
+    ENCRYPTION_KEY and restarts — key_rotation.py takes it from there. Offered only
+    while the secrets are encrypted and the key is healthy: a rotation away from a
+    key that does not open them would leave nothing able to. AND NOT WHILE ONE IS
+    UNDER WAY: the swap moves the current key into ENCRYPTION_KEY_PREVIOUS, and
+    made before every value has left the key already there, it would push out the
+    one key some of them still open under."""
+    await authz.json_body(request)
+    if (await encryption_flow.get_phase() != encryption_flow.PHASE_ENCRYPTED
+            or encryption_flow.health() != encryption_flow.HEALTHY):
+        return await _panel(request, error=(
+            "A key can be rotated only while the secrets are encrypted and the current key "
+            "opens them."))
+    if (await key_rotation.census()).needing_previous:
+        return await _panel(request, error=(
+            "Finish the rotation under way first: restart until nothing needs "
+            f"{secrets_box.PREVIOUS_ENV_VAR}, then rotate again."))
+    response = await _panel(request, reveal={"key": encryption_flow.generate_key(),
+                                             "rotation": True})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @guard.post("/admin/encryption/opt-out", AuthLevel.ADMIN)
 async def encryption_opt_out(request: Request):
     """Leave secrets in plaintext for now; the section re-offers it later."""
@@ -193,6 +231,7 @@ async def recovery_page(request: Request):
         "health": health,
         "key_missing": health == encryption_flow.KEY_MISSING,
         "env_var": secrets_box.ENV_VAR,
+        "previous_env_var": secrets_box.PREVIOUS_ENV_VAR,
         "confirm_phrase": RESET_CONFIRM_PHRASE,
     }
     return templates.TemplateResponse(request, "encryption_recovery.html", context)

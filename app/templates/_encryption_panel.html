@@ -21,7 +21,13 @@
 
    A GENERATED KEY IS DRAWN ONLY IN THE ANSWER THAT GENERATED IT
    (`encryption_reveal`), and nothing stores it, so no later answer can draw it
-   again. #}
+   again. A key for a ROTATION (`encryption_reveal.rotation`) is drawn the same
+   way with the swap to make instead of the first-time steps.
+
+   A ROTATION'S STANDING is `census` (app/auth/key_rotation.py): how many sealed
+   values still need a previous key, and how many no configured key opens, each
+   by where they are and never what they hold. "Can be removed" follows the first
+   count alone. #}
 {% import '_confirm.html' as confirm_box %}
 {% set state = encryption %}
 {% set env = state.env_var %}
@@ -57,7 +63,21 @@
     {% endif %}
 
     <div class="field">
-    {% if encryption_reveal %}
+    {% if encryption_reveal and encryption_reveal.rotation %}
+        <p class="hint"><strong>Save this key now — it is shown once and never again.</strong></p>
+        <div class="share-link-box">
+            <input type="text" id="encryptionKey" readonly value="{{ encryption_reveal.key }}"
+                   aria-label="The new encryption key">
+            <button type="button" class="btn-ghost small" data-copy="#encryptionKey">Copy</button>
+        </div>
+        <p class="hint">To rotate: move the current key from <code>{{ env }}</code> to
+            <code>{{ state.previous_env_var }}</code>, set this one as <code>{{ env }}</code>,
+            and restart. Every stored secret is re-sealed under the new key as the app starts;
+            this panel then says when <code>{{ state.previous_env_var }}</code> can be removed.
+            Keep the old key somewhere outside the app while any backup made before the
+            rotation is kept — restoring one needs it.</p>
+
+    {% elif encryption_reveal %}
         {% if encryption_reveal.key %}
         <p class="hint"><strong>Save this key now — it is shown once and never again.</strong>
             If you lose it, the encrypted secrets are unrecoverable.</p>
@@ -67,10 +87,9 @@
             <button type="button" class="btn-ghost small" data-copy="#encryptionKey">Copy</button>
         </div>
         {% else %}
-        {% set key_command = 'python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"' %}
         <p class="hint">Generate a key with:</p>
         <div class="share-link-box">
-            <input type="text" id="encryptionKeyCommand" readonly value="{{ key_command }}"
+            <input type="text" id="encryptionKeyCommand" readonly value="{{ state.generate_command }}"
                    aria-label="A command that generates a key">
             <button type="button" class="btn-ghost small" data-copy="#encryptionKeyCommand">Copy</button>
         </div>
@@ -89,7 +108,9 @@
             credentials or re-link while it is missing: that overwrites the encrypted values.</p>
         {% else %}
         <p class="hint">⚠️ The key in <code>{{ env }}</code> does not open the stored secrets.
-            Put the original key back and restart, or recover.</p>
+            If you just changed it, add the old key as <code>{{ state.previous_env_var }}</code>
+            and restart — nothing has been lost. Otherwise put the original key back and
+            restart, or recover.</p>
         {% endif %}
         <div class="auth-notice-actions">
             {# A real button rather than prose with a link in it: a bare <a> renders
@@ -106,6 +127,35 @@
 
     {% elif state.phase == 'encrypted' %}
         <p class="hint">🔒 Stored secrets are encrypted at rest.</p>
+        {% set census = state.census %}
+        {% if census and census.needing_previous %}
+        {% set n = census.needing_previous %}
+        <p class="hint">🔁 Rotating keys: {{ n }} sealed value{{ "s" if n != 1 }} still
+            need{{ "s" if n == 1 }} <code>{{ state.previous_env_var }}</code>.
+            {{ "It is" if n == 1 else "They are" }} re-sealed under <code>{{ env }}</code> as the app starts — restart to finish, and keep
+            <code>{{ state.previous_env_var }}</code> set until this reads 0.</p>
+        {% elif state.rotating %}
+        <p class="hint">✓ Nothing sealed still needs <code>{{ state.previous_env_var }}</code>:
+            it can be removed (then restart). Keep the old key somewhere outside the app
+            while any backup made before the rotation is kept — restoring one needs it.</p>
+        {% endif %}
+        {% if census and census.opened_by_none %}
+        {% set n = census.opened_by_none %}
+        <p class="hint">⚠️ {{ n }} sealed value{{ "s" if n != 1 }} open{{ "s" if n == 1 }} under no
+            configured key ({% for place, count in census.no_key_opens.items() %}{{ place }} ×{{ count }}{{ ", " if not loop.last }}{% endfor %}).
+            {{ "It is" if n == 1 else "They are" }} left untouched. If an older key turns up,
+            add it to <code>{{ state.previous_env_var }}</code> and restart.</p>
+        {% endif %}
+        {% if state.duplicates_ignored %}
+        <p class="hint">⚠️ <code>{{ state.previous_env_var }}</code> repeats
+            {{ state.duplicates_ignored }} key{{ "s" if state.duplicates_ignored != 1 }} already
+            configured; the repeats are ignored.</p>
+        {% endif %}
+        {# Not while a rotation is under way: its swap would push out of the previous
+           key's variable the one key some values still open under. #}
+        {% if state.health == 'healthy' and state.key_valid and not (census and census.needing_previous) %}
+        <div class="auth-notice-actions">{{ enc_action('rotate', 'Rotate the key…') }}</div>
+        {% endif %}
 
     {% elif state.key_valid %}
         {% if state.phase == 'opted_out' %}

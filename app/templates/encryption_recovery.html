@@ -57,6 +57,20 @@
 
     {% else %}
 
+    {# THE LIKELY MISTAKE COMES FIRST. A key rotated without the old one kept in
+       the previous-key variable lands exactly here, and the reset below is the
+       one thing on this page that turns that slip into loss — so the fix that
+       loses nothing is the first thing read. #}
+    <div class="recovery-door">
+      <h2>I just changed the key</h2>
+      <p>
+        If you just changed <code>{{ env_var }}</code>, add the old key as
+        <code>{{ previous_env_var }}</code> and restart. Nothing has been lost: the
+        app opens every secret with either key and re-seals them under the new one as
+        it starts.
+      </p>
+    </div>
+
     <div class="recovery-door">
       <h2>I still have the original key</h2>
       <p>
@@ -71,10 +85,10 @@
       <h2>The original key is lost</h2>
       <p>
         Only if the original key is truly gone. This <strong>permanently discards</strong>
-        every value the current key cannot open &mdash; you will re-enter the API keys
+        every value no configured key opens &mdash; you will re-enter the API keys
         in Settings, and each user will re-link Trakt. Accounts and their other data
-        are kept; only the unreadable tokens are cleared. Values that DO open under the
-        current key are left untouched.
+        are kept; only the unreadable tokens are cleared. Values that DO open under a
+        configured key are left untouched.
       </p>
       {# THE TYPED PHRASE IS A FIELD, and the route checks it — a prompt() asked
          the same question in a box the page could not style, and compared the
@@ -84,8 +98,8 @@
       <form class="recovery-confirm" hx-post="/admin/encryption/recovery/reset" hx-json-enc
             hx-boost="false" hx-target="find .auth-error" hx-swap="innerHTML"
             hx-disable="find button[type=submit]">
-        <label for="resetConfirm">This permanently discards every secret the current key
-          cannot open, and cannot be undone. Type <strong>{{ confirm_phrase }}</strong> to
+        <label for="resetConfirm">This permanently discards every secret no configured key
+          opens, and cannot be undone. Type <strong>{{ confirm_phrase }}</strong> to
           confirm.</label>
         <input type="text" id="resetConfirm" name="confirm" required autocomplete="off"
                spellcheck="false" placeholder="{{ confirm_phrase }}">

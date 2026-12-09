@@ -137,6 +137,19 @@ class EncryptionRouteTestCase(unittest.TestCase):
         self.assertEqual(gated.status_code, 500)
         self.assertEqual(gated.json()["reason"], "key_mismatch")
 
+    def test_the_recovery_page_offers_the_previous_key_before_the_reset(self):
+        """A key rotated without the old one kept lands here, and the reset is the
+        one thing on the page that turns that slip into loss — so the fix that loses
+        nothing is read first."""
+        self._onboard()
+        self._encrypt_under(KEY)
+        _set_key(OTHER_KEY)
+        asyncio.run(encryption_flow.refresh_health())
+        page = self.client.get(RECOVERY_PATH, headers=HTML).text
+        hint = page.index("I just changed the key")
+        self.assertIn(secrets_box.PREVIOUS_ENV_VAR, page[hint:hint + 400])
+        self.assertLess(hint, page.index("/admin/encryption/recovery/reset"))
+
     def test_the_login_page_still_renders_under_a_wrong_key(self):
         """The one page that must not 500 on a key mismatch. Everything else is
         steered to the recovery screen, /login is exempt so an administrator whose
