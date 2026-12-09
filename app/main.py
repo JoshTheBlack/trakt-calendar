@@ -41,6 +41,7 @@ from . import secrets_box
 from . import settings_routes
 from .auth import admin_routes
 from .auth import encryption_flow
+from .auth import key_rotation
 from .auth import encryption_routes
 from .auth import plex as plex_auth
 from .auth import plex_routes
@@ -305,6 +306,10 @@ async def lifespan(_app: FastAPI):
         logger.warning("Non-interactive encryption enable failed at startup", exc_info=True)
     health = await encryption_flow.refresh_health()
     await _warn_on_key_state(health)
+    # A rotation under way (ENCRYPTION_KEY_PREVIOUS set): every value a previous key
+    # sealed is re-sealed under the current one, once the canary has shown that the
+    # configured keys are the right ones. app/auth/key_rotation.py says why at start.
+    await key_rotation.reseal_at_startup()
     if health != encryption_flow.KEY_MISMATCH:
         await integrations_routes.refresh_integration_health()
     # The calendar's read workers, started now and warmed behind the start-up
