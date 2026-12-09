@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented here. Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
+## 🏷️ [1.3.2] - Unreleased
+
+### Added
+- 🔑 **`ENCRYPTION_KEY` can be rotated.** Put the new key in `ENCRYPTION_KEY` and the old one in the new `ENCRYPTION_KEY_PREVIOUS`, then restart. Every stored secret is re-sealed under the new key as the app starts, and Settings says when the old key can be removed. Settings can generate the new key. A stray secret that no configured key opens reads as unset, and Settings counts it, instead of breaking every page. See "Rotating `ENCRYPTION_KEY`" in the README.
+
+### Changed
+- ⛔ **A malformed `ENCRYPTION_KEY` now stops the app at start**, rather than at the first secret it reads or writes.
+- 🔐 **The recovery screen for a wrong key first suggests the likely slip** — a key changed without the old one kept as `ENCRYPTION_KEY_PREVIOUS` — before offering the reset.
+
 ## 🏷️ [1.3.1] - 2026-11-24
 
 ### ⚠️ Upgrading

@@ -484,6 +484,61 @@ You can opt out at either step and turn it on later from the same panel.
 Non-interactive deployments can set both `ENCRYPTION_KEY` and `ENCRYPT_SECRETS=1`; the app
 then seals everything at startup.
 
+### Rotating `ENCRYPTION_KEY`
+
+Rotate the key if you think it may have been seen, or whenever you choose. Nothing is lost
+and nobody has to re-link:
+
+1. **Back up the database first.** `app.db` runs in WAL mode, so copying the file out from under
+   a running app can miss recent writes or give an inconsistent copy. Use SQLite's online backup,
+   which takes a consistent copy while the app keeps running (Docker Compose, with the service
+   and volume from above):
+   ```bash
+   docker compose exec trakt-new-shows python -c "import sqlite3; s = sqlite3.connect('/data/app.db'); d = sqlite3.connect('/data/app-before-rotation.db'); s.backup(d); d.close(); s.close()"
+   ```
+   Without Docker, run the same `python -c` from the folder holding `data/`, with
+   `data/app.db` and `data/app-before-rotation.db`. Or stop the app and copy `app.db` together
+   with `app.db-wal` and `app.db-shm`. Either copy is sealed with the old key (below).
+2. **Get a new key.** In **⚙️ Settings**, the encryption panel's **Rotate the key…** shows one
+   once. Or run the same command as above.
+3. **Swap the keys and restart.** Move the current key from `ENCRYPTION_KEY` to
+   `ENCRYPTION_KEY_PREVIOUS`, put the new key in `ENCRYPTION_KEY`, and restart. Every stored
+   secret opens under either key, new secrets are sealed under the new one, and at start the
+   app re-seals everything the old key sealed. The log says how it went:
+   `Key rotation: nothing sealed still needs ENCRYPTION_KEY_PREVIOUS; it can be removed …`
+4. **Check, then remove the old key.** Once the panel (or the log) says nothing needs
+   `ENCRYPTION_KEY_PREVIOUS`, remove it and restart again.
+
+`ENCRYPTION_KEY_PREVIOUS` takes one key or several separated by commas. A key repeated there
+(or equal to `ENCRYPTION_KEY`) is ignored, with a warning. Setting it without `ENCRYPTION_KEY`
+stops the app at start: that is a new key forgotten halfway, and running would store new
+secrets unencrypted.
+
+**If you change `ENCRYPTION_KEY` and forget step 3's other half**, the app sends an
+administrator to the recovery screen. Add the old key as `ENCRYPTION_KEY_PREVIOUS` and
+restart; nothing has been lost. **Don't** run the reset there — that discards what the old
+key could still open.
+
+**A value no configured key opens is left exactly as it is**, and the panel counts it (for
+example `app_secrets.value ×1`). It doesn't block the rotation or the removal of the old key.
+If the key it was sealed under turns up, add it to `ENCRYPTION_KEY_PREVIOUS` and restart.
+
+**Backups made before the rotation are sealed with the old key.** Keep the old key somewhere
+outside the app's environment (a password manager or secrets store) until the oldest of those
+backups has aged out. To restore one, start with the current key as `ENCRYPTION_KEY` and the
+old one as `ENCRYPTION_KEY_PREVIOUS`; the start re-seals it, and you remove the old key as in
+step 4. Take every backup the way step 1 does.
+
+**A new key doesn't replace the credentials it protects.** If the database or a backup was
+exposed along with the key, the secrets in it were too: rotate them at each service (the Trakt
+and Simkl client secrets, the TMDB token, the Sonarr/Radarr/Seerr API keys) and have users
+re-link.
+
+Short-lived signed links the app hands out are made with a key derived from `ENCRYPTION_KEY`,
+and those made before the restart stop working. On purpose — honouring them would keep the old
+key useful to whoever saw it. Once, right after the restart: an Undo offered before it can't
+undo, a "press again to confirm" asks again, and a broken poster shows its placeholder.
+
 ### Setting `ENCRYPTION_KEY` for local (non-Docker) runs
 
 `python run.py` loads a `.env` file from the project root before anything reads the
@@ -522,7 +577,8 @@ app/
                      recovery fields in data/settings.json)
   db.py             SQLite connection policy + schema migrations (data/app.db)
   cache.py          TTL blob cache for detail lookups (shares api_cache)
-  secrets_box.py    At-rest encryption primitive (seal/open, key from ENCRYPTION_KEY)
+  secrets_box.py    At-rest encryption primitive (seal/open under ENCRYPTION_KEY, and
+                     ENCRYPTION_KEY_PREVIOUS during a rotation)
   http_pool.py      One pooled httpx client per outbound service
   chrome.py         The page context every route merges in (nav flags, version)
   assets.py         The cache-busted asset registry each page's <head> renders from
@@ -558,6 +614,8 @@ app/
     encryption_flow.py   Enable/verify/encrypt lifecycle, key-health canary, recovery
     encryption_routes.py Admin encryption endpoints + the recovery screen
     secrets_backfill.py  Seal-in-place conversion shared by the enable flow and Settings
+    sealed_stores.py     The one list of columns holding sealed values
+    key_rotation.py      Re-sealing under a new ENCRYPTION_KEY at start, and its status
   ── the features ──
   calendar/
     routes.py         The calendar, the month picker, and the tile/detail endpoints

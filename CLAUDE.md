@@ -387,7 +387,21 @@ form-encoded and the shape guard refuses it (415, MEASURED) — true of any
 plain otherwise, so sealed and legacy rows coexist in one column and a later
 scheme can be told apart (`app/secrets_box.py`). Ciphertext must never reach a
 provider: a sealed value with no key configured reads as unset and the app
-degrades.
+degrades. A WRONG KEY IS THE CANARY'S TO REFUSE, ONCE, AT START (the recovery
+gate); past a healthy canary a reader asks `secrets_box.readable`, which reads a
+value no configured key opens as unset too — one such value raising on the
+settings load was a 500 on every page — and only the canary and a caller that
+must tell the two apart asks the loud `open_`. EVERY COLUMN HOLDING ONE IS DECLARED in `app/auth/sealed_stores.py`'s
+`STORES`, the one list the seal-in-place backfill, the lost-key reset and the key
+rotation's re-seal all walk — `tests/encryption/test_sealed_stores.py` fails on a
+sealed value in an undeclared column and on a module calling `secrets_box.seal`
+it does not know. A KEY IS ROTATED WITHOUT LOSS: values open under
+`ENCRYPTION_KEY` or any key in `ENCRYPTION_KEY_PREVIOUS` and always seal under the
+first; each start that finds a previous key configured and the canary healthy
+re-seals what a previous key sealed (`app/auth/key_rotation.py`, one transaction by
+compare-and-swap), and leaves a value no configured key opens byte for byte as it
+is — only the admin-confirmed reset ever clears one. Keys derived for signing
+(`derived_key`) come from the current key alone, on purpose.
 
 **The HTTP response cache is URL-keyed and GLOBAL.** A response that depended on
 whose token asked must never be written to it — that is what `private=True` on
