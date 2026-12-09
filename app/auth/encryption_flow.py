@@ -45,7 +45,7 @@ import os
 from cryptography.fernet import Fernet
 
 from .. import db, secrets_box
-from . import secrets_backfill
+from . import sealed_stores, secrets_backfill
 
 logger = logging.getLogger(__name__)
 
@@ -226,10 +226,7 @@ async def encrypt_now() -> dict:
 
     await db.transaction(_finish)
     await refresh_health()
-    logger.info(
-        "At-rest encryption enabled: sealed %d stored secret(s) and %d identity "
-        "token pair(s).", counts["app_secrets"], counts["identity_tokens"],
-    )
+    logger.info("At-rest encryption enabled: sealed %s.", sealed_stores.summary(counts))
     return {"phase": PHASE_ENCRYPTED, "counts": counts}
 
 
@@ -262,53 +259,32 @@ async def run_env_escape_hatch() -> bool:
 # ---------------------------------------------------------------------------
 
 async def destructive_reset() -> dict:
-    """Discard the values the CURRENT key cannot open, and make the instance healthy
-    under that key again. The deliberate, admin-confirmed way out of a lost original
-    key — and the only path allowed to blank a row on a failed decrypt.
+    """Discard the values NO CONFIGURED KEY can open, and make the instance healthy
+    under the current key again. The deliberate, admin-confirmed way out of a lost
+    original key — and the only path allowed to blank a row on a failed decrypt. A
+    key rotation never needs it: a key in ENCRYPTION_KEY_PREVIOUS opens what it
+    sealed, so those values are recoverable and are left alone here.
 
-    Every sealed value is tried under the current key: the ones that open are left
-    untouched (they belong to this key already), and the unrecoverable ones are
-    cleared. An app_secret is cleared by removing its row (an unset secret has no
-    row); an identity token is cleared to NULL with the row KEPT, so the link
-    survives and fails open to a clean 're-link' instead of leaving canary-tripping
-    ciphertext behind. The canary is re-sealed under the current key and the phase
-    returns to encrypted, so the next check reads HEALTHY. The operator then re-enters
-    API keys and users re-link, all sealing under the new key."""
+    Every value of every column sealed_stores.STORES declares is tried under the
+    configured keys: the ones that open are left untouched, and the unrecoverable
+    ones are cleared as their store says (`Store.clear`). An app_secret is cleared
+    by removing its row (an unset secret has no row); an identity token is cleared
+    to NULL with the row KEPT, so the link survives and fails open to a clean
+    're-link' instead of leaving canary-tripping ciphertext behind. The canary is
+    re-sealed under the current key and the phase returns to encrypted, so the next
+    check reads HEALTHY. The operator then re-enters API keys and users re-link, all
+    sealing under the new key."""
 
-    def _work(conn: db.Connection) -> dict:
-        blanked_secrets = 0
-        for row in conn.execute("SELECT name, value FROM app_secrets").fetchall():
-            value = row["value"]
-            if value is None or not value.startswith(secrets_box.PREFIX):
-                continue
-            try:
-                secrets_box.open_(value)
-            except secrets_box.SealedButWrongKey:
-                conn.execute("DELETE FROM app_secrets WHERE name = ?", (row["name"],))
-                blanked_secrets += 1
+    def _plan(conn: db.Connection) -> list[sealed_stores.Value]:
+        # Decided before the write lock: the values no configured key opens.
+        return [value for value in sealed_stores.read(conn)
+                if secrets_box.standing(value.stored) is secrets_box.Standing.NO_KEY_OPENS]
 
-        blanked_tokens = 0
-        for row in conn.execute(
-            "SELECT id, access_token, refresh_token FROM linked_identities"
-        ).fetchall():
-            updates: dict[str, None] = {}
-            for column in ("access_token", "refresh_token"):
-                value = row[column]
-                if value is None or not value.startswith(secrets_box.PREFIX):
-                    continue
-                try:
-                    secrets_box.open_(value)
-                except secrets_box.SealedButWrongKey:
-                    updates[column] = None
-            if not updates:
-                continue
-            assignments = ", ".join(f"{column} = ?" for column in updates)
-            conn.execute(
-                f"UPDATE linked_identities SET {assignments} WHERE id = ?",
-                (*updates.values(), row["id"]),
-            )
-            blanked_tokens += 1
-
+    def _work(conn: db.Connection, unopenable: list[sealed_stores.Value]) -> dict:
+        sealed_stores.delete_rows(conn, (value for value in unopenable
+                                         if value.store.clear is sealed_stores.Clear.DELETE_ROW))
+        sealed_stores.write(conn, (sealed_stores.Change(value, None) for value in unopenable
+                                   if value.store.clear is sealed_stores.Clear.NULL))
         # Re-key the instance to the current key and clear the mismatch.
         _seal_canary(conn)
         conn.execute(
@@ -316,14 +292,13 @@ async def destructive_reset() -> dict:
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             (PHASE_KEY, PHASE_ENCRYPTED),
         )
-        return {"app_secrets": blanked_secrets, "identity_tokens": blanked_tokens}
+        return sealed_stores.rows_by_table(unopenable)
 
-    result = await db.transaction(_work)
+    result = await db.transaction(_work, prepare=_plan)
     await refresh_health()
     logger.warning(
-        "Encrypted-secrets reset: cleared %d unrecoverable stored secret(s) and %d "
-        "identity token pair(s), and re-keyed to the current ENCRYPTION_KEY. Affected "
-        "API keys must be re-entered and affected users must re-link.",
-        result["app_secrets"], result["identity_tokens"],
+        "Encrypted-secrets reset: cleared the values no configured key opens (%s) and "
+        "re-keyed to the current ENCRYPTION_KEY. Affected API keys must be re-entered "
+        "and affected users must re-link.", sealed_stores.summary(result),
     )
     return result

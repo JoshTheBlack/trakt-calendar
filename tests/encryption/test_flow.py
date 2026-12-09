@@ -209,7 +209,7 @@ class EncryptionFlowTests(unittest.IsolatedAsyncioTestCase):
             result = await encryption_flow.destructive_reset()
 
             self.assertEqual(result["app_secrets"], 1)      # only the KEY-sealed one
-            self.assertEqual(result["identity_tokens"], 1)
+            self.assertEqual(result["linked_identities"], 1)
             # Unrecoverable app secret is gone (unset == no row).
             self.assertIsNone(await self._raw_secret("sonarr_api_key"))
             # The value sealed under the current key survived untouched.
