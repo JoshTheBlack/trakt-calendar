@@ -105,7 +105,8 @@ async def _signed_in(request: Request, user_id: int, calendar_approved: bool,
     is issued with — the sign-in hint included (cookies.set_session_cookie)."""
     await auth.mark_logged_in(user_id)
     session_id = await auth.create_session(
-        user_id, user_agent=request.headers.get("user-agent"), ip_address=ip)
+        user_id, replacing=auth.read_session_cookie(request, settings),
+        user_agent=request.headers.get("user-agent"), ip_address=ip)
     response = go_to("/" if calendar_approved else "/me")
     auth.set_session_cookie(response, session_id, settings, request,
                             leads_with_passkey=await passkeys.holds_any(user_id))
@@ -1275,6 +1276,10 @@ async def set_own_password(request: Request):
     await auth.set_password(user.user_id, password)
     session_id = await auth.create_session(
         user.user_id,
+        # set_password has already signed out every session of the account,
+        # this one included; named all the same, as every new session names
+        # what it replaces.
+        replacing=user.session_id,
         user_agent=request.headers.get("user-agent"),
         ip_address=ip,
     )

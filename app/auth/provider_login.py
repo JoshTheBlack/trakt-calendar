@@ -204,7 +204,8 @@ async def _sign_in(*, identity: auth.ProviderIdentity, handshake, request: Reque
         await seed_provider_avatar(outcome.user_id, identity)
 
     session_id = await auth.create_session(
-        outcome.user_id, user_agent=request.headers.get("user-agent"), ip_address=ip,
+        outcome.user_id, replacing=auth.read_session_cookie(request, settings),
+        user_agent=request.headers.get("user-agent"), ip_address=ip,
     )
     return LoginResult(
         user_id=outcome.user_id,

@@ -358,7 +358,7 @@ class StartupTests(RotationTestCase):
             self.assertEqual(encryption_flow.health(), encryption_flow.HEALTHY)
             admin = run(auth.create_user(username="root", password=None, settings=Settings(),
                                          is_admin=True))
-            client.cookies.set(auth.COOKIE_NAME_SECURE, run(auth.create_session(admin)))
+            client.cookies.set(auth.COOKIE_NAME_SECURE, run(auth.create_session(admin, replacing=None)))
             panel = client.get("/settings/fragments/panel")
             self.assertEqual(panel.status_code, 200)
             self.assertIn("3 sealed values open under no", panel.text)

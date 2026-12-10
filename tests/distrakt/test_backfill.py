@@ -360,7 +360,7 @@ class ManualCompletedRouteTests(unittest.TestCase):
         asyncio.run(db.run(lambda conn: auth.insert_linked_identity(
             conn, user_id=self.user_id, provider="trakt", provider_user_id=7,
             access_token="user-token")))
-        session = asyncio.run(auth.create_session(self.user_id))
+        session = asyncio.run(auth.create_session(self.user_id, replacing=None))
         self.client.cookies.set(auth.COOKIE_NAME_SECURE, session)
 
     def tearDown(self):
@@ -458,7 +458,7 @@ class CorrectingAFrozenMonthTests(unittest.TestCase):
         asyncio.run(db.run(lambda conn: auth.insert_linked_identity(
             conn, user_id=self.user_id, provider="trakt", provider_user_id=7,
             access_token="user-token")))
-        session = asyncio.run(auth.create_session(self.user_id))
+        session = asyncio.run(auth.create_session(self.user_id, replacing=None))
         self.client.cookies.set(auth.COOKIE_NAME_SECURE, session)
         self._freeze_march_with(added_by=distrakt.ADDED_BY_HISTORY)
 
@@ -571,7 +571,7 @@ class FilmsAreVisibleTests(unittest.TestCase):
         asyncio.run(db.run(lambda conn: auth.insert_linked_identity(
             conn, user_id=self.user_id, provider="trakt", provider_user_id=7,
             access_token="user-token")))
-        session = asyncio.run(auth.create_session(self.user_id))
+        session = asyncio.run(auth.create_session(self.user_id, replacing=None))
         self.client.cookies.set(auth.COOKIE_NAME_SECURE, session)
 
     def tearDown(self):
@@ -631,7 +631,7 @@ class AddingAFilmByHandTests(unittest.TestCase):
         asyncio.run(db.run(lambda conn: auth.insert_linked_identity(
             conn, user_id=self.user_id, provider="trakt", provider_user_id=7,
             access_token="user-token")))
-        session = asyncio.run(auth.create_session(self.user_id))
+        session = asyncio.run(auth.create_session(self.user_id, replacing=None))
         self.client.cookies.set(auth.COOKIE_NAME_SECURE, session)
 
     def tearDown(self):
@@ -713,7 +713,7 @@ class RemovingAFilmTests(unittest.TestCase):
         asyncio.run(db.run(lambda conn: auth.insert_linked_identity(
             conn, user_id=self.user_id, provider="trakt", provider_user_id=7,
             access_token="user-token")))
-        session = asyncio.run(auth.create_session(self.user_id))
+        session = asyncio.run(auth.create_session(self.user_id, replacing=None))
         self.client.cookies.set(auth.COOKIE_NAME_SECURE, session)
         asyncio.run(store_film_play(self.user_id, "movie:tmdb:91", "2026-03-09T12:00:00Z",
                                     ids={"trakt": 91}, title="Never Watched This", year=2011))
@@ -848,7 +848,7 @@ class BackfillRouteTests(unittest.TestCase):
         asyncio.run(db.run(lambda conn: auth.insert_linked_identity(
             conn, user_id=self.user_id, provider="trakt", provider_user_id=7,
             access_token="user-token")))
-        session = asyncio.run(auth.create_session(self.user_id))
+        session = asyncio.run(auth.create_session(self.user_id, replacing=None))
         self.client.cookies.set(auth.COOKIE_NAME_SECURE, session)
         asyncio.run(_plays(self.user_id, 401, _season("2026-02-01", "2026-02-10"),
                            title="Route Show"))

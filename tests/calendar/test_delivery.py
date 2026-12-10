@@ -46,7 +46,7 @@ class GzipResponseTests(unittest.TestCase):
             username="gzip_viewer", password="hunter2hunter2",
             settings=_configured_settings(), calendar_approved=True,
         ))
-        session_id = asyncio.run(auth.create_session(self.user_id))
+        session_id = asyncio.run(auth.create_session(self.user_id, replacing=None))
         self.client.cookies.set(auth.COOKIE_NAME_SECURE, session_id)
 
         # Enough cards that the rendered page is well past GZipMiddleware's
@@ -159,7 +159,7 @@ class BoostedNavigationMarkupTests(unittest.TestCase):
             username="boost_viewer", password="hunter2hunter2",
             settings=_configured_settings(), calendar_approved=True,
         ))
-        session_id = asyncio.run(auth.create_session(self.user_id))
+        session_id = asyncio.run(auth.create_session(self.user_id, replacing=None))
         self.client.cookies.set(auth.COOKIE_NAME_SECURE, session_id)
 
         entries = [_entry("show-a", "Show A", "2026-07-10T20:00:00Z")]

@@ -219,8 +219,8 @@ class AdminSessionScopingTests(RegressionTestCase):
         self.make_user("admin", is_admin=True)
         victim_id = self.make_user("victim")
         bystander_id = self.make_user("bystander")
-        victim_session = asyncio.run(auth.create_session(victim_id))
-        bystander_session = asyncio.run(auth.create_session(bystander_id))
+        victim_session = asyncio.run(auth.create_session(victim_id, replacing=None))
+        bystander_session = asyncio.run(auth.create_session(bystander_id, replacing=None))
         self.login("admin")
 
         resp = self.client.post(f"/admin/users/{victim_id}/sessions/revoke-all", json={})

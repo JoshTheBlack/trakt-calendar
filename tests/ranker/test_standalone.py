@@ -129,7 +129,7 @@ class StandaloneTestCase(unittest.TestCase):
         self.user_id = asyncio.run(auth.create_user(
             username="just_the_ranker", password="hunter2hunter2", settings=Settings(),
             ranker_approved=True))
-        session_id = asyncio.run(auth.create_session(self.user_id))
+        session_id = asyncio.run(auth.create_session(self.user_id, replacing=None))
         self.client.cookies.set(auth.COOKIE_NAME_SECURE, session_id)
 
     def tearDown(self):

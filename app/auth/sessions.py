@@ -95,20 +95,40 @@ class CurrentUser:
 async def create_session(
     user_id: int,
     *,
+    replacing: str | None,
     user_agent: str | None = None,
     ip_address: str | None = None,
     now: int | None = None,
 ) -> str:
-    """Create a session row and return its opaque id, which is the cookie value."""
+    """Create a session row and return its opaque id, which is the cookie value.
+
+    `replacing` IS REQUIRED: the session id the browser ARRIVED with (its
+    session cookie, `cookies.read_session_cookie`), or None. That row is deleted
+    in the same transaction the new one is written in. A sign-in always issues a
+    fresh, server-made id, so a planted cookie never becomes the session — but
+    the cookie it overwrites used to stay valid on the server, and anyone holding
+    a copy of it (a shared computer's previous user, a cookie read before this
+    sign-in) went on being whoever it named. Every way of signing in ends here,
+    so a way of signing in cannot be written that forgets it — the keyword has
+    no default for the same reason `set_session_cookie`'s `leads_with_passkey`
+    has none (tests/auth/test_session_rotation.py holds every way in to it).
+    """
     ts = db.now() if now is None else now
     session_id = secrets.token_urlsafe(32)
     absolute = ts + SESSION_ABSOLUTE_SECONDS
     expires = min(ts + SESSION_SLIDING_SECONDS, absolute)
-    await db.execute(
-        "INSERT INTO sessions (id, user_id, created_at, expires_at, absolute_expires_at, "
-        "last_seen_at, user_agent, ip_address) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (session_id, user_id, ts, expires, absolute, ts, (user_agent or "")[:400], ip_address),
-    )
+
+    def _write(conn: db.Connection) -> None:
+        if replacing:
+            conn.execute("DELETE FROM sessions WHERE id = ?", (replacing,))
+        conn.execute(
+            "INSERT INTO sessions (id, user_id, created_at, expires_at, absolute_expires_at, "
+            "last_seen_at, user_agent, ip_address) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (session_id, user_id, ts, expires, absolute, ts, (user_agent or "")[:400],
+             ip_address),
+        )
+
+    await db.transaction(_write)
     return session_id
 
 

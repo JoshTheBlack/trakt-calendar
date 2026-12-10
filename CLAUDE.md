@@ -325,7 +325,12 @@ app returns, cancelling such a write mid-queue, so every test client is made ove
 Secure with the `__Host-` name unless the Secure policy says otherwise; its
 Max-Age is the ABSOLUTE cap, never the sliding window (`app/auth/sessions.py`
 owns both clocks). A cookie expiring at the sliding window would log out the
-active user the sliding exists to keep signed in. BESIDE IT RIDES THE SIGN-IN
+active user the sliding exists to keep signed in. A SIGN-IN ENDS THE SESSION THE
+BROWSER ARRIVED WITH: `sessions.create_session` takes it as a REQUIRED
+`replacing=` and deletes that row in the transaction that writes the new one,
+so a copy of an overwritten cookie stops naming anybody
+(tests/auth/test_session_rotation.py names where each way in is held to it).
+BESIDE IT RIDES THE SIGN-IN
 HINT (`tns_signin`, the session cookie's attributes and Secure policy, a year):
 whether this browser's sign-in page leads with a passkey. Every sign-in writes it
 — `set_session_cookie` takes `leads_with_passkey` as a REQUIRED keyword, so a way

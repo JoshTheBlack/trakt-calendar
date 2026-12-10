@@ -180,7 +180,7 @@ class SelfServiceCredentialsTests(SettingsSurfaceTestCase):
         and signing the person out of the tab they just used would read as a
         failure."""
         user_id = self._make_user("evicter", calendar_approved=True)
-        elsewhere = asyncio.run(auth.create_session(user_id))
+        elsewhere = asyncio.run(auth.create_session(user_id, replacing=None))
         self.sign_in_as(user_id)
 
         resp = self.client.post("/me/password", json={

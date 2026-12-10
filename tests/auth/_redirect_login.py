@@ -191,6 +191,15 @@ class SharedRedirectSignInTests(_RedirectProvider):
         self.assertEqual(rows[0]["display_name"], "New Name")
         self.assertEqual(rows[0]["access_token"], self.access("access-1"))
 
+    def test_a_sign_in_ends_the_session_the_browser_arrived_with(self):
+        """tests/auth/test_session_rotation.py says why."""
+        user = self.make_user("known", calendar_approved=True)
+        self.insert_identity(user)
+        arriving = self.sign_in_as(self.make_user("arrived", calendar_approved=True))
+        self.assertEqual(self.callback(self.start()).status_code, 303)
+        self.assertIsNone(asyncio.run(db.fetch_one(
+            "SELECT 1 FROM sessions WHERE id = ?", (arriving,))))
+
     def test_an_unknown_identity_with_no_invite_creates_no_account(self):
         """Registration through the provider path is invite-gated exactly as
         registration with a password is — a sign-in proves only that somebody

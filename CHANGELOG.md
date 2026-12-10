@@ -13,6 +13,7 @@ All notable changes to this project are documented here. Format loosely follows 
 
 ### Fixed
 - 🛡️ **Signing in with Simkl now checks that the answer came from Simkl** (the `iss` Simkl sends back), as Simkl's documentation asks.
+- 🛡️ **Signing in now ends the session the browser was already holding**, whichever way you sign in, so a copy of the old session cookie stops working.
 
 ## 🏷️ [1.3.1] - 2026-11-24
 

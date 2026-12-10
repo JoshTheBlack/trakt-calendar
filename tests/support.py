@@ -966,7 +966,7 @@ class AppTestCase(unittest.TestCase):
         """
         from app import auth
 
-        session_id = asyncio.run(auth.create_session(user_id))
+        session_id = asyncio.run(auth.create_session(user_id, replacing=None))
         self.client.cookies.set(auth.COOKIE_NAME_SECURE, session_id)
         return session_id
 

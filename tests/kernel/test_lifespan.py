@@ -118,8 +118,8 @@ class SweepTests(unittest.TestCase):
         from app.config import Settings
         user_id = asyncio.run(auth.create_user(username="sweeper", password=PASSWORD,
                                                settings=Settings()))
-        live = asyncio.run(auth.create_session(user_id))
-        dead = asyncio.run(auth.create_session(user_id))
+        live = asyncio.run(auth.create_session(user_id, replacing=None))
+        dead = asyncio.run(auth.create_session(user_id, replacing=None))
         now = db.now()
         asyncio.run(db.execute("UPDATE sessions SET expires_at = ? WHERE id = ?", (now - 1, dead)))
         for state, expires in (("old", now - 1), ("fresh", now + 600)):
