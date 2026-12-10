@@ -518,10 +518,10 @@ class TheMarkupWritesThroughTheEncoderTests(PanelTestCase):
 
 
 class TheTabsAreRadiosTests(PanelTestCase):
-    def test_five_tabs_five_panels_and_the_first_is_chosen(self):
+    def test_six_tabs_six_panels_and_the_first_is_chosen(self):
         page = self.panel()
         radios = re.findall(r'<input type="radio" name="settings_tab" id="stab_(\w+)"[^>]*>', page)
-        self.assertEqual(radios, ["server", "trakt", "simkl", "calendar", "integrations"])
+        self.assertEqual(radios, ["server", "trakt", "simkl", "sso", "calendar", "integrations"])
         self.assertEqual(re.findall(r'data-tab-panel="(\w+)"', page), radios)
         self.assertIn("checked", re.search(r'id="stab_server"[^>]*>', page).group(0))
         self.assertEqual(page.count(" checked>") and len(re.findall(
@@ -529,7 +529,7 @@ class TheTabsAreRadiosTests(PanelTestCase):
 
     def test_the_stylesheet_is_what_switches_them(self):
         css = (assets.BASE_DIR / assets.STYLESHEET).read_text(encoding="utf-8")
-        for tab in ("server", "trakt", "simkl", "calendar", "integrations"):
+        for tab in ("server", "trakt", "simkl", "sso", "calendar", "integrations"):
             with self.subTest(tab=tab):
                 self.assertIn(f'.settings-modal:has(#stab_{tab}:checked) [data-tab-panel="{tab}"]', css)
 

@@ -29,6 +29,8 @@ What a provider's base case must supply:
   Token                    the provider's token-payload class (access=, refresh=)
   settings_with(**kw)      a fully configured Settings with `kw` applied
   revoke_failure()         the exception its transport raises when unreachable
+  CALLBACK_EXTRAS          what the service adds to every callback besides
+                           `state` and `code` (Simkl's RFC 9207 `iss`); {} if none
 and the helpers every provider base case already has: start, callback (with
 `account_id=`), pin_handshake_cookie, mint_invite, sign_out, identities,
 user_count — and, for the unlink half, unlink and said.
@@ -108,9 +110,59 @@ class SharedRedirectSignInTests(_RedirectProvider):
 
     def test_link_requires_a_session(self):
         self.sign_out()
-        resp = self.client.get(self.path("link"), follow_redirects=False,
-                               headers={"Accept": "application/json"})
+        resp = self.client.post(self.path("link"), json={},
+                                headers={"Accept": "application/json"})
         self.assertEqual(resp.status_code, 401)
+
+    # -- the link start is a POST (templates/_link_start.html) ---------------
+
+    def handshakes(self) -> int:
+        return int(asyncio.run(db.fetch_value("SELECT COUNT(*) FROM auth_handshakes")))
+
+    def test_a_link_start_answers_with_the_service_to_navigate_to(self):
+        """204 + HX-Redirect to the service's own authorize URL, and the
+        handshake cookie set on the same answer, so the navigation htmx makes
+        next carries it."""
+        self.sign_in_as(self.make_user("linker", calendar_approved=True))
+        resp = self.client.post(self.path("link"), json={})
+        self.assertEqual(resp.status_code, 204)
+        target = urlsplit(resp.headers["HX-Redirect"])
+        self.assertIn(self.SERVICE_HOST, target.netloc)
+        state = parse_qs(target.query)["state"][0]
+        self.assertEqual(resp.cookies.get(auth.HANDSHAKE_COOKIE_SECURE), state)
+
+    def test_a_link_cannot_be_started_by_a_get(self):
+        """THE CROSS-SITE CASE. A GET is what any page on the web can make a
+        signed-in browser send — SameSite=Lax sends the session cookie on a
+        top-level navigation — so a link start answering one is a link start
+        another site can make."""
+        self.sign_in_as(self.make_user("linker", calendar_approved=True))
+        resp = self.client.get(self.path("link"), follow_redirects=False)
+        self.assertEqual(resp.status_code, 405)
+        self.assertEqual(self.handshakes(), 0)
+
+    def test_a_link_cannot_be_started_by_a_cross_site_form(self):
+        """A cross-site form can POST, but only form-encoded or text/plain: the
+        shape guard refuses both before the route runs."""
+        self.sign_in_as(self.make_user("linker", calendar_approved=True))
+        for kind, body in (("application/x-www-form-urlencoded", "x=1"), ("text/plain", "x")):
+            with self.subTest(kind):
+                resp = self.client.post(self.path("link"), content=body,
+                                        headers={"Content-Type": kind})
+                self.assertEqual(resp.status_code, 415)
+        self.assertEqual(self.handshakes(), 0)
+
+    def test_a_refused_link_start_is_a_sentence_where_the_button_is(self):
+        """htmx swaps a 200 into the button's target; a notice PAGE there would
+        be a whole page inside a line."""
+        self.sign_in_as(self.make_user("linker", calendar_approved=True))
+        save_settings(self.settings_with(**{self.CONFIG_FIELDS[0]: ""}), clear_unset_secrets=True)
+        resp = self.client.post(self.path("link"), json={})
+        self.assertEqual(resp.status_code, 200)
+        self.assertNotIn("HX-Redirect", resp.headers)
+        self.assertNotIn("<html", resp.text)
+        self.assertIn("isn", resp.text)  # "…isn't set up on this instance…"
+        self.assertEqual(self.handshakes(), 0)
 
     def test_the_registration_page_carries_the_invite_into_the_provider_flow(self):
         self.sign_out()
@@ -188,6 +240,15 @@ class SharedRedirectSignInTests(_RedirectProvider):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["display_name"], "New Name")
         self.assertEqual(rows[0]["access_token"], self.access("access-1"))
+
+    def test_a_sign_in_ends_the_session_the_browser_arrived_with(self):
+        """tests/auth/test_session_rotation.py says why."""
+        user = self.make_user("known", calendar_approved=True)
+        self.insert_identity(user)
+        arriving = self.sign_in_as(self.make_user("arrived", calendar_approved=True))
+        self.assertEqual(self.callback(self.start()).status_code, 303)
+        self.assertIsNone(asyncio.run(db.fetch_one(
+            "SELECT 1 FROM sessions WHERE id = ?", (arriving,))))
 
     def test_an_unknown_identity_with_no_invite_creates_no_account(self):
         """Registration through the provider path is invite-gated exactly as
@@ -281,11 +342,11 @@ class SharedRedirectSignInTests(_RedirectProvider):
     def test_the_account_page_offers_connect_then_unlink(self):
         user = self.make_user("linker", calendar_approved=True)
         self.sign_in_as(user)
-        self.assertIn(f'href="{self.path("link")}"', self.client.get("/me").text)
+        self.assertIn(f'hx-post="{self.path("link")}"', self.client.get("/me").text)
         self.callback(self.start(self.path("link")))
         body = self.client.get("/me").text
         self.assertIn(f'id="confirm-unlink-{self.PROVIDER}"', body)
-        self.assertNotIn(f'href="{self.path("link")}"', body)
+        self.assertNotIn(f'hx-post="{self.path("link")}"', body)
 
     # -- which id an identity is ---------------------------------------------
 
@@ -390,7 +451,8 @@ class SharedRedirectSignInTests(_RedirectProvider):
              patch.object(self.auth_module, "fetch_account",
                           side_effect=self.auth_module.AccountLookupError("no account id")):
             resp = self.client.get(self.path("callback"),
-                                   params={"state": state, "code": "c"},
+                                   params={"state": state, "code": "c",
+                                           **self.CALLBACK_EXTRAS},
                                    follow_redirects=False)
         self.assertEqual(resp.status_code, 500)
         self.assertEqual(self.identities(), [])

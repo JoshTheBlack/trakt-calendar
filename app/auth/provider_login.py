@@ -149,23 +149,32 @@ async def complete_provider_login(
     request: Request,
     settings: Settings,
     already_linked: str,
+    vouched: bool = False,
+    provider_sid: str | None = None,
 ) -> LoginResult | Refusal:
     """Sign in (or register) with a provider identity a completed handshake
     produced. See this module's docstring for the sequence and the refusals.
 
     `already_linked` is the message for an identity that belongs to another
     account here; it names the provider, which is the one thing this function
-    cannot say for itself.
+    cannot say for itself. `vouched` is the operator's own identity provider
+    standing in for an invite (identities.login_with_provider_identity says
+    when); only the OIDC callback ever passes True. `provider_sid` is the
+    provider session the sign-in happened in (`oidc.session_of`), written on
+    the session row so a back-channel logout naming it ends this session alone;
+    only the OIDC callback passes one.
     """
     outcome = await _sign_in(identity=identity, handshake=handshake, request=request,
-                             settings=settings, already_linked=already_linked)
+                             settings=settings, already_linked=already_linked,
+                             vouched=vouched, provider_sid=provider_sid)
     if isinstance(outcome, Refusal):
         await end_unkept_grant(identity)
     return outcome
 
 
 async def _sign_in(*, identity: auth.ProviderIdentity, handshake, request: Request,
-                   settings: Settings, already_linked: str) -> LoginResult | Refusal:
+                   settings: Settings, already_linked: str,
+                   vouched: bool, provider_sid: str | None) -> LoginResult | Refusal:
     ip = auth.client_ip(request, settings)
     token = handshake["invite_token"]
     # Only a REGISTRATION is throttled — see the module docstring. `find_identity`
@@ -177,6 +186,7 @@ async def _sign_in(*, identity: auth.ProviderIdentity, handshake, request: Reque
     try:
         outcome = await auth.login_with_provider_identity(
             identity=identity, invite_token=token, ip_address=ip, settings=settings,
+            vouched=vouched,
         )
     except auth.RegistrationRefused:
         # An unknown provider account with no usable invite. The failed attempt
@@ -204,7 +214,9 @@ async def _sign_in(*, identity: auth.ProviderIdentity, handshake, request: Reque
         await seed_provider_avatar(outcome.user_id, identity)
 
     session_id = await auth.create_session(
-        outcome.user_id, user_agent=request.headers.get("user-agent"), ip_address=ip,
+        outcome.user_id, replacing=auth.read_session_cookie(request, settings),
+        user_agent=request.headers.get("user-agent"), ip_address=ip,
+        signed_in_with=identity.provider, provider_sid=provider_sid,
     )
     return LoginResult(
         user_id=outcome.user_id,
@@ -277,6 +289,7 @@ INSTANCE_TOKEN_FIELDS: dict[str, str | None] = {
     "simkl": None,
     "plex": None,
     "tmdb": None,
+    "oidc": None,
 }
 
 

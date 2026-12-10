@@ -20,6 +20,9 @@
     </p>
 
     <div class="auth-providers">
+      {% if oidc_login_configured %}
+      <a class="auth-provider-btn ready" href="/auth/oidc/start{% if invite_token %}?invite={{ invite_token | urlencode }}{% endif %}" hx-boost="false">Sign up with {{ oidc_label }}</a>
+      {% endif %}
       {% if trakt_login_configured %}
       {# Leaves the app — see the same link on the sign-in page. #}
       <a class="auth-provider-btn ready" href="/auth/trakt/start{% if invite_token %}?invite={{ invite_token | urlencode }}{% endif %}" hx-boost="false">Sign up with Trakt</a>

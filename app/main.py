@@ -43,6 +43,8 @@ from .auth import admin_routes
 from .auth import encryption_flow
 from .auth import key_rotation
 from .auth import encryption_routes
+from .auth import oidc as oidc_auth
+from .auth import oidc_routes
 from .auth import plex as plex_auth
 from .auth import plex_routes
 from .auth import routes as auth_routes
@@ -266,6 +268,12 @@ async def lifespan(_app: FastAPI):
     # second of parsing, and read lazily it landed on the event loop in the first
     # heartbeat, with requests already being served (http_pool.load_trust_store).
     await http_pool.load_trust_store()
+    # Said at every start, loudly, so a development override left switched on in
+    # a deployment is seen: it lets single sign-on talk to a loopback provider
+    # over plain http (app/auth/oidc.py).
+    if oidc_auth.development_http_allowed():
+        logger.warning("%s=1: single sign-on accepts an http issuer on loopback. "
+                       "Development only.", oidc_auth.DEVELOPMENT_ENV)
     # The detail-lookup cache moved into the api_cache table; drop the old
     # data/cache/*.json directory now that the schema that replaces it is in place.
     cache.discard_legacy_dir()
@@ -375,6 +383,7 @@ app.mount("/static", _CachedStaticFiles(directory=BASE_DIR / "static"), name="st
 app.include_router(auth_routes.router)
 app.include_router(trakt_routes.router)
 app.include_router(simkl_routes.router)
+app.include_router(oidc_routes.router)
 app.include_router(tmdb_routes.router)
 app.include_router(plex_routes.router)
 app.include_router(admin_routes.router)

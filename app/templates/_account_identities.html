@@ -1,6 +1,7 @@
 {% import '_confirm.html' as confirm_box %}
 {% import '_plex_signin.html' as plex %}
 {% import '_second_press.html' as second %}
+{% import '_link_start.html' as link_start %}
 {# THE SERVICES THIS ACCOUNT SIGNS IN WITH, one row each: linked with its name,
    or the way to connect it, or who can make connecting possible.
 
@@ -11,9 +12,18 @@
    here, beside the rows, since only the account holder can clear it on the
    service's own site.
 
-   "GET PICTURE" ANSWERS WITH THE PICTURE SECTION, which is where its result shows. #}
+   "GET PICTURE" ANSWERS WITH THE PICTURE SECTION, which is where its result shows.
+
+   A SERVICE THAT SIGNS IN IS LINKED BY A POST (`posts`, _link_start.html says
+   why); TMDB's link, which its approval page will not grant without a click,
+   is still a link. #}
+{% macro start(link_path, label, posts) -%}
+{% if posts %}{{ link_start.button(link_path, label, '#accountLinkMessage') }}
+{%- else %}{# Leaves the app — see the same link on the sign-in page. #}
+<a class="btn-ghost tiny" href="{{ link_path }}" hx-boost="false">{{ label }}</a>{% endif %}
+{%- endmacro %}
 {% macro service_row(provider, label, login_configured, link_path,
-                     needs='client ID, client secret, and public base URL') %}
+                     needs='client ID, client secret, and public base URL', posts=false) %}
 <div class="row">
   <span class="label">{{ label }}</span>
   {% if provider in linked %}
@@ -24,7 +34,7 @@
      never claims one. #}
   <span class="auth-badge off" title="This account's {{ label }} connection needs to be made again.">Needs reconnecting</span>
   <span class="row-actions">
-    <a class="btn-ghost tiny" href="{{ link_path }}" hx-boost="false">Reconnect</a>
+    {{ start(link_path, 'Reconnect', posts) }}
   </span>
   {% else %}
   <span class="auth-badge ok">{{ linked.get(provider) or "Linked" }}</span>
@@ -82,8 +92,7 @@
   {% elif link_path is none %}
   {{ plex.button('Connect', '/auth/plex/link', face='btn-ghost tiny') }}
   {% elif login_configured %}
-  {# Leaves the app — see the same link on the sign-in page. #}
-  <a class="btn-ghost tiny" href="{{ link_path }}" hx-boost="false">Connect</a>
+  {{ start(link_path, 'Connect', posts) }}
   {% else %}
   {# Not a dead end: say who can fix it, so this doesn't read as "linking
      is broken". Only an administrator can, and only they are told how. #}
@@ -92,8 +101,15 @@
 </div>
 {% endmacro %}
 <div class="auth-list" id="accountIdentities">
-  {{ service_row('trakt', 'Trakt', trakt_login_configured, '/auth/trakt/link') }}
-  {{ service_row('simkl', 'Simkl', simkl_login_configured, '/auth/simkl/link') }}
+  {# The instance's own identity provider: a row only where it is set up or this
+     account already holds a link to it, so an instance without single sign-on
+     shows nothing about it. #}
+  {% if oidc_login_configured or 'oidc' in linked %}
+  {{ service_row('oidc', oidc_label, oidc_login_configured, '/auth/oidc/link',
+                needs='issuer, client ID, client secret and public base URL', posts=true) }}
+  {% endif %}
+  {{ service_row('trakt', 'Trakt', trakt_login_configured, '/auth/trakt/link', posts=true) }}
+  {{ service_row('simkl', 'Simkl', simkl_login_configured, '/auth/simkl/link', posts=true) }}
   {# Plex needs no registration of its own on this instance, so it is always
      offered — as the popup flow rather than a link (_plex_signin.html). #}
   {{ service_row('plex', 'Plex', true, none) }}
@@ -104,5 +120,5 @@
      administrator sets (Settings.tmdb_link_configured). #}
   {{ service_row('tmdb', 'TMDB', tmdb_link_configured, '/auth/tmdb/link',
                 needs='API Read Access Token and public base URL') }}
-  <p class="auth-error{{ ' is-ok' if link_ok }}" role="{{ 'status' if link_ok else 'alert' }}">{{ link_message }}</p>
+  <p class="auth-error{{ ' is-ok' if link_ok }}" id="accountLinkMessage" role="{{ 'status' if link_ok else 'alert' }}">{{ link_message }}</p>
 </div>

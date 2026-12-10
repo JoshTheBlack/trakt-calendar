@@ -521,7 +521,7 @@ class RouteTests(unittest.TestCase):
         stranger = asyncio.run(auth.create_user(
             username="stranger", password="hunter2hunter2", settings=Settings()))
         self.client.cookies.set(auth.COOKIE_NAME_SECURE,
-                                asyncio.run(auth.create_session(stranger)))
+                                asyncio.run(auth.create_session(stranger, replacing=None)))
         resp = self.client.post(f"/me/images/{uid}/name", json={"name": "Mine now"})
         self.assertIn("No such image.", resp.text)
         self.assertNotIn(uid, resp.text)

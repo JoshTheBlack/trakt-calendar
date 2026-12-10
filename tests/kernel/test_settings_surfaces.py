@@ -180,7 +180,7 @@ class SelfServiceCredentialsTests(SettingsSurfaceTestCase):
         and signing the person out of the tab they just used would read as a
         failure."""
         user_id = self._make_user("evicter", calendar_approved=True)
-        elsewhere = asyncio.run(auth.create_session(user_id))
+        elsewhere = asyncio.run(auth.create_session(user_id, replacing=None))
         self.sign_in_as(user_id)
 
         resp = self.client.post("/me/password", json={
@@ -349,7 +349,7 @@ class SettingsTabsTests(SettingsSurfaceTestCase):
         body = self._body()
         tabs = re.findall(r'data-tab="([\w-]+)"', body)
         panels = re.findall(r'data-tab-panel="([\w-]+)"', body)
-        self.assertEqual(tabs, ["server", "trakt", "simkl", "calendar", "integrations"])
+        self.assertEqual(tabs, ["server", "trakt", "simkl", "sso", "calendar", "integrations"])
         self.assertEqual(panels, tabs)
         # The tab showing is the radio that is checked, and exactly one is.
         self.assertEqual(re.findall(r'name="settings_tab" id="stab_(\w+)"[^>]*checked', body),
@@ -554,7 +554,7 @@ class TokenRevocationOnUnlinkTests(SettingsSurfaceTestCase):
         self.assertEqual(self.revoked, [])
         # Said beside the rows, since only the account holder can finish it.
         identities = resp.text.split('id="accountIdentities"', 1)[1]
-        line = re.search(r'<p class="auth-error[^"]*" role="alert">(.*?)</p>', identities, re.S).group(1)
+        line = re.search(r'id="accountLinkMessage"[^>]*>(.*?)</p>', identities, re.S).group(1)
         self.assertIn("trakt.tv", line)
 
 

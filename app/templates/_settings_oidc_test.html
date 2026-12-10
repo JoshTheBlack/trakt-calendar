@@ -1,0 +1,9 @@
+{# The single sign-on connection test's answer (settings_routes.oidc_test_connection):
+   one line per check, each a sentence this app wrote — nothing the provider said. #}
+<ul class="oidc-test">
+    {% for line in lines %}
+    <li class="{{ 'ok' if line.ok else ('bad' if line.ok is false else 'unsure') }}">
+        {{- '✅' if line.ok else ('❌' if line.ok is false else '❔') }} {{ line.text -}}
+    </li>
+    {% endfor %}
+</ul>

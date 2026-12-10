@@ -62,9 +62,11 @@ STORES: tuple[Store, ...] = (
     # The operator's credentials (config.SECRET_FIELDS).
     Store("app_secrets", "name", ("value",), Clear.DELETE_ROW),
     # Each account's tokens at a linked service; session_token is TMDB's v3
-    # session, NULL until a link needs one (migration 49).
-    Store("linked_identities", "id", ("access_token", "refresh_token", "session_token"),
-          Clear.NULL),
+    # session, NULL until a link needs one (migration 49); id_token is an OIDC
+    # provider's last ID token, kept only while signing out there too is on
+    # (migration 54, app/auth/oidc_routes.py).
+    Store("linked_identities", "id",
+          ("access_token", "refresh_token", "session_token", "id_token"), Clear.NULL),
     # A sign-in in flight: its PKCE verifier, or TMDB's request token
     # (handshakes.hold_on_handshake). Lives ten minutes, but a start that
     # rotates the key while a sign-in is out would otherwise strand it under a

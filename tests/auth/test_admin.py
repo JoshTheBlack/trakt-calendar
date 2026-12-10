@@ -90,7 +90,7 @@ class DeleteOrphanTests(AdminTestCase):
         victim_id = self.make_user("victim", calendar_approved=True)
 
         # Populate every FK-into-users table this schema currently has.
-        asyncio.run(auth.create_session(victim_id))
+        asyncio.run(auth.create_session(victim_id, replacing=None))
 
         def _link(conn):
             auth.insert_linked_identity(
@@ -261,7 +261,7 @@ class WipeDataTests(AdminTestCase):
                 conn, user_id=victim_id, provider="trakt", provider_user_id="555",
             )
         asyncio.run(db.transaction(_link))
-        asyncio.run(auth.create_session(victim_id))
+        asyncio.run(auth.create_session(victim_id, replacing=None))
 
         asyncio.run(auth.wipe_user_data(victim_id))
 
@@ -388,8 +388,8 @@ class PasswordResetTests(AdminTestCase):
     def test_reset_revokes_every_session_and_stamps_the_change(self):
         admin_id = self.make_admin()
         victim_id = self.make_user("resetme", calendar_approved=True)
-        asyncio.run(auth.create_session(victim_id))
-        asyncio.run(auth.create_session(victim_id))
+        asyncio.run(auth.create_session(victim_id, replacing=None))
+        asyncio.run(auth.create_session(victim_id, replacing=None))
         self.assertEqual(
             asyncio.run(db.fetch_value("SELECT COUNT(*) FROM sessions WHERE user_id = ?", (victim_id,))), 2,
         )
@@ -583,7 +583,7 @@ class ApprovalAndListingTests(AdminTestCase):
     def test_account_list_shows_display_name_providers_and_activity(self):
         self.make_admin()
         member_id = self.make_user("listed-user", calendar_approved=True)
-        asyncio.run(auth.create_session(member_id))
+        asyncio.run(auth.create_session(member_id, replacing=None))
 
         overview = asyncio.run(auth.list_users_overview())
         row = next(u for u in overview if u["id"] == member_id)

@@ -83,6 +83,15 @@ REVOKE_URL = f"{API_BASE}/oauth2/revoke"
 # rather than on the API host the exchange goes to.
 AUTHORIZE_URL = "https://simkl.com/oauth2/authorize"
 
+# Who Simkl says it is on every callback, success and refusal alike (RFC 9207's
+# `iss`). Its authorization-code reference (api.simkl.org) asks a client to
+# compare it with this value by plain equality and, when it does not match, to
+# reject the callback without exchanging the code: it is the mix-up defence — a
+# callback some OTHER authorization server produced, replayed at this one's
+# redirect URI, is told apart by it. No trailing slash; Simkl's own sample
+# compares exactly this.
+ISSUER = "https://simkl.com"
+
 # Both scopes from the first link. See this module's docstring for why write is
 # needed even though nothing in THIS build ever writes to Simkl — the tracker's
 # watchlist does, and a scope cannot be widened without asking the user again.

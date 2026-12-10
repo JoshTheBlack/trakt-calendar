@@ -76,6 +76,7 @@ class SimklOAuthTestCase(AppTestCase):
     REFRESH_PREFIX = "simkl_rt_"
     CONFIG_FIELDS = ("simkl_client_id", "simkl_client_secret", "public_base_url")
     SERVICE_HOST = "simkl.com"
+    CALLBACK_EXTRAS = {"iss": simkl_auth.ISSUER}
     auth_module, routes_module = simkl_auth, simkl_routes
     Token = _Token
 
@@ -115,11 +116,17 @@ class SimklOAuthTestCase(AppTestCase):
         return asyncio.run(auth.create_invite(created_by=self.admin_id, **kwargs))["token"]
 
     def start(self, path="/auth/simkl/start", **params) -> str:
-        """Begin a flow and return the `state` the app generated."""
-        resp = self.client.get(path, params=params, follow_redirects=False)
-        self.assertEqual(resp.status_code, 303, resp.text)
-        query = parse_qs(urlsplit(resp.headers["location"]).query)
-        return query["state"][0]
+        """Begin a flow and return the `state` the app generated. A link start
+        is a json-enc POST answered with HX-Redirect; a sign-in a GET's 303."""
+        if path.endswith("/link"):
+            resp = self.client.post(path, json={})
+            self.assertEqual(resp.status_code, 204, resp.text)
+            target = resp.headers["HX-Redirect"]
+        else:
+            resp = self.client.get(path, params=params, follow_redirects=False)
+            self.assertEqual(resp.status_code, 303, resp.text)
+            target = resp.headers["location"]
+        return parse_qs(urlsplit(target).query)["state"][0]
 
     def pin_handshake_cookie(self, state) -> None:
         """Pretend the browser still holds the cookie for `state`. It is checked
@@ -136,8 +143,11 @@ class SimklOAuthTestCase(AppTestCase):
         with patch.object(simkl_auth, "exchange_code", return_value=token or _Token()), \
              patch.object(simkl_auth, "fetch_account",
                           return_value={"id": account_id, "name": name}):
+            # Simkl names itself on every callback (RFC 9207); a test about
+            # something else sends what Simkl sends.
             return self.client.get("/auth/simkl/callback",
-                                   params={"state": state, "code": code, **params},
+                                   params={"state": state, "code": code,
+                                           "iss": simkl_auth.ISSUER, **params},
                                    follow_redirects=False)
 
     def identities(self):
@@ -231,6 +241,43 @@ class HandshakeBindingTests(SimklOAuthTestCase):
         self.assertEqual(resp.status_code, 400)
         self.assertEqual(self.identities(), [])
         self.assertEqual(self.user_count(), 1)
+
+class IssuerCheckTests(SimklOAuthTestCase):
+    """RFC 9207: a callback naming another issuer — or none — is not Simkl's,
+    and its code is never exchanged (the mix-up defence Simkl's reference asks
+    every client for)."""
+
+    def _refused_without_exchange(self, **params):
+        state = self.start(invite=self.mint_invite())
+        self.pin_handshake_cookie(state)
+
+        def _explode(*a, **kw):  # pragma: no cover — asserting it isn't called
+            raise AssertionError("a callback from another issuer reached Simkl")
+
+        with patch.object(simkl_auth, "exchange_code", side_effect=_explode), \
+             patch.object(simkl_auth, "fetch_account", side_effect=_explode):
+            resp = self.client.get("/auth/simkl/callback",
+                                   params={"state": state, "code": "auth-code", **params},
+                                   follow_redirects=False)
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(self.identities(), [])
+        # The single-use row is burned all the same.
+        self.assertIsNotNone(asyncio.run(db.fetch_value(
+            "SELECT consumed_at FROM auth_handshakes WHERE state = ?", (state,))))
+
+    def test_another_issuer_is_refused(self):
+        self._refused_without_exchange(iss="https://evil.example")
+
+    def test_a_missing_issuer_is_refused(self):
+        self._refused_without_exchange()
+
+    def test_a_lookalike_issuer_is_refused(self):
+        """Plain equality, never a prefix test."""
+        self._refused_without_exchange(iss="https://simkl.com.evil.example")
+
+    def test_simkls_own_issuer_completes(self):
+        self.assertEqual(self.callback(self.start(invite=self.mint_invite())).status_code, 303)
+
 
 class StartRouteTests(SimklOAuthTestCase):
     def test_start_redirects_to_simkl_with_the_configured_redirect_uri(self):
@@ -506,7 +553,7 @@ class LegacyTokenTests(SimklOAuthTestCase):
         self.sign_in_as(user)
         body = self.client.get("/me").text
         self.assertIn("Needs reconnecting", body)
-        self.assertIn('href="/auth/simkl/link"', body)
+        self.assertIn('hx-post="/auth/simkl/link"', body)
         self.assertNotIn(">Linked<", body)
 
 
@@ -617,7 +664,7 @@ class UnlinkTests(SharedRedirectUnlinkTests, SimklOAuthTestCase):
     def said(self, resp) -> str:
         self.assertEqual(resp.status_code, 200, resp.text)
         identities = resp.text.split('id="accountIdentities"', 1)[1]
-        return re.search(r'<p class="auth-error[^"]*" role="\w+">(.*?)</p>', identities, re.S).group(1)
+        return re.search(r'id="accountLinkMessage"[^>]*>(.*?)</p>', identities, re.S).group(1)
 
     def unlink(self):
         return self.client.post("/me/identities/unlink", json={"provider": "simkl"})

@@ -1496,17 +1496,20 @@ body.card-poster .card.is-series-premiere .poster-wrap { border-color: var(--gol
 .settings-modal:has(#stab_server:checked) [data-tab="server"],
 .settings-modal:has(#stab_trakt:checked) [data-tab="trakt"],
 .settings-modal:has(#stab_simkl:checked) [data-tab="simkl"],
+.settings-modal:has(#stab_sso:checked) [data-tab="sso"],
 .settings-modal:has(#stab_calendar:checked) [data-tab="calendar"],
 .settings-modal:has(#stab_integrations:checked) [data-tab="integrations"] { color: var(--gold-soft); border-bottom-color: var(--gold); }
 .settings-modal:has(#stab_server:checked) [data-tab-panel="server"],
 .settings-modal:has(#stab_trakt:checked) [data-tab-panel="trakt"],
 .settings-modal:has(#stab_simkl:checked) [data-tab-panel="simkl"],
+.settings-modal:has(#stab_sso:checked) [data-tab-panel="sso"],
 .settings-modal:has(#stab_calendar:checked) [data-tab-panel="calendar"],
 .settings-modal:has(#stab_integrations:checked) [data-tab-panel="integrations"] { display: flex; }
 /* A keyboard focus lands on the hidden radio, so the visible tab has to show it. */
 .settings-modal:has(#stab_server:focus-visible) [data-tab="server"],
 .settings-modal:has(#stab_trakt:focus-visible) [data-tab="trakt"],
 .settings-modal:has(#stab_simkl:focus-visible) [data-tab="simkl"],
+.settings-modal:has(#stab_sso:focus-visible) [data-tab="sso"],
 .settings-modal:has(#stab_calendar:focus-visible) [data-tab="calendar"],
 .settings-modal:has(#stab_integrations:focus-visible) [data-tab="integrations"] { outline: 2px solid var(--gold); outline-offset: -2px; }
 
@@ -3876,3 +3879,9 @@ a.ep-check:hover .ep-mark { opacity: 1; filter: none; }
 }
 .rewatch-pass input { flex: none; }
 .rewatch-when, .rewatch-whole { color: var(--muted, #94a3b8); }
+
+/* The single sign-on connection test's lines (_settings_oidc_test.html). */
+.oidc-test { list-style: none; margin: 0.5rem 0 0; padding: 0; display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.85rem; }
+.oidc-test .bad { color: var(--crimson); }
+/* The signing-algorithm boxes, side by side in one fieldset. */
+.inline-check { display: inline-flex; align-items: center; gap: 0.3rem; margin-right: 0.9rem; }

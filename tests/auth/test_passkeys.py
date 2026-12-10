@@ -232,6 +232,16 @@ class SigningInTests(PasskeyTestCase):
         self.assertEqual(self.client.get("/me").status_code, 200)
         self.assertIsNotNone(self.stored()[0]["last_used_at"])
 
+    def test_a_passkey_sign_in_ends_the_session_the_browser_arrived_with(self):
+        """See tests/auth/test_session_rotation.py: the arriving cookie's row
+        goes with the sign-in, whoever it named."""
+        device = self.holding()
+        other = self.make_user("arrived", calendar_approved=True)
+        arriving = self.sign_in_as(other)
+        self.assertEqual(self.sign_in(device).status_code, 204)
+        self.assertIsNone(asyncio.run(db.fetch_one(
+            "SELECT 1 FROM sessions WHERE id = ?", (arriving,))))
+
     def test_every_refusal_is_one_sentence(self):
         device = self.holding()
         other = self.make_user("other", calendar_approved=True)

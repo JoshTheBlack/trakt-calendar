@@ -140,7 +140,7 @@ def main() -> None:
         settings=Settings(trakt_client_id="perf-client-id", trakt_access_token="perf-access-token"),
         calendar_approved=True,
     ))
-    session_id = asyncio.run(auth.create_session(user_id))
+    session_id = asyncio.run(auth.create_session(user_id, replacing=None))
 
     by_day = _month_entries()
     total_cards = sum(len(v) for v in by_day.values())

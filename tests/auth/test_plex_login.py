@@ -466,6 +466,16 @@ class StillPendingTests(PlexAuthTestCase):
 class SignInOutcomeTests(PlexAuthTestCase):
     """The register-or-sign-in-or-link matrix, exercised through the poll."""
 
+    def test_a_sign_in_ends_the_session_the_browser_arrived_with(self):
+        """tests/auth/test_session_rotation.py says why."""
+        user = self.make_user("known", calendar_approved=True)
+        asyncio.run(db.transaction(lambda conn: auth.insert_linked_identity(
+            conn, user_id=user, provider="plex", provider_user_id=PLEX_ID)))
+        arriving = self.sign_in_as(self.make_user("arrived", calendar_approved=True))
+        self.assertSignedInTo(self.poll(self.start()), "/")
+        self.assertIsNone(asyncio.run(db.fetch_one(
+            "SELECT 1 FROM sessions WHERE id = ?", (arriving,))))
+
     def test_a_known_identity_signs_its_owner_in(self):
         user = self.make_user("known", calendar_approved=True)
         asyncio.run(db.transaction(lambda conn: auth.insert_linked_identity(

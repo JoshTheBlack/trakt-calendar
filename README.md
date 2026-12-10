@@ -155,6 +155,94 @@ unlinking a service.
 
 Tested in Chrome/Edge (Chromium) and Firefox on Windows. Safari and iOS are untested.
 
+### Single sign-on (OpenID Connect) — your own identity provider
+
+The instance can trust one OpenID Connect provider for signing in: Authentik, Keycloak,
+Authelia, Pocket ID, Zitadel or any provider that follows the standard. Its button
+("Continue with Single sign-on", or the label you choose) leads the sign-in and register
+pages, and an existing account links it from the Account page's Sign-in tab, which asks the
+provider who you are even if you are already signed in there.
+
+**At the provider**, create a confidential OAuth2/OpenID client (authorization code flow)
+and register the **Redirect URI** that Settings > Single sign-on shows —
+`<public base URL>/auth/oidc/callback`. Choose an asymmetric signing key: the app checks ID
+tokens with **ES256** (recommended), EdDSA, ES384/512, RS* or PS* (RSA keys of 2048 bits or
+more), and never with a shared-secret algorithm (HS256). In Authentik, that means picking a
+**Signing Key** on the provider; with none, Authentik signs with the client secret, and the
+Test connection button answers "The provider signs with none of the algorithms allowed
+here."
+
+**In Settings > Single sign-on**, enter the **Issuer URL** exactly as the provider states it
+(Authentik: `https://auth.example.com/application/o/<application slug>/`, trailing slash
+included), the client ID and the client secret, then press **Test connection**. It reads the
+provider's discovery document, checks the issuer matches, says which signing algorithms both
+sides accept and whether pushed authorization requests (PAR) are offered, and tries the
+client secret — without saving anything. Saving a change to the provider's settings reads
+its discovery again and refuses a configuration that cannot work, saying why. The other
+fields:
+
+- **Scopes** — `openid` is always asked for; the default adds `profile`. Add `groups` or
+  whatever your provider needs to release a group claim (Authentik's default `profile` scope
+  already carries `groups`).
+- **Signing algorithms** — which of the above you accept; only those the provider also
+  advertises are used.
+- **Trusted extra audiences** — client IDs that may appear in an ID token's audience beside
+  this one. Leave empty unless your provider adds them.
+- **Require pushed authorization requests (PAR)** — PAR is used whenever the provider offers
+  it; tick this to refuse sign-in when it does not.
+- **Provider CA certificate** — only for a provider whose certificate a private CA signed.
+  It is trusted for calls to that provider and nothing else.
+- **Accounts for people the provider signs in** — off, a new person needs an invite, as with
+  every other way in. On, anybody the provider lets into this application gets an account
+  (still waiting for calendar approval as usual) — so restrict the application at the provider,
+  or set an **Allowed group**: then only its members get an account without an invite. The
+  group is read from the **Group claim** (default `groups`) of the signed ID token, or from the
+  provider's userinfo answer when the token leaves it out. It does not stop an existing account
+  signing in; limit that at the provider or disable the account under Admin.
+- **Administrator group** — off when empty. Members become administrators here when they sign
+  in, and lose it at a sign-in without the group — but only if the group made them one, and
+  never the owner or the last administrator. **Anyone who can change that group's membership
+  at the provider can make themselves an administrator here**, including through any
+  self-service enrollment flow that adds people to groups. Grants and removals are logged.
+- **Sign out of the provider too** — signing out of a session the provider started also
+  signs out at the provider (and so out of every other application that uses it). Register
+  the **Post-logout redirect URI** Settings shows, `<public base URL>/auth/oidc/signed-out`.
+- **End sessions here when the provider ends them** — off by default. OpenID Connect
+  Back-Channel Logout: when a session ends at the provider, it tells this instance server
+  to server, and the sessions that provider session made here are signed out — the same
+  person signed in on another device stays signed in. A logout naming only the person signs
+  out every session the provider's sign-in made for them. Sessions made by a password, a
+  passkey or another service are never touched, nor is anybody else's. Register the **Back-channel logout URI** Settings shows,
+  `<public base URL>/auth/oidc/backchannel-logout`, at the provider (in Authentik: the
+  provider's **Logout URI**, with **Logout Method** Back-channel), and make sure the
+  provider can reach that address. A session ID (`sid`) is not required. Where one is sent,
+  a session signed in before this release (which recorded none) is signed out by any logout
+  of that person that names a session nothing here holds, but never one recorded under a
+  different session. The provider must not encrypt its tokens.
+
+An account's link is the provider's own pair of issuer and subject, so changing the Issuer
+URL to a different provider leaves existing links unable to sign in — they link again.
+The provider's address must be `https://`. For a provider on your own machine during
+development only, `OIDC_DEVELOPMENT_HTTP_ISSUER=1` admits `http://` to `localhost` /
+loopback, and the app logs a warning at every start while it is set.
+
+**Not supported:** multi-tenant Microsoft Entra ID (the `common` / `organizations`
+endpoints). Its ID tokens name each person's own tenant as their issuer, so accepting them
+means loosening the exact issuer check that stops one provider's tokens being taken for
+another's. A single-tenant Entra app (its own tenant's issuer) works like any other
+provider.
+
+**What Authentik sends a back-channel logout for.** Read from Authentik's source and its
+"Frontchannel and Backchannel logout" documentation (2025.8 and later): Authentik sends one
+whenever one of its own sessions is deleted — a person signing out of Authentik, an
+administrator deleting their session, and disabling or deleting the person, since Authentik
+deletes a disabled or deleted user's sessions with them. Its logout tokens always carry
+`sid` as well as `sub`, so ending one Authentik session signs out only what it made here. A session that simply lapses at Authentik is listed in its
+documentation but was not confirmed in the code.
+
+Tested in Chrome/Edge (Chromium), Firefox and WebKit on Windows against a stand-in provider.
+Safari and iOS are untested.
+
 ### `trusted_proxy_ips` — required for correct rate limiting
 
 Comma-separated CIDRs whose `X-Forwarded-For` this app believes. The default `127.0.0.1/32`

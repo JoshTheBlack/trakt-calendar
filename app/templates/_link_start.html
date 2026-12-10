@@ -1,0 +1,22 @@
+{#- A LINK START IS A POST, NEVER A LINK.
+
+   Starting to link a service onto the signed-in account binds a handshake to
+   this session and sends the browser to the service's approval page. As a GET
+   it could be started by any page on the web — SameSite=Lax sends the session
+   cookie on a cross-site top-level navigation — and a browser signed in at the
+   service as somebody else (a login CSRF there) whose approval the service
+   grants without a click would come back with THAT person's account linked
+   onto this one. A json-enc POST is one only this app's pages can make: the
+   shape guard (app/authz.py) refuses the form-encoded body a cross-site form
+   could send.
+
+   ANSWERED 204 + HX-Redirect, which htmx follows by assigning
+   window.location: the browser still reaches the service's authorize URL as a
+   top-level navigation — the one thing every service's documentation asks of
+   the start, and what a boosted XHR could not do (it cannot follow a redirect
+   cross-origin). A refusal is a sentence, swapped into `target`
+   (app/auth/routes.py's `refused`). -#}
+{% macro button(path, label, target, face='btn-ghost tiny') -%}
+<button type="button" class="{{ face }}" hx-post="{{ path }}" hx-json-enc
+        hx-target="{{ target }}" hx-swap="innerHTML">{{ label }}</button>
+{%- endmacro %}

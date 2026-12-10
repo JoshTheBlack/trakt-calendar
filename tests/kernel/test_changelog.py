@@ -175,7 +175,7 @@ class ChangelogRouteTests(unittest.TestCase):
         db.close_thread_connection()
 
     def sign_in(self) -> None:
-        session_id = asyncio.run(auth.create_session(self.user_id))
+        session_id = asyncio.run(auth.create_session(self.user_id, replacing=None))
         self.client.cookies.clear()
         self.client.cookies.set(auth.COOKIE_NAME_SECURE, session_id)
 

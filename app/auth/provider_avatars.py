@@ -90,8 +90,8 @@ MAX_BYTES = 5 * 1024 * 1024
 
 # Per provider, whole-host, lower-case. Every entry here was measured against a
 # live account (see the module docstring); none was inferred from a domain name.
-# An empty tuple would mean "this provider is not seeded at all", which is a
-# decision rather than an omission — no provider is in that state today.
+# An empty tuple means "this provider is not seeded at all", which is a
+# decision rather than an omission — single sign-on is in that state, and says why.
 ALLOWED_HOSTS: dict[str, tuple[str, ...]] = {
     "trakt": ("media.trakt.tv",),
     # BOTH ENDS OF PLEX'S REDIRECT. plex.tv is what the account payload names;
@@ -102,6 +102,11 @@ ALLOWED_HOSTS: dict[str, tuple[str, ...]] = {
     # NOT the social CDNs Simkl also hands back for an imported picture. See the
     # module docstring: this covers an avatar Simkl itself hosts and nothing else.
     "simkl": ("simkl.in",),
+    # NOT SEEDED, ON PURPOSE: the instance's own identity provider. Its `picture`
+    # claim is a URL on any host the operator's provider chooses, so there is no
+    # host to measure and allow — fetching it would be fetching wherever a claim
+    # points. app/auth/oidc_routes.py hands no avatar URL in.
+    "oidc": (),
 }
 
 # One hop covers every case measured (only Plex redirects, and only once). The
@@ -155,8 +160,13 @@ async def _plex_account(settings, token: str) -> dict:
 # How each sign-in service is asked for an account's current picture — one entry
 # per provider ALLOWED_HOSTS names, which tests/auth/test_provider_avatars.py
 # holds the two tables to.
+async def _no_account(settings, token: str) -> dict:
+    """Single sign-on keeps no token to ask with, and seeds no picture."""
+    return {}
+
+
 _ACCOUNT_LOOKUPS = {"trakt": _trakt_account, "simkl": _simkl_account,
-                    "plex": _plex_account}
+                    "plex": _plex_account, "oidc": _no_account}
 
 
 async def current_url(user_id: int, provider: str) -> str | None:

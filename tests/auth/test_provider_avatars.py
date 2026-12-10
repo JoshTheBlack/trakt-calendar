@@ -258,7 +258,14 @@ class RevocationTableTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(revocation.is_login_provider("tmdb"))
         self.assertNotIn("tmdb", revocation.LOGIN_PROVIDERS)
         self.assertIs(revocation.revoker("tmdb"), tmdb_routes)
-        self.assertEqual(set(revocation.LOGIN_PROVIDERS), {"trakt", "simkl", "plex"})
+        self.assertEqual(set(revocation.LOGIN_PROVIDERS), {"trakt", "simkl", "plex", "oidc"})
+
+    def test_single_sign_on_is_a_way_in_with_nothing_to_revoke(self):
+        """It keeps no access token, so unlinking it has nothing to tell the
+        provider."""
+        from app.auth import revocation
+        self.assertTrue(revocation.is_login_provider("oidc"))
+        self.assertIsNone(revocation.revoker("oidc"))
 
     async def test_plex_has_nothing_to_revoke(self):
         from app.auth import revocation

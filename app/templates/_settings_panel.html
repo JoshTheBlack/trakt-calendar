@@ -27,6 +27,7 @@
 {% import '_settings_fields.html' as settings_fields with context %}
 {% import '_filter_chip.html' as filter_chips %}
 {% set settings_tabs = [('server', '🖥️ Server'), ('trakt', '🎟️ Trakt'), ('simkl', '🟡 Simkl'),
+                        ('sso', '🔑 Single sign-on'),
                         ('calendar', '📅 Calendar'), ('integrations', '🔌 Integrations')] %}
 <dialog id="settingsModal" class="modal-overlay" closedby="any" data-modal-discard data-open-modal>
     <div class="modal settings-modal">
@@ -205,6 +206,82 @@
                 {{ settings_fields.checkbox('simkl_public_calendar_enabled', 'Include Simkl results on the calendar',
                                             settings.simkl_public_calendar_enabled,
                                             'On by default, and it applies whether or not the credentials above are filled in. Simkl\'s calendar files sit on a public CDN and need none of them, so this instance reads them even with this tab left blank — turn this off if you would rather it never asked. It does not affect the watch tracker, which reads each person\'s own Simkl account through their own link.') }}
+            </div>
+
+            {# ------------------------ Single sign-on ------------------------- #}
+            {# One OpenID Connect provider for the instance (app/auth/oidc.py). The
+               provider's discovery is read and checked whenever a setting a sign-in
+               depends on changes, so a save that cannot work is refused here. #}
+            {% set sso_label = settings.oidc_button_label or 'Single sign-on' %}
+            <div class="stab-panel" data-tab-panel="sso" role="tabpanel">
+                <p class="hint">Sign in through your own OpenID Connect provider — Authentik, Keycloak,
+                    Zitadel, single-tenant Entra ID. Create a confidential client there using the
+                    authorization code flow, and give it the redirect URI below.</p>
+                {% if oidc_redirect_uri %}
+                {{ settings_fields.copyable('s_oidc_redirect_uri', 'Redirect URI', oidc_redirect_uri,
+                                            "Register exactly this at the provider.") }}
+                {% else %}
+                <p class="hint">Set the public base URL on the Server tab first: the redirect URI is built from it.</p>
+                {% endif %}
+                {{ settings_fields.text('oidc_issuer', 'Issuer URL', settings.oidc_issuer,
+                                        placeholder='https://auth.example.com/application/o/distrakkl/',
+                                        hint="Exactly as the provider states it, trailing slash included. Changing it later unlinks everybody who signs in this way: an account here is tied to the issuer and the provider's id for the person.") }}
+                {{ settings_fields.text('oidc_client_id', 'Client ID', settings.oidc_client_id) }}
+                {{ settings_fields.secret('oidc_client_secret', 'Client secret',
+                                          'Sent only to the provider\'s token and pushed-request endpoints.') }}
+                {{ settings_fields.text('oidc_scopes', 'Scopes', settings.oidc_scopes,
+                                        hint='"openid" is always asked for. Add the scope your provider puts the group claim under if it needs one.') }}
+                <fieldset class="field">
+                    <legend>Signing algorithms</legend>
+                    {% for alg, box, ticked in oidc_algorithms %}
+                    <label class="inline-check">
+                        <input type="hidden" name="{{ box }}" value="0" form="settingsForm">
+                        <input type="checkbox" name="{{ box }}" value="1" form="settingsForm"
+                               autocomplete="off"{% if ticked %} checked{% endif %}> {{ alg }}
+                    </label>
+                    {% endfor %}
+                    <span class="hint">What an ID token may be signed with — and the provider must offer it too.
+                        ES256 is recommended: give the provider an EC P-256 signing key.</span>
+                </fieldset>
+                {{ settings_fields.text('oidc_extra_audiences', 'Trusted extra audiences', settings.oidc_extra_audiences,
+                                        hint='Leave empty unless your provider adds another audience to every token (Zitadel adds its project id). Space-separated. A token naming any other audience is refused.') }}
+                {{ settings_fields.text('oidc_button_label', 'Button label', settings.oidc_button_label,
+                                        hint='Drawn as "Continue with …" on the sign-in page.') }}
+                {{ settings_fields.checkbox('oidc_require_par', 'Require pushed authorization requests (PAR)',
+                                            settings.oidc_require_par,
+                                            'PAR is used whenever the provider offers it. Tick this to refuse to sign in without it.') }}
+                {{ settings_fields.textarea('oidc_ca_pem', 'Provider CA certificate', settings.oidc_ca_pem,
+                                            placeholder='-----BEGIN CERTIFICATE-----',
+                                            hint='Only for a provider whose certificate a private CA signed. PEM, certificates only. Trusted for calls to the provider and nothing else.') }}
+                {{ settings_fields.checkbox('oidc_open_registration', 'Accounts for people ' ~ sso_label ~ ' signs in',
+                                            settings.oidc_open_registration,
+                                            'Off: somebody new needs an invite, as with every other way in. On: anybody the provider lets sign in to this application gets an account (waiting for approval, as usual).') }}
+                {{ settings_fields.text('oidc_allowed_group', 'Allowed group', settings.oidc_allowed_group,
+                                        hint='With the box above ticked, only members of this group get an account without an invite. Exact name. It does not stop an existing account signing in — limit that at the provider, or disable the account here.') }}
+                {{ settings_fields.text('oidc_group_claim', 'Group claim', settings.oidc_group_claim,
+                                        hint='The claim the provider lists groups in. Read from the ID token, or from userinfo when the token lacks it.') }}
+                {{ settings_fields.text('oidc_admin_group', 'Administrator group', settings.oidc_admin_group,
+                                        hint='Empty: off. Members of this group become administrators here when they sign in, and lose it at a sign-in without it (never the owner or the last administrator). Anyone who can change this group\'s membership at the provider can make themselves an administrator here — including through any self-service enrollment flow that adds people to groups. Turning this off leaves the administrators it made; remove them under Admin.') }}
+                {{ settings_fields.checkbox('oidc_provider_logout', 'Sign out of ' ~ sso_label ~ ' too',
+                                            settings.oidc_provider_logout,
+                                            'Signing out of a session ' ~ sso_label ~ ' started also signs out at the provider — and so out of every other app that uses it. Needs the post-logout redirect URI below registered there.') }}
+                {% if oidc_logout_uri %}
+                {{ settings_fields.copyable('s_oidc_logout_uri', 'Post-logout redirect URI', oidc_logout_uri,
+                                            "Register exactly this at the provider if you turn signing out there on.") }}
+                {% endif %}
+                {{ settings_fields.checkbox('oidc_backchannel_logout', 'End sessions here when ' ~ sso_label ~ ' ends them',
+                                            settings.oidc_backchannel_logout,
+                                            'Back-channel logout: the provider tells this instance, server to server, when a session ends there, and every session ' ~ sso_label ~ ' started here for that account is signed out. Sessions made by a password, a passkey or another service are never touched. Needs the back-channel logout URI below registered there. Off: every such call is refused.') }}
+                {% if oidc_backchannel_uri %}
+                {{ settings_fields.copyable('s_oidc_backchannel_uri', 'Back-channel logout URI', oidc_backchannel_uri,
+                                            "Register exactly this at the provider. Session ID (sid) required: no. A logout naming a session ends only the sessions made in it; one naming only the account ends every session the provider started for it.") }}
+                {% endif %}
+                <div class="field">
+                    <button type="button" class="btn-ghost small" hx-post="/settings/oidc/test" hx-json-enc
+                            hx-include="#settingsForm" hx-target="#oidcTestResult" hx-swap="innerHTML">Test connection</button>
+                    <span class="hint">Tries what is typed above without saving it.</span>
+                    <div id="oidcTestResult" aria-live="polite"></div>
+                </div>
             </div>
 
             {# --------------------------- Calendar ---------------------------- #}

@@ -5106,6 +5106,52 @@ def MIGRATION_53(conn: sqlite3.Connection) -> None:
                  "ON watch_plays(user_id, watched_at)")
 
 
+# 54 — single sign-on through an OpenID Connect provider (app/auth/oidc.py).
+#
+# The identity itself needs no column: it is (issuer, subject), kept in
+# linked_identities.provider_user_id as "issuer#subject" under provider "oidc".
+# Three facts do:
+#
+#   users.admin_from_oidc         THE GROUP MAPPING MADE THIS ACCOUNT AN ADMIN.
+#                                 An administrator group at the provider may
+#                                 grant admin at sign-in, and the mapping may
+#                                 take back ONLY what it gave: a hand grant in
+#                                 the admin screen clears it, so a later absence
+#                                 of the group never demotes one
+#                                 (admin.apply_admin_group).
+#   linked_identities.id_token    The provider's last ID token, SEALED, kept only
+#                                 while "sign out of the provider too" is on: it
+#                                 is the id_token_hint an RP-initiated logout
+#                                 sends. In sealed_stores.STORES with the other
+#                                 tokens, so a key rotation re-seals it.
+#   sessions.signed_in_with       Which way in made the session, so signing out
+#                                 of one made by the provider is the only
+#                                 sign-out that also signs out there. NULL for a
+#                                 session made before this column existed, which
+#                                 then signs out of this app alone.
+#   sessions.provider_sid         WHICH PROVIDER SESSION MADE IT: the validated
+#                                 ID token's `sid`, spelled "issuer#sid"
+#                                 (oidc.provider_session_id), so a back-channel
+#                                 logout naming one provider session ends the
+#                                 sessions it made here and no other — not the
+#                                 same person's on another device. NULL for every
+#                                 session the provider did not make, for one
+#                                 whose ID token named no sid, and for one made
+#                                 before the column; a logout whose sid matches
+#                                 nothing falls back to the NULL ones of the
+#                                 account it names (sessions.
+#                                 revoke_provider_session), never to another sid.
+#                                 Its index is partial: most sessions hold none.
+MIGRATION_54 = """
+ALTER TABLE users ADD COLUMN admin_from_oidc INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE linked_identities ADD COLUMN id_token TEXT;
+ALTER TABLE sessions ADD COLUMN signed_in_with TEXT;
+ALTER TABLE sessions ADD COLUMN provider_sid TEXT;
+CREATE INDEX ix_sessions_provider_sid ON sessions(provider_sid)
+    WHERE provider_sid IS NOT NULL;
+"""
+
+
 MIGRATIONS: list[tuple[int, str | Callable[[sqlite3.Connection], None]]] = [
     (1, MIGRATION_1),
     (2, MIGRATION_2),
@@ -5160,6 +5206,7 @@ MIGRATIONS: list[tuple[int, str | Callable[[sqlite3.Connection], None]]] = [
     (51, MIGRATION_51),
     (52, MIGRATION_52),
     (53, MIGRATION_53),
+    (54, MIGRATION_54),
 ]
 
 

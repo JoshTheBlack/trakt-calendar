@@ -4,8 +4,8 @@ Three entry points and one exit, the same shape Trakt's flow has:
 
   GET /auth/simkl/start     public. Begins a SIGN-IN (or, with an invite, a
                             registration) and sends the browser to Simkl.
-  GET /auth/simkl/link      signed in. Begins a LINK of a Simkl account onto the
-                            account already in session.
+  POST /auth/simkl/link     signed in, json-enc. Begins a LINK of a Simkl account
+                            onto the account already in session.
   GET /auth/simkl/callback  public. Where Simkl sends the browser back.
 
 The callback is the sensitive one, and everything it does before touching Simkl
@@ -62,6 +62,7 @@ from ..templating import templates
 # Bound as `simkl_auth` because inside app/auth/ a bare `simkl` would read as the
 # Simkl SOURCE (app/providers/simkl/); this is the login flow.
 from . import provider_login
+from . import routes as auth_routes
 from . import simkl as simkl_auth
 from .levels import AuthLevel
 
@@ -184,16 +185,27 @@ async def _begin(
     session_id: str | None = None,
     invite_token: str | None = None,
 ):
-    """Create a handshake and redirect the browser to Simkl's approval screen.
+    """Create a handshake and send the browser to Simkl's approval screen.
 
     Throttled per address on the same counter the other providers' start routes
     use, so an unauthenticated caller cannot mint handshake rows in a loop — or
     get a fresh budget by rotating between providers.
+
+    A SIGN-IN is a navigation, answered with a 303 (or a notice page); a LINK is
+    a json-enc POST from the account page, answered with 204 + HX-Redirect (or a
+    sentence) — templates/_link_start.html says why. Either way the browser
+    opens Simkl's authorize URL as a top-level navigation, which is what Simkl's
+    reference asks ("Open this URL in the user's browser").
     """
+    by_post = purpose == "link"
     settings = await load_settings()
     if await auth.handshake_start_limited(request, settings):
+        if by_post:
+            return auth_routes.refused(request, TOO_MANY_STARTS)
         return await _notice(request, "Too many attempts", TOO_MANY_STARTS, status=429)
     if not settings.simkl_login_configured:
+        if by_post:
+            return auth_routes.refused(request, NOT_CONFIGURED)
         return await _notice(request, "Not available", NOT_CONFIGURED, status=provider_login.SERVER_SIDE_FAILURE)
     # PKCE is mandatory under Simkl's v2 authorization — see app/auth/simkl.py's
     # docstring. The verifier is stored on THIS handshake row and never leaves
@@ -203,11 +215,9 @@ async def _begin(
         provider=PROVIDER, purpose=purpose, session_id=session_id,
         invite_token=invite_token or None, pkce_verifier=verifier,
     )
-    response = RedirectResponse(
-        simkl_auth.authorize_url(
-            settings.simkl_client_id, settings.public_base_url, state, challenge),
-        status_code=303,
-    )
+    target = simkl_auth.authorize_url(
+        settings.simkl_client_id, settings.public_base_url, state, challenge)
+    response = auth_routes.go_to(target) if by_post else RedirectResponse(target, status_code=303)
     # Pins the handshake to this browser as well as to this row, so a callback
     # completed in a different browser than the one that left is refused.
     auth.set_handshake_cookie(response, state, settings, request)
@@ -226,15 +236,18 @@ async def simkl_start(request: Request):
     )
 
 
-@guard.get("/auth/simkl/link", AuthLevel.SESSION)
+@guard.post("/auth/simkl/link", AuthLevel.SESSION)
 async def simkl_link(request: Request):
     """Begin linking a Simkl account to the account already signed in.
 
     Signed-in only, and bound to this exact session: linking from a logged-out
     page is what would let a callback attach an identity to whoever happened to
-    be signed in when it arrived.
+    be signed in when it arrived. A json-enc POST, for the reason
+    templates/_link_start.html gives; it was a GET only because it copied
+    Trakt's first shape.
     """
     user = await auth.require_session(request)
+    await authz.json_body(request)
     return await _begin(request, purpose="link", session_id=user.session_id)
 
 
@@ -270,6 +283,14 @@ async def simkl_callback(request: Request):
 
     code = (request.query_params.get("code") or "").strip()
     if not code:
+        return await _handshake_refused(request)
+    # THE ISSUER, BEFORE THE CODE IS SPENT (RFC 9207 §2.4, which Simkl's own
+    # reference asks of every client). A missing `iss` fails the same plain
+    # equality a wrong one does: Simkl sends it on every callback, so its absence
+    # means the callback was not Simkl's. Checked after the handshake is consumed,
+    # so a refused callback still burns its single-use row.
+    if request.query_params.get("iss") != simkl_auth.ISSUER:
+        logger.warning("Simkl callback refused: its iss is not Simkl's")
         return await _handshake_refused(request)
     if not settings.simkl_login_configured:  # pragma: no cover — cleared mid-flow
         return await _notice(request, "Not available", NOT_CONFIGURED, status=provider_login.SERVER_SIDE_FAILURE)

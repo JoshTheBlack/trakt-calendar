@@ -119,7 +119,7 @@ class PasswordTests(AuthTestCase):
         """A transparent rehash is not a password change: the secret is the same,
         so the user's other sessions stay valid."""
         user_id = await self.make_user(password="hunter2hunter2")
-        session_id = await auth.create_session(user_id)
+        session_id = await auth.create_session(user_id, replacing=None)
         await auth.update_password_hash(user_id, await auth.hash_password("hunter2hunter2"))
         self.assertIsNotNone(await auth.validate_session(session_id))
 
@@ -213,7 +213,7 @@ class UserTests(AuthTestCase):
 class SessionTests(AuthTestCase):
     async def test_create_and_validate(self):
         user_id = await self.make_user(calendar_approved=True, is_admin=True)
-        session_id = await auth.create_session(user_id, user_agent="tests", ip_address="10.0.0.1")
+        session_id = await auth.create_session(user_id, replacing=None, user_agent="tests", ip_address="10.0.0.1")
         current = await auth.validate_session(session_id)
         self.assertIsNotNone(current)
         self.assertEqual(current.user_id, user_id)
@@ -231,7 +231,7 @@ class SessionTests(AuthTestCase):
     async def test_initial_lifetimes(self):
         user_id = await self.make_user()
         start = db.now()
-        session_id = await auth.create_session(user_id, now=start)
+        session_id = await auth.create_session(user_id, replacing=None, now=start)
         row = await db.fetch_one("SELECT * FROM sessions WHERE id = ?", (session_id,))
         self.assertEqual(row["expires_at"], start + 14 * DAY)
         self.assertEqual(row["absolute_expires_at"], start + 60 * DAY)
@@ -239,14 +239,14 @@ class SessionTests(AuthTestCase):
     async def test_expired_session_is_rejected(self):
         user_id = await self.make_user()
         start = db.now()
-        session_id = await auth.create_session(user_id, now=start)
+        session_id = await auth.create_session(user_id, replacing=None, now=start)
         self.assertIsNone(await auth.validate_session(session_id, now=start + 14 * DAY))
         self.assertIsNone(await auth.validate_session(session_id, now=start + 15 * DAY))
 
     async def test_sliding_refresh_extends_expiry(self):
         user_id = await self.make_user()
         start = db.now()
-        session_id = await auth.create_session(user_id, now=start)
+        session_id = await auth.create_session(user_id, replacing=None, now=start)
 
         later = start + 10 * DAY
         current = await auth.validate_session(session_id, now=later)
@@ -264,7 +264,7 @@ class SessionTests(AuthTestCase):
         """An active session must not cause a database write on every request."""
         user_id = await self.make_user()
         start = db.now()
-        session_id = await auth.create_session(user_id, now=start)
+        session_id = await auth.create_session(user_id, replacing=None, now=start)
 
         soon = start + 59 * 60
         current = await auth.validate_session(session_id, now=soon)
@@ -279,7 +279,7 @@ class SessionTests(AuthTestCase):
     async def test_touch_false_never_writes(self):
         user_id = await self.make_user()
         start = db.now()
-        session_id = await auth.create_session(user_id, now=start)
+        session_id = await auth.create_session(user_id, replacing=None, now=start)
         await auth.validate_session(session_id, now=start + 5 * DAY, touch=False)
         row = await db.fetch_one("SELECT * FROM sessions WHERE id = ?", (session_id,))
         self.assertEqual(row["expires_at"], start + 14 * DAY)
@@ -290,7 +290,7 @@ class SessionTests(AuthTestCase):
         confirm it still dies at the absolute cap measured from creation."""
         user_id = await self.make_user()
         start = db.now()
-        session_id = await auth.create_session(user_id, now=start)
+        session_id = await auth.create_session(user_id, replacing=None, now=start)
 
         for step in range(1, 6):  # +10d through +50d: all valid, all sliding
             now = start + step * 10 * DAY
@@ -307,13 +307,13 @@ class SessionTests(AuthTestCase):
 
     async def test_disabled_account_invalidates_the_session(self):
         user_id = await self.make_user()
-        session_id = await auth.create_session(user_id)
+        session_id = await auth.create_session(user_id, replacing=None)
         await db.execute("UPDATE users SET is_disabled = 1 WHERE id = ?", (user_id,))
         self.assertIsNone(await auth.validate_session(session_id))
 
     async def test_revoke_session_hard_deletes(self):
         user_id = await self.make_user()
-        session_id = await auth.create_session(user_id)
+        session_id = await auth.create_session(user_id, replacing=None)
         await auth.revoke_session(session_id)
         self.assertIsNone(await auth.validate_session(session_id))
         self.assertEqual(await db.fetch_value("SELECT COUNT(*) FROM sessions"), 0)
@@ -321,9 +321,9 @@ class SessionTests(AuthTestCase):
     async def test_revoke_user_sessions_spares_other_users(self):
         alice = await self.make_user(username="alice")
         bob = await self.make_user(username="bob")
-        await auth.create_session(alice)
-        await auth.create_session(alice)
-        bob_session = await auth.create_session(bob)
+        await auth.create_session(alice, replacing=None)
+        await auth.create_session(alice, replacing=None)
+        bob_session = await auth.create_session(bob, replacing=None)
         self.assertEqual(await auth.revoke_user_sessions(alice), 2)
         self.assertIsNotNone(await auth.validate_session(bob_session))
 
@@ -331,9 +331,9 @@ class SessionTests(AuthTestCase):
         """Enforced by set_password itself rather than left to each caller to
         remember, so it holds for admin-driven resets too."""
         user_id = await self.make_user(password="hunter2hunter2")
-        sessions = [await auth.create_session(user_id) for _ in range(3)]
+        sessions = [await auth.create_session(user_id, replacing=None) for _ in range(3)]
         other = await self.make_user(username="bob")
-        other_session = await auth.create_session(other)
+        other_session = await auth.create_session(other, replacing=None)
 
         await auth.set_password(user_id, "a-brand-new-password")
 
@@ -351,8 +351,8 @@ class SessionTests(AuthTestCase):
     async def test_sweep_deletes_only_dead_sessions(self):
         user_id = await self.make_user()
         start = db.now()
-        dead = await auth.create_session(user_id, now=start - 20 * DAY)
-        alive = await auth.create_session(user_id, now=start)
+        dead = await auth.create_session(user_id, replacing=None, now=start - 20 * DAY)
+        alive = await auth.create_session(user_id, replacing=None, now=start)
         self.assertEqual(await auth.sweep_expired_sessions(start), 1)
         rows = {r["id"] for r in await db.fetch_all("SELECT id FROM sessions")}
         self.assertEqual(rows, {alive})
@@ -360,13 +360,13 @@ class SessionTests(AuthTestCase):
 
     async def test_deleting_a_user_cascades_to_sessions(self):
         user_id = await self.make_user()
-        session_id = await auth.create_session(user_id)
+        session_id = await auth.create_session(user_id, replacing=None)
         await db.execute("DELETE FROM users WHERE id = ?", (user_id,))
         self.assertIsNone(await auth.validate_session(session_id))
 
     async def test_has_trakt_identity_reflects_linked_identities(self):
         user_id = await self.make_user()
-        session_id = await auth.create_session(user_id)
+        session_id = await auth.create_session(user_id, replacing=None)
         self.assertFalse((await auth.validate_session(session_id)).has_trakt_identity)
 
         def _link(conn):
@@ -377,7 +377,7 @@ class SessionTests(AuthTestCase):
 
         # A Plex link is not a Trakt link, and distrakt needs specifically Trakt.
         other = await self.make_user(username="bob")
-        other_session = await auth.create_session(other)
+        other_session = await auth.create_session(other, replacing=None)
         await db.transaction(lambda conn: auth.insert_linked_identity(
             conn, user_id=other, provider="plex", provider_user_id=999))
         self.assertFalse((await auth.validate_session(other_session)).has_trakt_identity)
@@ -388,7 +388,7 @@ class SessionTests(AuthTestCase):
         is an ADDITIONAL acceptable linkage, not a replacement for a Trakt one,
         and an account holding both is neither required nor a problem."""
         user_id = await self.make_user(username="simkl-only")
-        session_id = await auth.create_session(user_id)
+        session_id = await auth.create_session(user_id, replacing=None)
         await db.transaction(lambda conn: auth.insert_linked_identity(
             conn, user_id=user_id, provider="simkl", provider_user_id=777))
         current = await auth.validate_session(session_id)
@@ -401,7 +401,7 @@ class SessionTests(AuthTestCase):
         """Plex signs somebody in; it exposes no watch history this app can read,
         so it is not a linkage the tracker can be opened with."""
         user_id = await self.make_user(username="plex-only")
-        session_id = await auth.create_session(user_id)
+        session_id = await auth.create_session(user_id, replacing=None)
         await db.transaction(lambda conn: auth.insert_linked_identity(
             conn, user_id=user_id, provider="plex", provider_user_id=888))
         self.assertFalse((await auth.validate_session(session_id)).has_tracker_identity)
@@ -410,7 +410,7 @@ class SessionTests(AuthTestCase):
 class DependencyTests(AuthTestCase):
     async def _request_for(self, **flags):
         user_id = await self.make_user(**flags)
-        session_id = await auth.create_session(user_id)
+        session_id = await auth.create_session(user_id, replacing=None)
         return fake_request(cookies={auth.COOKIE_NAME_SECURE: session_id})
 
     async def test_signed_out_is_401_at_every_level(self):
@@ -440,7 +440,7 @@ class DependencyTests(AuthTestCase):
         """No linked service is asked for: an approved account that linked
         nothing keeps a tracker of what it marks watched there."""
         user_id = await self.make_user(calendar_approved=True)
-        session_id = await auth.create_session(user_id)
+        session_id = await auth.create_session(user_id, replacing=None)
         await db.transaction(lambda conn: auth.insert_linked_identity(
             conn, user_id=user_id, provider="trakt", provider_user_id=1))
         request = fake_request(cookies={auth.COOKIE_NAME_SECURE: session_id})
@@ -450,7 +450,7 @@ class DependencyTests(AuthTestCase):
 
         unlinked = await self.make_user(username="unlinked", calendar_approved=True,
                                         distrakt_approved=True)
-        unlinked_session = await auth.create_session(unlinked)
+        unlinked_session = await auth.create_session(unlinked, replacing=None)
         self.assertIsNotNone(await auth.require_distrakt(fake_request(
             cookies={auth.COOKIE_NAME_SECURE: unlinked_session})))
 

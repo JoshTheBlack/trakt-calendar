@@ -96,7 +96,8 @@ class RotationTestCase(unittest.TestCase):
         """A value in every declared column, and the canary, each sealed under
         `key` by the code that seals it in the app."""
         with keys(key):
-            save_settings(Settings(sonarr_api_key="sonarr-secret", tmdb_api_key="tmdb-secret"))
+            save_settings(Settings(sonarr_api_key="sonarr-secret", tmdb_api_key="tmdb-secret",
+                                   oidc_client_secret="made-up-oidc-secret"))
             run(encryption_flow.encrypt_now())
             user_id = run(_make_user())
 
@@ -105,6 +106,8 @@ class RotationTestCase(unittest.TestCase):
                     conn, user_id=user_id, provider="trakt", provider_user_id="u-1",
                     access_token="access-1", refresh_token="refresh-1")
             identity_id = run(db.transaction(link))
+            # Single sign-on's kept sign-out hint, as its callback stores one.
+            run(identities.store_id_token("trakt", "u-1", "made-up.id.token"))
             # Nothing writes TMDB's v3 session yet; the column is declared sealed,
             # so it is sealed here as such a writer would.
             run(db.execute("UPDATE linked_identities SET session_token = ? WHERE id = ?",
@@ -248,12 +251,13 @@ class ResealTests(RotationTestCase):
     def test_a_pass_resumes_from_values_some_other_writer_already_moved(self):
         self.seal_everything_under(OLD)
         with keys(NEW, OLD):
-            # A re-save seals two secrets under the new key before the pass runs.
-            save_settings(Settings(sonarr_api_key="sonarr-secret", tmdb_api_key="tmdb-secret"))
+            # A re-save seals the three secrets under the new key before the pass runs.
+            save_settings(Settings(sonarr_api_key="sonarr-secret", tmdb_api_key="tmdb-secret",
+                                   oidc_client_secret="made-up-oidc-secret"))
             moved = every_sealed_value()
             self.assertEqual(run(key_rotation.census()).needs_previous["app_secrets.value"], 0)
             written = run(key_rotation.reseal())
-            self.assertEqual(written, len(moved) - 2)
+            self.assertEqual(written, len(moved) - 3)
             # What the other writer sealed was not rewritten.
             after = every_sealed_value()
             for where, stored in moved.items():
@@ -358,7 +362,7 @@ class StartupTests(RotationTestCase):
             self.assertEqual(encryption_flow.health(), encryption_flow.HEALTHY)
             admin = run(auth.create_user(username="root", password=None, settings=Settings(),
                                          is_admin=True))
-            client.cookies.set(auth.COOKIE_NAME_SECURE, run(auth.create_session(admin)))
+            client.cookies.set(auth.COOKIE_NAME_SECURE, run(auth.create_session(admin, replacing=None)))
             panel = client.get("/settings/fragments/panel")
             self.assertEqual(panel.status_code, 200)
             self.assertIn("3 sealed values open under no", panel.text)

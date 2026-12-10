@@ -60,7 +60,7 @@ def test_pick_page_renders_the_shared_chrome_context(client, settings):
     user_id = asyncio.run(auth.create_user(
         username="chromecheck", password="hunter2hunter2",
         settings=settings, calendar_approved=True))
-    session_id = asyncio.run(auth.create_session(user_id))
+    session_id = asyncio.run(auth.create_session(user_id, replacing=None))
     client.cookies.set(auth.COOKIE_NAME_SECURE, session_id)
 
     resp = client.get("/")

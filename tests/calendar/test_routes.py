@@ -116,7 +116,7 @@ class CalendarRouteTestCase(unittest.TestCase):
             username=username, password="hunter2hunter2", settings=_configured_settings(), **flags))
 
     def sign_in_as(self, user_id: int) -> None:
-        session_id = asyncio.run(auth.create_session(user_id))
+        session_id = asyncio.run(auth.create_session(user_id, replacing=None))
         self.client.cookies.clear()
         self.client.cookies.set(auth.COOKIE_NAME_SECURE, session_id)
 
