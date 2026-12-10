@@ -554,7 +554,7 @@ class TokenRevocationOnUnlinkTests(SettingsSurfaceTestCase):
         self.assertEqual(self.revoked, [])
         # Said beside the rows, since only the account holder can finish it.
         identities = resp.text.split('id="accountIdentities"', 1)[1]
-        line = re.search(r'<p class="auth-error[^"]*" role="alert">(.*?)</p>', identities, re.S).group(1)
+        line = re.search(r'id="accountLinkMessage"[^>]*>(.*?)</p>', identities, re.S).group(1)
         self.assertIn("trakt.tv", line)
 
 

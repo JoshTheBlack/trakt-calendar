@@ -537,10 +537,21 @@ class EveryPageAgreesTests(unittest.TestCase):
         """
         for name in PAGES:
             source = read(name)
-            for path in ("/auth/trakt/start", "/auth/trakt/link", "/auth/plex/start"):
+            for path in ("/auth/trakt/start", "/auth/simkl/start", "/auth/plex/start"):
                 for tag in re.findall(rf'<a [^>]*href="{re.escape(path)}[^"]*"[^>]*>', source):
                     with self.subTest(page=name, tag=tag[:60]):
                         self.assertIn('hx-boost="false"', tag)
+
+    def test_no_template_links_to_a_link_start(self):
+        """Starting to link a service that signs in is a POST
+        (templates/_link_start.html says why), so a link to one is a control
+        that answers 405 — or, if the route ever answered a GET again, a start
+        any other site could make."""
+        for path in sorted(TEMPLATES_DIR.glob("*.html")):
+            source = path.read_text(encoding="utf-8")
+            for start in ("/auth/trakt/link", "/auth/simkl/link", "/auth/oidc/link"):
+                with self.subTest(template=path.name, start=start):
+                    self.assertNotIn(f'href="{start}', source)
 
     def test_the_download_links_opt_out_of_boosting(self):
         """htmx boosts every link under a boosted <body> and ignores `download`,

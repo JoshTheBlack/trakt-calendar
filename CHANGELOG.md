@@ -14,6 +14,7 @@ All notable changes to this project are documented here. Format loosely follows 
 ### Fixed
 - 🛡️ **Signing in with Simkl now checks that the answer came from Simkl** (the `iss` Simkl sends back), as Simkl's documentation asks.
 - 🛡️ **Signing in now ends the session the browser was already holding**, whichever way you sign in, so a copy of the old session cookie stops working.
+- 🛡️ **Connecting Trakt or Simkl to your account can no longer be started by another website**, which together with a forged sign-in at the service could have connected someone else's account to yours.
 
 ## 🏷️ [1.3.1] - 2026-11-24
 

@@ -116,11 +116,17 @@ class SimklOAuthTestCase(AppTestCase):
         return asyncio.run(auth.create_invite(created_by=self.admin_id, **kwargs))["token"]
 
     def start(self, path="/auth/simkl/start", **params) -> str:
-        """Begin a flow and return the `state` the app generated."""
-        resp = self.client.get(path, params=params, follow_redirects=False)
-        self.assertEqual(resp.status_code, 303, resp.text)
-        query = parse_qs(urlsplit(resp.headers["location"]).query)
-        return query["state"][0]
+        """Begin a flow and return the `state` the app generated. A link start
+        is a json-enc POST answered with HX-Redirect; a sign-in a GET's 303."""
+        if path.endswith("/link"):
+            resp = self.client.post(path, json={})
+            self.assertEqual(resp.status_code, 204, resp.text)
+            target = resp.headers["HX-Redirect"]
+        else:
+            resp = self.client.get(path, params=params, follow_redirects=False)
+            self.assertEqual(resp.status_code, 303, resp.text)
+            target = resp.headers["location"]
+        return parse_qs(urlsplit(target).query)["state"][0]
 
     def pin_handshake_cookie(self, state) -> None:
         """Pretend the browser still holds the cookie for `state`. It is checked
@@ -547,7 +553,7 @@ class LegacyTokenTests(SimklOAuthTestCase):
         self.sign_in_as(user)
         body = self.client.get("/me").text
         self.assertIn("Needs reconnecting", body)
-        self.assertIn('href="/auth/simkl/link"', body)
+        self.assertIn('hx-post="/auth/simkl/link"', body)
         self.assertNotIn(">Linked<", body)
 
 
@@ -658,7 +664,7 @@ class UnlinkTests(SharedRedirectUnlinkTests, SimklOAuthTestCase):
     def said(self, resp) -> str:
         self.assertEqual(resp.status_code, 200, resp.text)
         identities = resp.text.split('id="accountIdentities"', 1)[1]
-        return re.search(r'<p class="auth-error[^"]*" role="\w+">(.*?)</p>', identities, re.S).group(1)
+        return re.search(r'id="accountLinkMessage"[^>]*>(.*?)</p>', identities, re.S).group(1)
 
     def unlink(self):
         return self.client.post("/me/identities/unlink", json={"provider": "simkl"})

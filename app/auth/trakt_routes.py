@@ -4,8 +4,8 @@ Three entry points and one exit:
 
   GET /auth/trakt/start     public. Begins a SIGN-IN (or, with an invite, a
                             registration) and sends the browser to Trakt.
-  GET /auth/trakt/link      signed in. Begins a LINK of a Trakt account onto the
-                            account already in session.
+  POST /auth/trakt/link     signed in, json-enc. Begins a LINK of a Trakt account
+                            onto the account already in session.
   GET /auth/trakt/callback  public. Where Trakt sends the browser back.
 
 The callback is the sensitive one, and everything it does before touching Trakt
@@ -37,6 +37,7 @@ from ..templating import templates
 # Bound as `trakt_auth` because inside app/auth/ a bare `trakt` would read as the
 # Trakt SOURCE (app/providers/trakt/); this is the login flow.
 from . import provider_login
+from . import routes as auth_routes
 from . import trakt as trakt_auth
 from .levels import AuthLevel
 from .routes import TRAKT_RECONNECT_NOTICE
@@ -146,25 +147,33 @@ async def _begin(
     session_id: str | None = None,
     invite_token: str | None = None,
 ):
-    """Create a handshake and redirect the browser to Trakt's approval screen.
+    """Create a handshake and send the browser to Trakt's approval screen.
 
     Throttled per address on the same counter Plex's start route uses, so an
     unauthenticated caller cannot mint handshake rows in a loop — or get a second
     budget by alternating between the two providers.
+
+    A SIGN-IN is a navigation, answered with a 303 (or a notice page); a LINK is
+    a json-enc POST from the account page, answered with 204 + HX-Redirect (or a
+    sentence) — templates/_link_start.html says why. Either way the browser
+    reaches Trakt as a top-level navigation.
     """
+    by_post = purpose == "link"
     settings = await load_settings()
     if await auth.handshake_start_limited(request, settings):
+        if by_post:
+            return auth_routes.refused(request, TOO_MANY_STARTS)
         return await _notice(request, "Too many attempts", TOO_MANY_STARTS, status=429)
     if not settings.trakt_login_configured:
+        if by_post:
+            return auth_routes.refused(request, NOT_CONFIGURED)
         return await _notice(request, "Not available", NOT_CONFIGURED, status=provider_login.SERVER_SIDE_FAILURE)
     state = await auth.create_handshake(
         provider=PROVIDER, purpose=purpose, session_id=session_id,
         invite_token=invite_token or None,
     )
-    response = RedirectResponse(
-        trakt_auth.authorize_url(settings.trakt_client_id, settings.public_base_url, state),
-        status_code=303,
-    )
+    target = trakt_auth.authorize_url(settings.trakt_client_id, settings.public_base_url, state)
+    response = auth_routes.go_to(target) if by_post else RedirectResponse(target, status_code=303)
     # Pins the handshake to this browser as well as to this row, so a callback
     # completed in a different browser than the one that left is refused.
     auth.set_handshake_cookie(response, state, settings, request)
@@ -183,15 +192,23 @@ async def trakt_start(request: Request):
     )
 
 
-@guard.get("/auth/trakt/link", AuthLevel.SESSION)
+@guard.post("/auth/trakt/link", AuthLevel.SESSION)
 async def trakt_link(request: Request):
     """Begin linking a Trakt account to the account already signed in.
 
     Signed-in only, and bound to this exact session: linking from a logged-out
     page is what would let a callback attach an identity to whoever happened to
     be signed in when it arrived.
+
+    A POST, and the shape guard's json-only rule is what makes it one no other
+    site can start: templates/_link_start.html says what a GET let through.
+    It was a GET only because a link was the first shape a start took
+    (/auth/trakt/start beside it); nothing about Trakt asked for one — its
+    authorize URL just has to be reached by a top-level navigation, which the
+    HX-Redirect answer is.
     """
     user = await auth.require_session(request)
+    await authz.json_body(request)
     return await _begin(request, purpose="link", session_id=user.session_id)
 
 

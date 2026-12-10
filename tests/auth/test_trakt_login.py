@@ -105,11 +105,17 @@ class TraktOAuthTestCase(AppTestCase):
         return asyncio.run(auth.create_invite(created_by=self.admin_id, **kwargs))["token"]
 
     def start(self, path="/auth/trakt/start", **params) -> str:
-        """Begin a flow and return the `state` the app generated."""
-        resp = self.client.get(path, params=params, follow_redirects=False)
-        self.assertEqual(resp.status_code, 303, resp.text)
-        query = parse_qs(urlsplit(resp.headers["location"]).query)
-        return query["state"][0]
+        """Begin a flow and return the `state` the app generated. A link start
+        is a json-enc POST answered with HX-Redirect; a sign-in a GET's 303."""
+        if path.endswith("/link"):
+            resp = self.client.post(path, json={})
+            self.assertEqual(resp.status_code, 204, resp.text)
+            target = resp.headers["HX-Redirect"]
+        else:
+            resp = self.client.get(path, params=params, follow_redirects=False)
+            self.assertEqual(resp.status_code, 303, resp.text)
+            target = resp.headers["location"]
+        return parse_qs(urlsplit(target).query)["state"][0]
 
     def pin_handshake_cookie(self, state) -> None:
         """Pretend the browser still holds the cookie for `state`.
@@ -520,7 +526,7 @@ class UnlinkTests(SharedRedirectUnlinkTests, TraktOAuthTestCase):
         self.assertEqual(resp.status_code, 200, resp.text)
         self.assertIn('id="accountCard"', resp.text)
         identities = resp.text.split('id="accountIdentities"', 1)[1]
-        return re.search(r'<p class="auth-error[^"]*" role="\w+">(.*?)</p>', identities, re.S).group(1)
+        return re.search(r'id="accountLinkMessage"[^>]*>(.*?)</p>', identities, re.S).group(1)
 
     def test_unlinking_revokes_the_token_at_trakt(self):
         user = self.make_user("revoker", calendar_approved=True)
@@ -531,7 +537,7 @@ class UnlinkTests(SharedRedirectUnlinkTests, TraktOAuthTestCase):
         self.assertEqual(self.said(resp), "")
         self.assertEqual(self.revoked, [stored])
         # The card redrawn without the row's unlink and with its Connect back.
-        self.assertIn('href="/auth/trakt/link"', resp.text)
+        self.assertIn('hx-post="/auth/trakt/link"', resp.text)
 
     def test_a_refused_unlink_does_not_revoke_the_token(self):
         """The account keeps the identity, so the token it holds has to keep
