@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from html.parser import HTMLParser
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -671,6 +672,130 @@ class SettingsTests(OidcTestCase):
         self.client.cookies.clear()
         self.sign_in_as(self.make_user("someone", calendar_approved=True))
         self.assertIn(self.client.post("/settings/oidc/test", json={}).status_code, (403, 404))
+
+
+class _Node:
+    def __init__(self, tag, attrs, parent):
+        self.tag, self.attrs, self.parent = tag, dict(attrs), parent
+        self.children: list[_Node] = []
+        self.text = ""
+
+    def walk(self):
+        yield self
+        for child in self.children:
+            yield from child.walk()
+
+    def closest(self, cls):
+        node = self
+        while node is not None:
+            if cls in (node.attrs.get("class") or "").split():
+                return node
+            node = node.parent
+        return None
+
+
+class _Tree(HTMLParser):
+    VOID = {"input", "br", "hr", "img", "meta", "link", "source", "col", "area", "wbr"}
+
+    def __init__(self, page):
+        super().__init__(convert_charrefs=True)
+        self.root = self.at = _Node("#root", {}, None)
+        self.feed(page)
+
+    def handle_starttag(self, tag, attrs):
+        node = _Node(tag, attrs, self.at)
+        self.at.children.append(node)
+        if tag not in self.VOID:
+            self.at = node
+
+    def handle_endtag(self, tag):
+        node = self.at
+        while node is not None and node.tag != tag:
+            node = node.parent
+        if node is not None and node.parent is not None:
+            self.at = node.parent
+
+    def handle_data(self, data):
+        self.at.text += data
+
+
+def what_the_test_button_sends(page: str, typed: dict) -> dict:
+    """The JSON the panel's Test connection button posts, worked out from the
+    markup the way htmx does: its `hx-include` names the element whose named
+    controls are sent (`#id`, or `closest .class` — an ancestor), a checkbox only
+    when ticked, the last of two controls of one name winning as json-enc's
+    object does; `typed` stands in for what the administrator typed into a field.
+    No browser in the suite, so this is the button's request read off the page —
+    which is where the bug lived: the include named the empty <form> the panel's
+    fields join by `form=` rather than contain, and the button sent nothing."""
+    tree = _Tree(page)
+    button = next(n for n in tree.root.walk()
+                  if n.attrs.get("hx-post") == "/settings/oidc/test")
+    include = button.attrs.get("hx-include") or ""
+    if include.startswith("closest ."):
+        scope = button.closest(include[len("closest ."):])
+    elif include.startswith("#"):
+        scope = next((n for n in tree.root.walk() if n.attrs.get("id") == include[1:]), None)
+    else:
+        raise AssertionError(f"an include this helper does not read: {include!r}")
+    assert scope is not None, include
+    sent: dict = {}
+    for node in scope.walk():
+        name = node.attrs.get("name")
+        if not name or node.tag not in ("input", "textarea", "select"):
+            continue
+        kind = node.attrs.get("type", "text")
+        if kind == "checkbox" and "checked" not in node.attrs:
+            continue
+        value = node.text if node.tag == "textarea" else node.attrs.get("value", "")
+        sent[name] = typed.get(name, value)
+    return sent
+
+
+class _PressesTestConnection(OidcTestCase):
+    """Test connection tries what the PAGE holds, saved or not — through the
+    request the button really makes, not a JSON body a test made up."""
+
+    def setUp(self):
+        super().setUp()
+        self.sign_in_as(self.owner)
+
+    def press(self, **typed):
+        page = self.client.get("/settings/fragments/panel").text
+        body = what_the_test_button_sends(page, typed)
+        return body, self.client.post("/settings/oidc/test", json=body)
+
+
+class ConnectionTestFromThePageTests(_PressesTestConnection):
+
+    def test_one_value_changed_with_the_secret_left_blank_uses_the_stored_secret(self):
+        body, resp = self.press(oidc_client_id="made-up-other-client")
+        self.assertEqual(body.get("oidc_client_secret", ""), "", "the page drew the stored secret")
+        self.assertIn("oidc_client_id", body)
+        # The provider is asked with the TYPED client id and the STORED secret:
+        # the made-up provider accepts only its own client id, so it refuses.
+        self.assertIn("refused", resp.text)
+        self.assertNotIn(CLIENT_SECRET, resp.text)
+        self.assertEqual(load_settings().oidc_client_id, CLIENT_ID, "the test saved what it tried")
+        _, resp = self.press()
+        self.assertIn("The client secret is accepted.", resp.text)
+
+
+class ConnectionTestOfAFreshSetupTests(_PressesTestConnection):
+    """Nothing about single sign-on saved at all: the first visit to the tab."""
+
+    def make_settings(self):
+        return Settings(simkl_public_calendar_enabled=False, public_base_url=ORIGIN)
+
+    def test_a_fresh_setup_is_tried_as_typed_before_anything_is_saved(self):
+        body, resp = self.press(oidc_issuer=ISSUER, oidc_client_id=CLIENT_ID,
+                                oidc_client_secret=CLIENT_SECRET)
+        self.assertEqual(resp.status_code, 200)
+        self.assertNotIn("Fill in", resp.text)
+        self.assertIn("The client secret is accepted.", resp.text)
+        self.assertNotIn(CLIENT_SECRET, resp.text)
+        self.assertEqual(load_settings().oidc_issuer, "", "the test saved what it tried")
+        self.assertFalse(load_settings().oidc_client_secret, "the test saved the secret")
 
 
 # ── the pages ────────────────────────────────────────────────────────────────
