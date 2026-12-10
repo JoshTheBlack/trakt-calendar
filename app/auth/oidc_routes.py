@@ -306,7 +306,7 @@ async def _finish_login(request: Request, settings: Settings, identity: auth.Pro
                         provider_sid: str | None):
     outcome = await provider_login.complete_provider_login(
         identity=identity, handshake=handshake, request=request, settings=settings,
-        already_linked=_already_linked(settings),
+        already_linked=_already_linked(settings), service=_label(settings),
         vouched=oidc_claims.registration_vouched(settings, groups),
         provider_sid=provider_sid,
     )

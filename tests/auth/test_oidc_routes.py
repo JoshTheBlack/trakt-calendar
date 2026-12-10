@@ -14,13 +14,14 @@ No network.
 from __future__ import annotations
 
 import asyncio
+import html
 import logging
 from html.parser import HTMLParser
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from app import auth, db
-from app.auth import admin, oidc
+from app.auth import admin, oidc, provider_login, routes as auth_routes
 from app.config import Settings
 from tests.auth import _oidc_provider as fake
 from tests.auth._oidc_provider import CLIENT_ID, CLIENT_SECRET, ISSUER, FakeProvider
@@ -337,6 +338,20 @@ class RegistrationTests(OidcTestCase):
     def test_without_the_switch_an_unknown_person_needs_an_invite(self):
         self.assertEqual(self.sign_in().status_code, 403)
         self.assertEqual(self.identities(), [])
+
+    def test_no_invite_is_told_there_is_no_account_rather_than_a_bad_invite(self):
+        resp = self.sign_in()
+        self.assertEqual(resp.status_code, 403)
+        said = html.unescape(resp.text)
+        self.assertIn(provider_login.no_account(load_settings().oidc_label), said)
+        self.assertNotIn(auth_routes.INVALID_INVITE, said)
+
+    def test_an_unusable_invite_still_says_the_invite_is_not_valid(self):
+        resp = self.sign_in(invite="made-up-never-existed")
+        self.assertEqual(resp.status_code, 403)
+        said = html.unescape(resp.text)
+        self.assertIn(auth_routes.INVALID_INVITE, said)
+        self.assertNotIn("account for this", said)
 
     def test_an_invite_registers_as_with_every_way_in(self):
         token = asyncio.run(auth.create_invite(created_by=self.owner))["token"]

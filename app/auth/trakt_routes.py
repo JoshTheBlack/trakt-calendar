@@ -315,7 +315,7 @@ async def _finish_login(request: Request, settings: Settings,
     """Render provider_login's sign-in completion as a browser redirect."""
     outcome = await provider_login.complete_provider_login(
         identity=identity, handshake=handshake, request=request, settings=settings,
-        already_linked=ALREADY_LINKED,
+        already_linked=ALREADY_LINKED, service="Trakt",
     )
     if isinstance(outcome, provider_login.Refusal):
         return await _refusal_notice(request, outcome, _LOGIN_NOTICES)

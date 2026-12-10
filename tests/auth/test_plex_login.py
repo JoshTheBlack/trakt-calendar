@@ -30,7 +30,7 @@ from unittest.mock import patch
 import httpx
 
 from app import auth, db
-from app.auth import plex as plex_auth, plex_routes, routes as auth_routes
+from app.auth import plex as plex_auth, plex_routes, provider_login, routes as auth_routes
 from app.config import Settings
 from tests.support import save_settings
 from tests.support import AppTestCase
@@ -501,7 +501,9 @@ class SignInOutcomeTests(PlexAuthTestCase):
         somebody controls some plex.tv account."""
         self.sign_out()
         before = self.user_count()
-        self.assertStopped(self.poll(self.start()), auth_routes.INVALID_INVITE)
+        resp = self.poll(self.start())
+        self.assertStopped(resp, provider_login.no_account("Plex"))
+        self.assertNotIn("invite link is not valid", resp.text)
         self.assertEqual(self.user_count(), before)
         self.assertEqual(self.identities(), [])
 

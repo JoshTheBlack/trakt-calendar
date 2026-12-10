@@ -42,11 +42,12 @@ imports it.
 from __future__ import annotations
 
 import asyncio
+import html
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from app import auth, db
-from app.auth import routes as auth_routes
+from app.auth import provider_login, routes as auth_routes
 from tests.support import save_settings
 from tests.support import ORIGIN
 
@@ -258,9 +259,26 @@ class SharedRedirectSignInTests(_RedirectProvider):
         before = self.user_count()
         resp = self.callback(self.start())
         self.assertEqual(resp.status_code, 403)
-        self.assertIn(auth_routes.INVALID_INVITE, resp.text)
         self.assertEqual(self.user_count(), before)
         self.assertEqual(self.identities(), [])
+
+    def test_no_invite_is_told_there_is_no_account_rather_than_a_bad_invite(self):
+        """Nobody pressed an invite link, so a sentence about one would be wrong:
+        the person is told this sign-in has no account yet and what to do."""
+        self.sign_out()
+        resp = self.callback(self.start())
+        self.assertEqual(resp.status_code, 403)
+        said = html.unescape(resp.text)
+        self.assertNotIn(auth_routes.INVALID_INVITE, said)
+        self.assertIn(provider_login.no_account(self.PROVIDER.capitalize()), said)
+
+    def test_an_unusable_invite_still_says_the_invite_is_not_valid(self):
+        self.sign_out()
+        resp = self.callback(self.start(invite="never-existed"))
+        self.assertEqual(resp.status_code, 403)
+        said = html.unescape(resp.text)
+        self.assertIn(auth_routes.INVALID_INVITE, said)
+        self.assertNotIn("account for this", said)
 
     def test_a_valid_invite_registers_and_grants_calendar(self):
         self.sign_out()

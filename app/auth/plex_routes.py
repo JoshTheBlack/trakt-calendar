@@ -275,7 +275,7 @@ async def _finish_login(request: Request, settings, identity: auth.ProviderIdent
     """
     outcome = await provider_login.complete_provider_login(
         identity=identity, handshake=handshake, request=request, settings=settings,
-        already_linked=ALREADY_LINKED,
+        already_linked=ALREADY_LINKED, service="Plex",
     )
     if isinstance(outcome, provider_login.Refusal):
         return _stopped(request, outcome.message)
