@@ -283,7 +283,8 @@ async def oidc_callback(request: Request):
     if handshake["purpose"] == "link":
         return await _finish_link(request, settings, identity, current)
     return await _finish_login(request, settings, identity, handshake, groups,
-                               id_token=tokens.id_token)
+                               id_token=tokens.id_token,
+                               provider_sid=oidc.session_of(claims, disco.issuer))
 
 
 async def _finish_link(request: Request, settings: Settings,
@@ -301,11 +302,13 @@ async def _finish_link(request: Request, settings: Settings,
 
 
 async def _finish_login(request: Request, settings: Settings, identity: auth.ProviderIdentity,
-                        handshake, groups: oidc_claims.Groups, *, id_token: str):
+                        handshake, groups: oidc_claims.Groups, *, id_token: str,
+                        provider_sid: str | None):
     outcome = await provider_login.complete_provider_login(
         identity=identity, handshake=handshake, request=request, settings=settings,
         already_linked=_already_linked(settings),
         vouched=oidc_claims.registration_vouched(settings, groups),
+        provider_sid=provider_sid,
     )
     if isinstance(outcome, provider_login.Refusal):
         return await _notice_for(request, outcome, _LOGIN_NOTICES)

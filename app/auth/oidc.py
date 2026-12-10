@@ -260,6 +260,28 @@ def provider_user_id(issuer: str, sub: str) -> str:
     return f"{issuer}#{sub}"
 
 
+def provider_session_id(issuer: str, sid: str) -> str:
+    """A provider SESSION's key, `sessions.provider_sid`: (iss, sid), spelled
+    like `provider_user_id`. A sid is the provider's own name for one of its
+    sessions and is unique only within its issuer (Front-Channel Logout 1.0 §3),
+    so the issuer travels with it — a second provider configured later can never
+    name this one's sessions."""
+    return f"{issuer}#{sid}"
+
+
+def session_of(claims: dict, issuer: str) -> str | None:
+    """The provider session a VALIDATED ID token says it was issued in, as
+    `provider_session_id` spells it — or None where it names none, or names one
+    no back-channel logout could match (not a short string: the logout token's
+    own `sid` is refused past MAX_SUB_LENGTH). None is a session a logout
+    naming a sid ends only as the account-wide fallback
+    (`sessions.revoke_provider_session`), never one with another sid."""
+    sid = claims.get("sid")
+    if not isinstance(sid, str) or not 0 < len(sid) <= MAX_SUB_LENGTH:
+        return None
+    return provider_session_id(issuer, sid)
+
+
 def development_http_allowed() -> bool:
     return os.environ.get(DEVELOPMENT_ENV, "").strip() == "1"
 

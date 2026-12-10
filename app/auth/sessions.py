@@ -105,11 +105,15 @@ async def create_session(
     ip_address: str | None = None,
     now: int | None = None,
     signed_in_with: str | None = None,
+    provider_sid: str | None = None,
 ) -> str:
     """Create a session row and return its opaque id, which is the cookie value.
 
     `signed_in_with` names the service whose sign-in made it (provider_login
     passes the identity's provider); see CurrentUser.signed_in_with.
+    `provider_sid` names the identity provider's own session that made it
+    (`oidc.session_of`, from the validated ID token), which is what lets a
+    back-channel logout end this session alone (`revoke_provider_session`).
 
     `replacing` IS REQUIRED: the session id the browser ARRIVED with (its
     session cookie, `cookies.read_session_cookie`), or None. That row is deleted
@@ -132,10 +136,10 @@ async def create_session(
             conn.execute("DELETE FROM sessions WHERE id = ?", (replacing,))
         conn.execute(
             "INSERT INTO sessions (id, user_id, created_at, expires_at, absolute_expires_at, "
-            "last_seen_at, user_agent, ip_address, signed_in_with) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "last_seen_at, user_agent, ip_address, signed_in_with, provider_sid) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (session_id, user_id, ts, expires, absolute, ts, (user_agent or "")[:400],
-             ip_address, signed_in_with),
+             ip_address, signed_in_with, provider_sid),
         )
 
     await db.transaction(_write)
@@ -258,6 +262,38 @@ async def revoke_sessions_made_by(user_id: int, provider: str) -> int:
     result = await db.execute(
         "DELETE FROM sessions WHERE user_id = ? AND signed_in_with = ?", (user_id, provider))
     return result.rowcount
+
+
+async def revoke_provider_session(provider: str, provider_sid: str, *,
+                                  user_id: int | None) -> int:
+    """End the sessions ONE provider session made (`provider_sid`, spelled by
+    `oidc.provider_session_id`), and nothing else; how many ended.
+
+    `user_id`, where the provider also named the account, narrows it to that
+    account's — and only then is there a fallback: when no session here holds
+    that sid, the account's sessions this provider made that hold NO sid (made
+    before the column, or from an ID token that named none) end instead, since
+    any of them may be the one the provider means. Never a session holding a
+    DIFFERENT sid — that is the same person signed in elsewhere, which the
+    provider did not end — and never one a password, a passkey or another
+    service made (`signed_in_with`). Without `user_id` there is no account to
+    fall back within, so a sid nothing holds ends nothing. One transaction, so
+    the fallback is decided against the same rows it deletes."""
+    def _work(conn: db.Connection) -> int:
+        if user_id is None:
+            return conn.execute(
+                "DELETE FROM sessions WHERE provider_sid = ? AND signed_in_with = ?",
+                (provider_sid, provider)).rowcount
+        ended = conn.execute(
+            "DELETE FROM sessions WHERE provider_sid = ? AND signed_in_with = ? "
+            "AND user_id = ?", (provider_sid, provider, user_id)).rowcount
+        if ended:
+            return ended
+        return conn.execute(
+            "DELETE FROM sessions WHERE user_id = ? AND signed_in_with = ? "
+            "AND provider_sid IS NULL", (user_id, provider)).rowcount
+
+    return await db.transaction(_work)
 
 
 async def sweep_expired_sessions(now: int | None = None) -> int:

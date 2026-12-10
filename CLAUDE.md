@@ -444,10 +444,15 @@ opt-in, `oidc_backchannel_logout`): the ID token's checks through the same
 jti acted on ONCE — a bounded in-process replay cache that refuses a new token
 when full rather than forget a live one — and a per-address budget, in process
 too, since login_attempts' key types are fixed by its schema and a row per
-unauthenticated POST would queue writes. What it ends is
-`sessions.revoke_sessions_made_by`: the account (iss, sub) is linked to, its
-sessions `signed_in_with` the provider, never a password's or another
-account's. It answers 200 or a bare 400, `no-store`, and is the shape guard's
+unauthenticated POST would queue writes. What it ends is only ever sessions
+`signed_in_with` the provider, never a password's or another account's, and
+narrowed by the provider's session: a session records the ID token's `sid` at
+sign-in (`sessions.provider_sid`, "iss#sid", `oidc.session_of`), a token with a
+`sid` ends the sessions holding it — within the account its `sub` is linked to
+where it names one — and, only where none holds it and a `sub` names the
+account, that account's sessions holding NO sid, never one with another
+(`sessions.revoke_provider_session`); a `sub` alone ends every session the
+provider made for the account (`revoke_sessions_made_by`). It answers 200 or a bare 400, `no-store`, and is the shape guard's
 one exemption (above).
 `tests/auth/test_oidc.py`, `test_oidc_routes.py` and `test_oidc_backchannel.py`
 hold each property, against `tests/auth/_oidc_provider.py`'s made-up provider.

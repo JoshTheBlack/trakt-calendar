@@ -21,21 +21,34 @@ what makes it a logout and nothing else —
   - a `typ` header, where sent, of logout+jwt (§2.4's explicit typing) or JWT;
   - `jti` present and NOT SEEN BEFORE (`_Seen`): a token is acted on once.
 
-WHAT IT ENDS is `end_sessions`: the sessions the provider's sign-in made for the
-account the token's (iss, sub) is linked to (`sessions.signed_in_with`), never a
-session a password, a passkey or another service made. A token naming the
-provider's session alone (`sid`, no `sub`) ends nothing yet: no session here
-records which provider session made it. Ending nothing is still a success (§2.8):
-the provider is told the logout was received, and a person with no session here
-is a normal case.
+WHAT IT ENDS is `end_sessions`, and only ever sessions the provider's own
+sign-in made (`sessions.signed_in_with`) — never one a password, a passkey or
+another service made:
+
+  - a token with a `sid` ends the sessions made in THAT provider session, the
+    ones whose `sessions.provider_sid` is its (iss, sid)
+    (`oidc.provider_session_id`, written at sign-in from the ID token's `sid`) —
+    and, where it names a `sub` too, only that account's. The same person signed
+    in on another device holds another sid and stays signed in;
+  - where no session holds that sid and the token names a `sub`, the account's
+    sessions that hold NO sid end instead (made before the column, or from an ID
+    token that named none: any of them may be the one meant) — never one holding
+    a different sid (`sessions.revoke_provider_session`);
+  - a token with a `sub` alone ends every session the provider made for the
+    account (iss, sub) is linked to (`sessions.revoke_sessions_made_by`).
+
+A `sub` is read only through the identity it is linked to: a `sub` linked to no
+account here ends nothing, whatever `sid` it carries. Ending nothing is still a
+success (§2.8): the provider is told the logout was received, and a person with
+no session here is a normal case.
 
 THE REPLAY CACHE IS IN PROCESS AND BOUNDED. A `jti` is remembered until no
 token carrying it could pass the age check again (its `iat` plus MAX_AGE_SECONDS
 plus twice the leeway), and at most REPLAY_ENTRIES at once; full of live entries,
 a NEW token is refused rather than one remembered entry dropped — dropping one
 would let that token be played again. Only a token whose signature verified is
-remembered, so only the provider can fill it, and the address limit
-(`lockout.backchannel_limited`) bounds how fast. A restart forgets it: a token
+remembered, so only the provider can fill it, and the address budget
+(`BUDGET`) bounds how fast. A restart forgets it: a token
 replayed after one can end only sessions its own (iss, sub) started, within
 MAX_AGE_SECONDS of its issue — what the provider had asked for anyway.
 
@@ -207,13 +220,21 @@ async def validate_logout_token(cfg: oidc.Config, disco: oidc.Discovery, token: 
 
 
 async def end_sessions(logout: Logout) -> int:
-    """End the sessions this logout speaks for; how many ended. Only sessions
-    the provider's own sign-in made, of the account (iss, sub) is linked to."""
-    if logout.sub is None:
-        return 0
-    row = await identities.find_identity(oidc.PROVIDER, oidc.provider_user_id(logout.issuer, logout.sub))
-    if row is None:
-        return 0
-    ended = await sessions.revoke_sessions_made_by(int(row["user_id"]), oidc.PROVIDER)
-    logger.info("Back-channel logout ended %d session(s) for account %s", ended, row["user_id"])
+    """End the sessions this logout speaks for (the module says which); how
+    many ended."""
+    user_id = None
+    if logout.sub is not None:
+        row = await identities.find_identity(
+            oidc.PROVIDER, oidc.provider_user_id(logout.issuer, logout.sub))
+        if row is None:
+            return 0
+        user_id = int(row["user_id"])
+    if logout.sid is not None:
+        ended = await sessions.revoke_provider_session(
+            oidc.PROVIDER, oidc.provider_session_id(logout.issuer, logout.sid),
+            user_id=user_id)
+    else:
+        ended = await sessions.revoke_sessions_made_by(user_id, oidc.PROVIDER)
+    logger.info("Back-channel logout ended %d session(s)%s", ended,
+                "" if user_id is None else f" for account {user_id}")
     return ended
