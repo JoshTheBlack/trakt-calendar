@@ -101,6 +101,13 @@
 </div>
 {% endmacro %}
 <div class="auth-list" id="accountIdentities">
+  {# The instance's own identity provider: a row only where it is set up or this
+     account already holds a link to it, so an instance without single sign-on
+     shows nothing about it. #}
+  {% if oidc_login_configured or 'oidc' in linked %}
+  {{ service_row('oidc', oidc_label, oidc_login_configured, '/auth/oidc/link',
+                needs='issuer, client ID, client secret and public base URL', posts=true) }}
+  {% endif %}
   {{ service_row('trakt', 'Trakt', trakt_login_configured, '/auth/trakt/link', posts=true) }}
   {{ service_row('simkl', 'Simkl', simkl_login_configured, '/auth/simkl/link', posts=true) }}
   {# Plex needs no registration of its own on this instance, so it is always

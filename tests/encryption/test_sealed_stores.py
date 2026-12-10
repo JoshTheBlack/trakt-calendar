@@ -32,7 +32,7 @@ APP = Path(__file__).resolve().parents[2] / "app"
 
 # Every module calling secrets_box.seal, and what it seals.
 SEALERS = {
-    "auth/identities.py": "linked_identities' tokens",
+    "auth/identities.py": "linked_identities' tokens, single sign-on's id_token included",
     "auth/handshakes.py": "auth_handshakes.pkce_verifier",
     "config.py": "app_secrets.value",
     "auth/secrets_backfill.py": "whatever STORES declares, from plaintext",
@@ -92,6 +92,8 @@ class EverySealedColumnIsDeclaredTests(unittest.TestCase):
         identity_id = asyncio.run(db.transaction(link))
         asyncio.run(identities.store_identity_tokens(
             identity_id, access_token="a2", refresh_token="r2", token_expires_at=None))
+        # The sign-out hint single sign-on keeps (made-up text, not a real token).
+        asyncio.run(identities.store_id_token("trakt", "u-1", "made-up.id.token"))
         state = asyncio.run(handshakes.create_handshake(
             provider="tmdb", purpose="login", pkce_verifier="v"))
         asyncio.run(handshakes.hold_on_handshake(state, "request-token"))

@@ -44,6 +44,7 @@ from fastapi.responses import Response
 
 from . import auth, authz, cache, config, db, route_params, secrets_box
 from .auth import encryption_flow, encryption_routes
+from .auth import identities, oidc as oidc_auth
 from .auth import routes as auth_routes, simkl as simkl_auth, trakt as trakt_auth, trakt_routes
 from .auth import AuthLevel
 from .calendar import resolve as calendar_resolve, vocab
@@ -252,6 +253,7 @@ async def _trakt_context(settings: Settings, admin, *, linked: bool = False,
 async def _panel_context(request: Request) -> dict:
     settings = await load_settings()
     admin = await auth.current_user(request)
+    allowed = oidc_auth.parse_algorithms(settings.oidc_algorithms)
     return {
         "request": request,
         "settings": settings,
@@ -259,6 +261,12 @@ async def _panel_context(request: Request) -> dict:
         "server": _server_facts(request, settings),
         "trakt_redirect_uri": _redirect_uri(trakt_auth, settings),
         "simkl_redirect_uri": _redirect_uri(simkl_auth, settings),
+        "oidc_redirect_uri": _redirect_uri(oidc_auth, settings),
+        "oidc_logout_uri": (oidc_auth.post_logout_redirect_uri(settings.public_base_url)
+                            if settings.public_base_url else ""),
+        # One box per algorithm the instance can accept, ticked where allowed.
+        "oidc_algorithms": [(alg, OIDC_ALGORITHM_PREFIX + alg, alg in allowed)
+                            for alg in oidc_auth.ALGORITHMS],
         **await _trakt_context(settings, admin),
         "pairing": await _pairing(admin.user_id),
         "device_message": "",
@@ -347,7 +355,8 @@ async def save_settings_form(request: Request):
     data = await authz.json_body(request)
     current = await load_settings()
     try:
-        settings = config.apply_form(current, {**data, **vocab.specs_from_form(data)})
+        settings = config.apply_form(current, {**data, **vocab.specs_from_form(data),
+                                               **_oidc_algorithms_from_form(data)})
     except config.SettingsFormError as exc:
         return _notice(request, str(exc))
     changes_secret = any(getattr(settings, name) != getattr(current, name) for name in SECRET_FIELDS)
@@ -355,12 +364,19 @@ async def save_settings_form(request: Request):
         return _notice(request, _KEY_UNHEALTHY, recovery=True)
     if "cookie_secure" in data and (error := _cookie_secure_error(settings, request)):
         return _notice(request, error)
+    if error := await _oidc_save_error(current, settings):
+        return _notice(request, error)
     # The one save path allowed to remove a credential, and only the ones the
     # administrator ticked a clear box for (`config.form_clears`). NOT every
     # blank field: a credential no configured key opens loads as blank
     # (`secrets_box.readable`), so a blank here can be a value nobody touched,
     # and a Save of any other setting deleted it for good.
     await save_settings(settings, cleared=config.form_clears(data))
+    # The provider is read again at the next sign-in, under what was just saved;
+    # and a kept sign-out hint goes with the setting it served.
+    oidc_auth.forget_cached()
+    if current.oidc_provider_logout and not settings.oidc_provider_logout:
+        await identities.drop_id_tokens(oidc_auth.PROVIDER)
     # Re-check Sonarr/Radarr/Seerr immediately so buttons reflect the new config
     # right away, and invalidate the library cache so the next fetch re-pulls with
     # the new credentials rather than serving the stale cache until it expires.
@@ -370,6 +386,95 @@ async def save_settings_form(request: Request):
     # anything about swapping — the same answer the rankings board gives with
     # HX-Location.
     return Response(status_code=204, headers={"HX-Refresh": "true"})
+
+
+# What the single sign-on tab's algorithm boxes post under, one per entry of
+# oidc.ALGORITHMS, each with a hidden "0" companion like every settings box.
+OIDC_ALGORITHM_PREFIX = "oidc_alg:"
+
+# The single sign-on settings whose change means the provider's discovery is
+# read again before the save is accepted: each decides whether a sign-in can work.
+_OIDC_CHECKED_FIELDS = ("oidc_issuer", "oidc_client_id", "oidc_algorithms",
+                        "oidc_require_par", "oidc_ca_pem", "oidc_provider_logout")
+
+
+def _oidc_algorithms_from_form(data: dict) -> dict:
+    """The allowlist the ticked boxes say, as the one stored field — only when
+    the form drew the boxes, so a form without them leaves the field alone. Only
+    names oidc.ALGORITHMS holds can come back: a posted "oidc_alg:HS256" names
+    nothing."""
+    if not any(str(name).startswith(OIDC_ALGORITHM_PREFIX) for name in data):
+        return {}
+    return {"oidc_algorithms": " ".join(
+        alg for alg in oidc_auth.ALGORITHMS
+        if route_params.ticked(route_params.last_value(data.get(OIDC_ALGORITHM_PREFIX + alg))))}
+
+
+def _oidc_field_error(settings: Settings) -> str | None:
+    """What is wrong with the single sign-on fields on their own."""
+    if error := oidc_auth.issuer_error(settings.oidc_issuer):
+        return error
+    if error := oidc_auth.ca_pem_error(settings.oidc_ca_pem):
+        return error
+    if settings.oidc_issuer and not oidc_auth.parse_algorithms(settings.oidc_algorithms):
+        return "Allow at least one signing algorithm for single sign-on."
+    if any(ch in value for ch in "\r\n" for value in (
+            settings.oidc_group_claim, settings.oidc_admin_group, settings.oidc_allowed_group)):
+        return "A group name can't span lines."
+    if any(ch.isspace() for ch in settings.oidc_group_claim):
+        return "The group claim is one claim name, with no spaces."
+    return None
+
+
+async def _oidc_save_error(current: Settings, settings: Settings) -> str | None:
+    """Refuse a single sign-on configuration that cannot work, with a sentence.
+
+    The provider's discovery is read FRESH whenever one of the settings that a
+    sign-in depends on changed, and held to them (oidc.configuration_error), so a
+    mistake is told now, to the administrator, rather than at somebody's sign-in.
+    A save that leaves those alone reads nothing, so the provider being down never
+    blocks saving the rest of the panel."""
+    if error := _oidc_field_error(settings):
+        return error
+    if not settings.oidc_issuer:
+        return None
+    if all(getattr(settings, f) == getattr(current, f) for f in _OIDC_CHECKED_FIELDS):
+        return None
+    cfg = oidc_auth.Config.from_settings(settings)
+    try:
+        disco = await oidc_auth.discover(cfg, fresh=True)
+    except oidc_auth.ConfigurationError as exc:
+        return exc.reason
+    except oidc_auth.OIDCError as exc:
+        logger.warning("Single sign-on discovery not read on save: %s", exc.reason)
+        return ("The provider's discovery document couldn't be read from that issuer. "
+                "Check the issuer URL (and the CA certificate, for a private CA).")
+    return oidc_auth.configuration_error(cfg, disco)
+
+
+@guard.post("/settings/oidc/test", AuthLevel.ADMIN)
+async def oidc_test_connection(request: Request):
+    """Try the single sign-on settings AS TYPED, saving nothing: discovery, the
+    algorithms, PAR, and whether the provider accepts the client secret (the
+    stored one where the field is blank). Every line is this app's own
+    sentence; nothing the provider said is shown."""
+    data = await authz.json_body(request)
+    current = await load_settings()
+    try:
+        settings = config.apply_form(current, {**data, **_oidc_algorithms_from_form(data)})
+    except config.SettingsFormError as exc:
+        lines = [oidc_auth.Line(False, str(exc))]
+    else:
+        if error := _oidc_field_error(settings):
+            lines = [oidc_auth.Line(False, error)]
+        elif not (settings.oidc_issuer and settings.oidc_client_id and settings.oidc_client_secret):
+            lines = [oidc_auth.Line(False, "Fill in the issuer, client ID and client secret first.")]
+        else:
+            report = await oidc_auth.check_connection(oidc_auth.Config.from_settings(settings),
+                                                      settings.public_base_url)
+            lines = report.lines
+    return templates.TemplateResponse(request, "_settings_oidc_test.html",
+                                      {"request": request, "lines": lines})
 
 
 @guard.post("/settings/arr-options", AuthLevel.ADMIN)

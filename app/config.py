@@ -91,6 +91,7 @@ SECRET_FIELDS = frozenset({
     "trakt_refresh_token",
     "simkl_client_secret",
     "simkl_access_token",
+    "oidc_client_secret",
     "sonarr_api_key",
     "radarr_api_key",
     "seer_api_key",
@@ -340,6 +341,37 @@ class Settings:
     # so a value derived from request headers would break the moment anything in
     # front of the app rewrote them. Validated by public_base_url_error().
     public_base_url: str = ""
+    # SINGLE SIGN-ON THROUGH AN OPENID CONNECT PROVIDER (app/auth/oidc.py says
+    # what each of these does and why; app/auth/oidc_routes.py is the flow). One
+    # issuer per instance. Off until the issuer, client id, client secret and
+    # public base URL are all set (`oidc_login_configured`). Every value here is
+    # judged by oidc.form_error on the way in, and the provider's discovery
+    # document is checked against them on save (settings_routes).
+    oidc_issuer: str = ""
+    oidc_client_id: str = ""
+    oidc_client_secret: str = ""
+    oidc_scopes: str = "openid profile"
+    # An allowlist, space-separated, of the ID-token signing algorithms this
+    # instance accepts; what a token may use is this AND what the provider's
+    # discovery says it signs with. ES256 first: the smaller key and the one the
+    # README recommends.
+    oidc_algorithms: str = "ES256 RS256"
+    # Audiences besides this client's own an ID token may carry (Zitadel adds its
+    # project id). Empty: any other audience refuses the token.
+    oidc_extra_audiences: str = ""
+    oidc_button_label: str = "Single sign-on"
+    oidc_require_par: bool = False
+    # A PEM CA certificate (or a few) trusted for calls to the provider only.
+    oidc_ca_pem: str = ""
+    # Whether somebody the provider vouches for may create an account without an
+    # invite — narrowed to members of `oidc_allowed_group` when that is set.
+    oidc_open_registration: bool = False
+    oidc_allowed_group: str = ""
+    oidc_group_claim: str = "groups"
+    # Members of this group are made administrators at sign-in. Empty: off.
+    oidc_admin_group: str = ""
+    # Signing out of a session the provider made signs out at the provider too.
+    oidc_provider_logout: bool = False
 
     @classmethod
     def from_dict(cls, data: dict) -> "Settings":
@@ -401,7 +433,7 @@ class Settings:
         # instance-wide refusal and stops calling on for 900 seconds, sign-in and
         # account linking included. An invisible character at the end of a
         # settings field should not be able to do that.
-        for field in ("trakt_client_id", "simkl_client_id"):
+        for field in ("trakt_client_id", "simkl_client_id", "oidc_client_id", "oidc_issuer"):
             if isinstance(clean.get(field), str):
                 clean[field] = clean[field].strip()
         return cls(**clean)
@@ -546,6 +578,26 @@ class Settings:
         return bool(
             self.simkl_client_id.strip()
             and self.simkl_client_secret.strip()
+            and self.public_base_url.strip()
+        )
+
+    @property
+    def oidc_label(self) -> str:
+        """What the single sign-on provider is called on every page that names
+        it — "Continue with <label>" — whatever the field was left as."""
+        return (self.oidc_button_label or "").strip() or "Single sign-on"
+
+    @property
+    def oidc_login_configured(self) -> bool:
+        """Whether "Continue with <label>" can be offered. All four are needed:
+        the client authenticates every exchange with its secret (no public-client
+        mode), and the redirect URI is built from the public base URL, never the
+        request. A secret no configured key opens reads as unset, so the button
+        goes off exactly as Trakt's does while the at-rest key is wrong."""
+        return bool(
+            self.oidc_issuer.strip()
+            and self.oidc_client_id.strip()
+            and self.oidc_client_secret.strip()
             and self.public_base_url.strip()
         )
 

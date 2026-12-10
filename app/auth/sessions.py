@@ -66,6 +66,11 @@ class CurrentUser:
     linked_providers: frozenset[str]
     expires_at: int
     absolute_expires_at: int
+    # WHICH WAY IN MADE THIS SESSION, where it was a service ("oidc", "trakt",
+    # ...); None for a password or passkey sign-in and for a session older than
+    # the column. Read by sign-out alone: only a session the identity provider
+    # made is one whose sign-out may also end the provider's (routes.logout).
+    signed_in_with: str | None = None
 
     @property
     def has_trakt_identity(self) -> bool:
@@ -99,8 +104,12 @@ async def create_session(
     user_agent: str | None = None,
     ip_address: str | None = None,
     now: int | None = None,
+    signed_in_with: str | None = None,
 ) -> str:
     """Create a session row and return its opaque id, which is the cookie value.
+
+    `signed_in_with` names the service whose sign-in made it (provider_login
+    passes the identity's provider); see CurrentUser.signed_in_with.
 
     `replacing` IS REQUIRED: the session id the browser ARRIVED with (its
     session cookie, `cookies.read_session_cookie`), or None. That row is deleted
@@ -123,9 +132,10 @@ async def create_session(
             conn.execute("DELETE FROM sessions WHERE id = ?", (replacing,))
         conn.execute(
             "INSERT INTO sessions (id, user_id, created_at, expires_at, absolute_expires_at, "
-            "last_seen_at, user_agent, ip_address) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "last_seen_at, user_agent, ip_address, signed_in_with) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (session_id, user_id, ts, expires, absolute, ts, (user_agent or "")[:400],
-             ip_address),
+             ip_address, signed_in_with),
         )
 
     await db.transaction(_write)
@@ -138,6 +148,7 @@ SELECT s.id                AS session_id,
        s.expires_at        AS expires_at,
        s.absolute_expires_at AS absolute_expires_at,
        s.last_seen_at      AS last_seen_at,
+       s.signed_in_with    AS signed_in_with,
        u.username          AS username,
        u.display_name      AS display_name,
        u.is_admin          AS is_admin,
@@ -209,6 +220,7 @@ async def validate_session(
                 name for name in str(row["linked_providers"] or "").split(",") if name),
             expires_at=expires_at,
             absolute_expires_at=absolute,
+            signed_in_with=row["signed_in_with"],
         ), slides
 
     user, slides = await db.run(_work)

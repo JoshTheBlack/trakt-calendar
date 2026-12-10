@@ -20,6 +20,14 @@ cryptography==49.0.0
 # the challenge, the origin and the rp id. Pulls in cbor2, pyasn1, pyasn1-modules
 # and pyOpenSSL beside the cryptography pinned above; wheels on both platforms.
 webauthn==3.0.1
+# Single sign-on (app/auth/oidc.py): verifies an OpenID Connect provider's ID
+# tokens — the JWS signature against a key from the provider's JWKS, and the
+# registered claims. Chosen for `algorithms=` being required on every decode, for
+# refusing "none" unless asked, and for being pure Python on the cryptography
+# pinned above. Its own JWKS client is NOT used: the keys are fetched by
+# app/auth/oidc.py through httpx, under its timeouts, size cap, CA and no-redirect
+# rule.
+PyJWT==2.15.1
 # Renders CHANGELOG.md for the in-app changelog modal (app/changelog.py). Chosen
 # over a hand-rolled renderer because the changelog is hand-authored: the day
 # somebody adds a table or a nested list, a regex renderer mangles it silently.

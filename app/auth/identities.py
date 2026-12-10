@@ -299,6 +299,7 @@ async def login_with_provider_identity(
     invite_token: str | None = None,
     ip_address: str | None = None,
     settings: Settings | None = None,
+    vouched: bool = False,
 ) -> LoginOutcome:
     """Sign in with a provider account, registering one if it is unknown.
 
@@ -308,6 +309,14 @@ async def login_with_provider_identity(
     account on that service, which is not a membership test for anything here.
     Without a usable invite this raises RegistrationRefused and NO account is
     created.
+
+    `vouched` is the one exception, and it is the caller's to decide: a sign-in
+    the operator's OWN identity provider vouches for, under the operator's own
+    rule (app/auth/oidc_claims.py's `registration_vouched` — the switch, and the
+    group when one is set). It stands in for an invite and grants what having no
+    invite grants; this module reads no claim to decide it. Every other service
+    passes False, because somebody controlling a Trakt account is no member of
+    anything here.
 
     The whole registration — account, preferences, identity, invite redemption —
     is one transaction, and the invite is re-read inside it because the quota
@@ -335,7 +344,7 @@ async def login_with_provider_identity(
 
         return await db.transaction(_sign_in)
 
-    invite_required = not cfg.allow_open_registration
+    invite_required = not (cfg.allow_open_registration or vouched)
     token = (invite_token or "").strip()
     invite = await invites.find_invite_by_token(token) if token else None
     if invite_required and not invites.invite_is_usable(invite, ts):
@@ -491,3 +500,37 @@ async def store_identity_tokens(
         (secrets_box.seal(access_token), secrets_box.seal(refresh_token),
          token_expires_at, identity_id),
     )
+
+
+async def store_id_token(provider: str, provider_user_id: str, id_token: str | None) -> None:
+    """Keep (or, with None, drop) the ID token a sign-in by this identity was
+    handed, SEALED like every token on the row (app/auth/sealed_stores.py
+    declares the column). Only single sign-on keeps one, and only while signing
+    out at the provider is on: it is the `id_token_hint` RP-initiated logout
+    sends, and nothing else reads it.
+
+    While the at-rest key is unhealthy nothing is written — a token is not
+    written in the clear beside sealed ones — and sign-out then ends this
+    instance's session alone, as it does with the setting off."""
+    if id_token is not None and encryption_flow.secret_writes_blocked():
+        return
+    await db.execute(
+        "UPDATE linked_identities SET id_token = ? WHERE provider = ? AND provider_user_id = ?",
+        (secrets_box.seal(id_token), provider, provider_user_id),
+    )
+
+
+async def held_id_token(user_id: int, provider: str) -> str | None:
+    """The ID token kept for `user_id`'s identity at `provider`, opened, or None
+    (none kept, or sealed under no key configured now)."""
+    row = await db.fetch_one(
+        "SELECT id_token FROM linked_identities WHERE user_id = ? AND provider = ?",
+        (user_id, provider))
+    return secrets_box.readable(row["id_token"]) if row and row["id_token"] else None
+
+
+async def drop_id_tokens(provider: str) -> None:
+    """Forget every kept ID token of `provider` — the save that turns signing
+    out at the provider off, so no hint outlives the setting it served."""
+    await db.execute("UPDATE linked_identities SET id_token = NULL WHERE provider = ?",
+                     (provider,))

@@ -26,6 +26,16 @@
 </div>
 {% endmacro %}
 
+{# Several lines of text that are not a secret — a CA certificate is public. #}
+{% macro textarea(name, label, value='', placeholder='', hint='', rows=4) %}
+<div class="field">
+    <label for="s_{{ name }}">{{ label }}</label>
+    <textarea id="s_{{ name }}" name="{{ name }}" form="settingsForm" rows="{{ rows }}"
+              placeholder="{{ placeholder }}" autocomplete="off" spellcheck="false">{{ value }}</textarea>
+    {% if hint %}<span class="hint">{{ hint }}</span>{% endif %}
+</div>
+{% endmacro %}
+
 {# `autocomplete="new-password"` BECAUSE `off` IS IGNORED FOR A PASSWORD FIELD. A
    browser that autofills a saved password into one of these would post it, and
    the writer would read that as a new credential typed on purpose. #}

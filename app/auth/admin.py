@@ -142,7 +142,14 @@ async def set_ranker_approved(user_id: int, approved: bool) -> None:
 
 async def set_admin(user_id: int, is_admin: bool) -> None:
     """Promote or demote. Raises LastAdmin rather than demoting the instance's
-    only administrator."""
+    only administrator.
+
+    EITHER WAY THE DECISION BECOMES THE SCREEN'S: `admin_from_oidc` is cleared,
+    so the identity provider's administrator group (set_admin_from_group) never
+    revokes a grant an administrator made by hand. A demotion by hand of a
+    member of that group lasts only until their next sign-in, which grants it
+    again — the group is the operator's statement of who administers; the
+    settings text says to change membership there."""
     def _work(conn: db.Connection) -> None:
         row = conn.execute("SELECT is_admin FROM users WHERE id = ?", (user_id,)).fetchone()
         if row is None:
@@ -150,11 +157,64 @@ async def set_admin(user_id: int, is_admin: bool) -> None:
         if not is_admin and row["is_admin"] and _admin_count(conn) <= 1:
             raise LastAdmin()
         conn.execute(
-            "UPDATE users SET is_admin = ?, updated_at = ? WHERE id = ?",
+            "UPDATE users SET is_admin = ?, admin_from_oidc = 0, updated_at = ? WHERE id = ?",
             (int(is_admin), db.now(), user_id),
         )
 
     await db.transaction(_work)
+
+
+# What set_admin_from_group did, in the words its log line uses.
+GROUP_GRANTED = "grant"
+GROUP_REVOKED = "revoke"
+GROUP_KEPT_OWNER = "kept (owner)"
+GROUP_KEPT_LAST_ADMIN = "kept (last admin)"
+
+
+async def set_admin_from_group(user_id: int, *, member: bool) -> str | None:
+    """The identity provider's administrator group, applied at one sign-in: the
+    one write that mapping makes, in one transaction with the facts it decides
+    by. Returns what it did (the GROUP_* words), or None for nothing.
+
+      member, not an admin          GRANT, and remember the group made it
+                                    (`admin_from_oidc`).
+      member, already an admin      nothing: a grant made by hand stays the
+                                    screen's, so a later absence never demotes it.
+      not a member, the group's     REVOKE — unless the account is the instance's
+      grant                         owner (`is_bootstrap`) or the last ENABLED
+                                    administrator, who is kept and the keeping
+                                    returned. A disabled admin cannot run the
+                                    admin screen, so does not count as another.
+      not a member, otherwise       nothing.
+
+    Whether the group is READABLE is the caller's: a claim that could not be
+    read decides nothing, so it never reaches here (app/auth/oidc_claims.py)."""
+    def _work(conn: db.Connection) -> str | None:
+        row = conn.execute(
+            "SELECT is_admin, admin_from_oidc, is_bootstrap FROM users WHERE id = ?",
+            (user_id,)).fetchone()
+        if row is None:
+            raise UserNotFound()
+        if member:
+            if row["is_admin"]:
+                return None
+            conn.execute("UPDATE users SET is_admin = 1, admin_from_oidc = 1, updated_at = ? "
+                         "WHERE id = ?", (db.now(), user_id))
+            return GROUP_GRANTED
+        if not (row["is_admin"] and row["admin_from_oidc"]):
+            return None
+        if row["is_bootstrap"]:
+            return GROUP_KEPT_OWNER
+        others = conn.execute(
+            "SELECT COUNT(*) FROM users WHERE is_admin = 1 AND is_disabled = 0 AND id != ?",
+            (user_id,)).fetchone()[0]
+        if not others:
+            return GROUP_KEPT_LAST_ADMIN
+        conn.execute("UPDATE users SET is_admin = 0, admin_from_oidc = 0, updated_at = ? "
+                     "WHERE id = ?", (db.now(), user_id))
+        return GROUP_REVOKED
+
+    return await db.transaction(_work)
 
 
 async def set_disabled(user_id: int, disabled: bool) -> None:

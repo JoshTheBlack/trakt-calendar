@@ -349,7 +349,7 @@ class SettingsTabsTests(SettingsSurfaceTestCase):
         body = self._body()
         tabs = re.findall(r'data-tab="([\w-]+)"', body)
         panels = re.findall(r'data-tab-panel="([\w-]+)"', body)
-        self.assertEqual(tabs, ["server", "trakt", "simkl", "calendar", "integrations"])
+        self.assertEqual(tabs, ["server", "trakt", "simkl", "sso", "calendar", "integrations"])
         self.assertEqual(panels, tabs)
         # The tab showing is the radio that is checked, and exactly one is.
         self.assertEqual(re.findall(r'name="settings_tab" id="stab_(\w+)"[^>]*checked', body),

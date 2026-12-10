@@ -55,6 +55,11 @@
     {% if lead_with_passkey %}{{ passkey_slot() }}{% endif %}
 
     <div class="auth-providers">
+      {% if oidc_login_configured %}
+      {# The instance's own identity provider, first because an operator who set
+         it up means it to be the way in. Leaves the app like Trakt's below. #}
+      <a class="auth-provider-btn ready" href="/auth/oidc/start" hx-boost="false">Continue with {{ oidc_label }}</a>
+      {% endif %}
       {% if trakt_login_configured %}
       {# Leaves the app: the route 303s to trakt.tv, and a boosted link fetches
          that with XHR instead of navigating — which the browser refuses

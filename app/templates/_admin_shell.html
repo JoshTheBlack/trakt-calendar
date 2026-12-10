@@ -152,9 +152,12 @@
               {% endcall %}
 
               {% for provider in linkable_providers if provider in u.providers %}
+              {#- "oidc" is no name to show a person; the instance's own provider is
+                  called "single sign-on" here, as on the Settings tab. -#}
+              {% set provider_name = 'Single sign-on' if provider == 'oidc' else provider.title() %}
               {% call confirm_box.ask('unlink-' ~ provider ~ '-' ~ u.id,
-                                      'Unlink ' ~ provider.title() ~ ' from this account?',
-                                      'Unlink ' ~ provider.title(), danger=true, face='btn-ghost tiny') %}
+                                      'Unlink ' ~ provider_name ~ ' from this account?',
+                                      'Unlink ' ~ provider_name, danger=true, face='btn-ghost tiny') %}
               {{ post(base ~ '/identities/unlink', 'Unlink', {"provider": provider}, face='btn-primary small') }}
               {% endcall %}
               {% endfor %}

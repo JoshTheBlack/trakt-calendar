@@ -63,7 +63,9 @@ class Migration53Tests(unittest.TestCase):
         (TMP / self.NAME).unlink(missing_ok=True)
 
     def migrate(self) -> int:
-        return db.migrate_sync(self.conn)
+        # Up to 53 and no further, so what is pinned is this migration's work.
+        with patch.object(db, "MIGRATIONS", [m for m in db.MIGRATIONS if m[0] <= 53]):
+            return db.migrate_sync(self.conn)
 
     def version(self) -> int:
         return self.conn.execute("SELECT version FROM schema_version").fetchone()[0]

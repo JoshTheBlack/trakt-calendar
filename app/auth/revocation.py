@@ -41,11 +41,16 @@ class Linked(NamedTuple):
 #   plex   is invalidated by the person on plex.tv — Plex publishes no
 #          revocation endpoint — so unlinking is local-only.
 #   tmdb   revokes through TMDB's DELETE /4/auth/access_token. Not a way in.
+#   oidc   the instance's own identity provider (app/auth/oidc.py). Keeps no
+#          access or refresh token at all — a sign-in proves who somebody is
+#          and asks the provider nothing afterwards — so there is nothing here
+#          to revoke; unlinking is local.
 _LINKED: dict[str, Linked] = {
     "trakt": Linked("trakt_routes", signs_in=True),
     "simkl": Linked("simkl_routes", signs_in=True),
     "plex": Linked(None, signs_in=True),
     "tmdb": Linked("tmdb_routes", signs_in=False),
+    "oidc": Linked(None, signs_in=True),
 }
 
 # Every service a person can link, and the ones among them an account can sign

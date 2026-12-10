@@ -52,7 +52,7 @@ from ..media import user_images
 from ..templating import templates
 # Bound as `trakt_auth` because inside app/auth/ a bare `trakt` would read as the
 # Trakt SOURCE (app/providers/trakt/); this is the login flow.
-from . import encryption_flow, passkeys, provider_avatars, revocation, second_press, unlink_consequences
+from . import encryption_flow, identities, oidc, passkeys, provider_avatars, revocation, second_press, unlink_consequences
 from . import trakt as trakt_auth
 from .levels import AuthLevel
 
@@ -352,6 +352,8 @@ async def register_page(request: Request):
         # exactly as tightly as registering with a password.
         "trakt_login_configured": settings.trakt_login_configured,
         "simkl_login_configured": settings.simkl_login_configured,
+        "oidc_login_configured": settings.oidc_login_configured,
+        "oidc_label": settings.oidc_label,
         **_og_context(settings, f"/register?invite={quote(token)}" if token else "/register"),
     })
 
@@ -492,6 +494,10 @@ async def login_page(request: Request):
         # with a client secret that will not open under the wrong key, so the
         # button is off exactly when Trakt's is and for the same reason.
         "simkl_login_configured": settings.simkl_login_configured,
+        # The instance's own identity provider, drawn only once it is set up: an
+        # instance that never uses single sign-on shows no disabled button for it.
+        "oidc_login_configured": settings.oidc_login_configured,
+        "oidc_label": settings.oidc_label,
         # PASSKEYS ARE OFFERED where the public base URL is one a browser makes
         # them for (passkeys.relying_party), and the page LEADS with one where this
         # browser last signed in to an account holding one (the sign-in hint,
@@ -639,11 +645,32 @@ async def logout(request: Request):
     await authz.json_body(request)
     settings = await load_settings(open_secrets=False)
     session_id = auth.read_session_cookie(request, settings)
+    user = await auth.current_user(request) if session_id else None
     if session_id:
         await auth.revoke_session(session_id)
-    response = Response(status_code=204, headers={"HX-Redirect": "/login"})
+    target = await _provider_sign_out(user, settings) or "/login"
+    response = Response(status_code=204, headers={"HX-Redirect": target})
     auth.clear_session_cookie(response, settings, request)
     return response
+
+
+async def _provider_sign_out(user, settings: Settings) -> str | None:
+    """The identity provider's end-session address, when this sign-out should
+    end the provider's session too (OpenID Connect RP-Initiated Logout): the
+    operator turned it on, THIS session was made by single sign-on — a password
+    sign-in by the same account signs out of this instance alone — and an ID
+    token kept for the hint still opens. Otherwise None, and the sign-in page.
+
+    Asked after the session row is gone, so a provider that cannot be reached
+    costs the person nothing but the provider's sign-out."""
+    if (user is None or not settings.oidc_provider_logout
+            or user.signed_in_with != oidc.PROVIDER):
+        return None
+    hint = await identities.held_id_token(user.user_id, oidc.PROVIDER)
+    if not hint:
+        return None
+    return await oidc.sign_out_target(oidc.Config.from_settings(settings), hint,
+                                      settings.public_base_url)
 
 
 @guard.get("/me", AuthLevel.SESSION)
@@ -777,6 +804,8 @@ async def _account_context(request: Request, session_id: str, **notes) -> dict:
         "orders": {"metadata_order": orders.metadata},
         "trakt_login_configured": settings.trakt_login_configured,
         "simkl_login_configured": settings.simkl_login_configured,
+        "oidc_login_configured": settings.oidc_login_configured,
+        "oidc_label": settings.oidc_label,
         "tmdb_link_configured": settings.tmdb_link_configured,
         # WHICH LINKS AN UNLINK IS OFFERED FOR. Without a password an account's
         # links it can sign in with are its only way in, so the last of those may
