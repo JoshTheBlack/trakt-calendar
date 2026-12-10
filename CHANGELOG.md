@@ -11,6 +11,9 @@ All notable changes to this project are documented here. Format loosely follows 
 - ⛔ **A malformed `ENCRYPTION_KEY` now stops the app at start**, rather than at the first secret it reads or writes.
 - 🔐 **The recovery screen for a wrong key first suggests the likely slip** — a key changed without the old one kept as `ENCRYPTION_KEY_PREVIOUS` — before offering the reset.
 
+### Fixed
+- 🛡️ **Signing in with Simkl now checks that the answer came from Simkl** (the `iss` Simkl sends back), as Simkl's documentation asks.
+
 ## 🏷️ [1.3.1] - 2026-11-24
 
 ### ⚠️ Upgrading

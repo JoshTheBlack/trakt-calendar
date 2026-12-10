@@ -29,6 +29,8 @@ What a provider's base case must supply:
   Token                    the provider's token-payload class (access=, refresh=)
   settings_with(**kw)      a fully configured Settings with `kw` applied
   revoke_failure()         the exception its transport raises when unreachable
+  CALLBACK_EXTRAS          what the service adds to every callback besides
+                           `state` and `code` (Simkl's RFC 9207 `iss`); {} if none
 and the helpers every provider base case already has: start, callback (with
 `account_id=`), pin_handshake_cookie, mint_invite, sign_out, identities,
 user_count — and, for the unlink half, unlink and said.
@@ -390,7 +392,8 @@ class SharedRedirectSignInTests(_RedirectProvider):
              patch.object(self.auth_module, "fetch_account",
                           side_effect=self.auth_module.AccountLookupError("no account id")):
             resp = self.client.get(self.path("callback"),
-                                   params={"state": state, "code": "c"},
+                                   params={"state": state, "code": "c",
+                                           **self.CALLBACK_EXTRAS},
                                    follow_redirects=False)
         self.assertEqual(resp.status_code, 500)
         self.assertEqual(self.identities(), [])

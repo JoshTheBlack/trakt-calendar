@@ -271,6 +271,14 @@ async def simkl_callback(request: Request):
     code = (request.query_params.get("code") or "").strip()
     if not code:
         return await _handshake_refused(request)
+    # THE ISSUER, BEFORE THE CODE IS SPENT (RFC 9207 §2.4, which Simkl's own
+    # reference asks of every client). A missing `iss` fails the same plain
+    # equality a wrong one does: Simkl sends it on every callback, so its absence
+    # means the callback was not Simkl's. Checked after the handshake is consumed,
+    # so a refused callback still burns its single-use row.
+    if request.query_params.get("iss") != simkl_auth.ISSUER:
+        logger.warning("Simkl callback refused: its iss is not Simkl's")
+        return await _handshake_refused(request)
     if not settings.simkl_login_configured:  # pragma: no cover — cleared mid-flow
         return await _notice(request, "Not available", NOT_CONFIGURED, status=provider_login.SERVER_SIDE_FAILURE)
 

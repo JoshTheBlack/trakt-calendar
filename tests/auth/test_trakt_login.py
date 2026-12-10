@@ -65,6 +65,8 @@ class TraktOAuthTestCase(AppTestCase):
     ACCESS_PREFIX = REFRESH_PREFIX = ""
     CONFIG_FIELDS = ("trakt_client_id", "trakt_client_secret", "public_base_url")
     SERVICE_HOST = "trakt.tv"
+    # Trakt's callback carries no `iss`.
+    CALLBACK_EXTRAS: dict[str, str] = {}
     auth_module, routes_module = trakt_auth, trakt_routes
     Token = _Token
 
