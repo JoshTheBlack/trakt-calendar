@@ -34,7 +34,11 @@ feature's router is what it is for), `authz.py` (auth tier) and
 route at once, by `request_shape_guard` in `app/authz.py` — before routing, and
 by exact type match. It is CSRF defence-in-depth behind the session cookie's
 `SameSite=Lax`: a cross-origin HTML form can only send form-encoded or
-text/plain, so the check makes that POST unreachable. Do not re-check it in a
+text/plain, so the check makes that POST unreachable. ONE EXACT PATH IS EXEMPT,
+`authz.SHAPE_GUARD_EXEMPT_PATHS`: the identity provider's back-channel logout,
+which the standard has POST form-encoded server to server, reads no cookie and
+acts only on a token the provider signed — so the guard has no session to
+protect there. Do not re-check it in a
 route, and do not call `await request.json()` in one — `authz.json_body()` is
 the shared guard (413 over the size cap, 400 malformed, 400 non-object), and
 `authz.error()` is the refusal shape the front end reads. Its cross-origin refusal
@@ -433,8 +437,20 @@ the same account. OIDC SIGNS IN (`revocation._LINKED`'s `signs_in`) and so count
 as a way in for `ways_in`; it has no grant to revoke and no picture to fetch.
 Linking asks the provider who you are (`prompt=login`), since an account already
 signed in there would otherwise be linked without anybody choosing it.
-`tests/auth/test_oidc.py` and `test_oidc_routes.py` hold each property, against
-`tests/auth/_oidc_provider.py`'s made-up provider.
+THE PROVIDER ENDS SESSIONS HERE ONLY WITH A SIGNED LOGOUT TOKEN, and only the
+ones its sign-in made (`app/auth/oidc_backchannel.py`, Back-Channel Logout 1.0;
+opt-in, `oidc_backchannel_logout`): the ID token's checks through the same
+`verified_jwt`, then the logout event, no nonce, sub or sid, a recent iat and a
+jti acted on ONCE — a bounded in-process replay cache that refuses a new token
+when full rather than forget a live one — and a per-address budget, in process
+too, since login_attempts' key types are fixed by its schema and a row per
+unauthenticated POST would queue writes. What it ends is
+`sessions.revoke_sessions_made_by`: the account (iss, sub) is linked to, its
+sessions `signed_in_with` the provider, never a password's or another
+account's. It answers 200 or a bare 400, `no-store`, and is the shape guard's
+one exemption (above).
+`tests/auth/test_oidc.py`, `test_oidc_routes.py` and `test_oidc_backchannel.py`
+hold each property, against `tests/auth/_oidc_provider.py`'s made-up provider.
 
 **Stored secrets are `enc:v1:`-prefixed ciphertext when encryption is on**, and
 plain otherwise, so sealed and legacy rows coexist in one column and a later

@@ -207,6 +207,15 @@ fields:
 - **Sign out of the provider too** — signing out of a session the provider started also
   signs out at the provider (and so out of every other application that uses it). Register
   the **Post-logout redirect URI** Settings shows, `<public base URL>/auth/oidc/signed-out`.
+- **End sessions here when the provider ends them** — off by default. OpenID Connect
+  Back-Channel Logout: when a session ends at the provider, it tells this instance server
+  to server, and every session the provider's sign-in made here for that account is signed
+  out. Sessions made by a password, a passkey or another service are never touched, nor is
+  anybody else's. Register the **Back-channel logout URI** Settings shows,
+  `<public base URL>/auth/oidc/backchannel-logout`, at the provider (in Authentik: the
+  provider's **Logout URI**, with **Logout Method** Back-channel), and make sure the
+  provider can reach that address. A session ID (`sid`) is not required: a logout naming
+  only the person is accepted. The provider must not encrypt its tokens.
 
 An account's link is the provider's own pair of issuer and subject, so changing the Issuer
 URL to a different provider leaves existing links unable to sign in — they link again.
@@ -218,8 +227,15 @@ loopback, and the app logs a warning at every start while it is set.
 endpoints). Its ID tokens name each person's own tenant as their issuer, so accepting them
 means loosening the exact issuer check that stops one provider's tokens being taken for
 another's. A single-tenant Entra app (its own tenant's issuer) works like any other
-provider. Back-channel logout is not supported either: signing out at the provider does not
-end a session here.
+provider.
+
+**What Authentik sends a back-channel logout for.** Read from Authentik's source and its
+"Frontchannel and Backchannel logout" documentation (2025.8 and later): Authentik sends one
+whenever one of its own sessions is deleted — a person signing out of Authentik, an
+administrator deleting their session, and disabling or deleting the person, since Authentik
+deletes a disabled or deleted user's sessions with them. Its logout tokens always carry
+`sid` as well as `sub`. A session that simply lapses at Authentik is listed in its
+documentation but was not confirmed in the code.
 
 Tested in Chrome/Edge (Chromium), Firefox and WebKit on Windows against a stand-in provider.
 Safari and iOS are untested.

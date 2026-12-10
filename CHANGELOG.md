@@ -5,7 +5,7 @@ All notable changes to this project are documented here. Format loosely follows 
 ## 🏷️ [1.3.2] - Unreleased
 
 ### Added
-- 🪪 **Sign in with your own identity provider (OpenID Connect)** — Authentik, Keycloak, Authelia, Pocket ID or any standards-compliant provider. Set it up under Settings > Single sign-on; Test connection checks it before you save. It can let anybody the provider signs in have an account (optionally only members of one group), make members of an administrator group administrators, and sign out at the provider too. An existing account can link it from the account page. See "Single sign-on (OpenID Connect)" in the README.
+- 🪪 **Sign in with your own identity provider (OpenID Connect)** — Authentik, Keycloak, Authelia, Pocket ID or any standards-compliant provider. Set it up under Settings > Single sign-on; Test connection checks it before you save. It can let anybody the provider signs in have an account (optionally only members of one group), make members of an administrator group administrators, sign out at the provider too, and sign people out here when their session ends at the provider (back-channel logout). An existing account can link it from the account page. See "Single sign-on (OpenID Connect)" in the README.
 - 🔑 **`ENCRYPTION_KEY` can be rotated.** Put the new key in `ENCRYPTION_KEY` and the old one in the new `ENCRYPTION_KEY_PREVIOUS`, then restart. Every stored secret is re-sealed under the new key as the app starts, and Settings says when the old key can be removed. Settings can generate the new key. A stray secret that no configured key opens reads as unset, and Settings counts it, instead of breaking every page. See "Rotating `ENCRYPTION_KEY`" in the README.
 
 ### Changed
