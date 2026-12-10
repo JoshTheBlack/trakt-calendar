@@ -388,6 +388,54 @@ the deferred json-enc extension has run, so a `load`-triggered post goes out
 form-encoded and the shape guard refuses it (415, MEASURED) — true of any
 `hx-json-enc` request a page makes at load.
 
+**Single sign-on is ONE OpenID Connect provider per instance, and only what it
+SIGNED is believed.** `app/auth/oidc.py` owns the protocol, `oidc_routes.py` the
+round trip (the Simkl flow's shape: a handshake row and its cookie, PKCE's
+verifier sealed on the row, who may sign in or register `provider_login`'s), and
+`oidc_claims.py` the only two things a claim decides. AN ACCOUNT'S LINK IS
+`f"{iss}#{sub}"` (`oidc.provider_user_id`), never an email: nothing links two
+accounts by an address. THE ID TOKEN is checked by an allowlist, never by what
+the token's header asks for (`oidc.ALGORITHMS`, intersected with discovery's; no
+HS* — a client secret is no signing key — and no `none`; RSA under 2048 bits
+refused), against the provider's keys (a refetch for an unknown `kid` at most
+every `JWKS_REFETCH_SECONDS`), issuer exactly, audience this client or a trusted
+extra, `azp` where there are several, `iat`/`exp` with `LEEWAY_SECONDS`, the
+nonce, and `at_hash` where present; JWE and `crit` are refused. THE NONCE IS
+DERIVED from the handshake's verifier (`oidc.nonce_for`, OIDC Core §15.5.2), not
+stored. A callback's RFC 9207 `iss` is checked BEFORE the code is spent. Every
+call to the provider is https (loopback http only under
+`OIDC_DEVELOPMENT_HTTP_ISSUER`, logged at every start), follows no redirect, is
+capped at `MAX_BODY_BYTES` and `TIMEOUT_SECONDS`, and uses httpx's own TLS
+context plus the operator's CA PEM alone (`oidc.ssl_context`) — so the image's
+OpenSSL keeps negotiating X25519MLKEM768. WHAT A CLAIM DECIDES: whether an
+unknown person is VOUCHED for — an account without an invite, only with
+`oidc_open_registration` and, if set, membership of `oidc_allowed_group`
+(`oidc_claims.registration_vouched`, handed to `login_with_provider_identity` as
+`vouched=`) — and whether they administer (`apply_admin_group`). Groups are read
+from the validated ID token, or from userinfo whose `sub` is the token's
+(`read_groups`; a different `sub` refuses the sign-in), matched exactly, and
+groups NOT KNOWN — needed and neither source readable — decide nothing either
+way: no registration, no grant, and no demotion, since a provider's outage must
+not take an administrator's rights. THE ADMINISTRATOR GROUP
+GRANTS AT SIGN-IN AND TAKES BACK ONLY WHAT IT GAVE: `users.admin_from_oidc`
+records a grant it made, `admin.set_admin_from_group` never demotes the owner or
+the last enabled administrator, and an administrator's own toggle
+(`admin.set_admin`) clears the record, so a hand-made administrator stays one.
+Each grant and removal is a WARNING naming the account, never a claim value. A
+link grants nothing. NO PROVIDER TOKEN IS KEPT but the ID token, SEALED on the
+identity row (`linked_identities.id_token`, declared in `sealed_stores.STORES`)
+and only while `oidc_provider_logout` is on — it is the end-session hint; turning
+the setting off deletes every one (`identities.drop_id_tokens`). A SESSION SAYS
+HOW IT WAS MADE (`sessions.signed_in_with`, written by `create_session`), and
+signing out goes to the provider's end-session endpoint only for a session the
+provider made (`routes._provider_sign_out`), never for one a password made on
+the same account. OIDC SIGNS IN (`revocation._LINKED`'s `signs_in`) and so counts
+as a way in for `ways_in`; it has no grant to revoke and no picture to fetch.
+Linking asks the provider who you are (`prompt=login`), since an account already
+signed in there would otherwise be linked without anybody choosing it.
+`tests/auth/test_oidc.py` and `test_oidc_routes.py` hold each property, against
+`tests/auth/_oidc_provider.py`'s made-up provider.
+
 **Stored secrets are `enc:v1:`-prefixed ciphertext when encryption is on**, and
 plain otherwise, so sealed and legacy rows coexist in one column and a later
 scheme can be told apart (`app/secrets_box.py`). Ciphertext must never reach a
