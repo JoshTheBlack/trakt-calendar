@@ -269,6 +269,13 @@
                 {{ settings_fields.copyable('s_oidc_logout_uri', 'Post-logout redirect URI', oidc_logout_uri,
                                             "Register exactly this at the provider if you turn signing out there on.") }}
                 {% endif %}
+                {{ settings_fields.checkbox('oidc_backchannel_logout', 'End sessions here when ' ~ sso_label ~ ' ends them',
+                                            settings.oidc_backchannel_logout,
+                                            'Back-channel logout: the provider tells this instance, server to server, when a session ends there, and every session ' ~ sso_label ~ ' started here for that account is signed out. Sessions made by a password, a passkey or another service are never touched. Needs the back-channel logout URI below registered there. Off: every such call is refused.') }}
+                {% if oidc_backchannel_uri %}
+                {{ settings_fields.copyable('s_oidc_backchannel_uri', 'Back-channel logout URI', oidc_backchannel_uri,
+                                            "Register exactly this at the provider. Session ID (sid) required: no — a logout naming only the account is accepted.") }}
+                {% endif %}
                 <div class="field">
                     <button type="button" class="btn-ghost small" hx-post="/settings/oidc/test" hx-json-enc
                             hx-include="#settingsForm" hx-target="#oidcTestResult" hx-swap="innerHTML">Test connection</button>

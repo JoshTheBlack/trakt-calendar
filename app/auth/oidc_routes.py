@@ -7,6 +7,10 @@
   GET  /auth/oidc/callback     public. Where the provider sends the browser back.
   GET  /auth/oidc/signed-out   public. Where the provider sends the browser after
                                signing it out there too (RP-initiated logout).
+  POST /auth/oidc/backchannel-logout
+                               public, server to server, form-encoded. The
+                               provider ends sessions here
+                               (app/auth/oidc_backchannel.py).
 
 The same shape as Simkl's flow (app/auth/simkl_routes.py), and for the same
 reasons: a handshake row and its cookie prove the callback belongs to the browser
@@ -38,14 +42,15 @@ provider is on — it is that sign-out's hint (identities.store_id_token).
 from __future__ import annotations
 
 import logging
+from urllib.parse import parse_qs
 
 from fastapi import APIRouter, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, Response
 
 from .. import auth, authz, secrets_box
 from ..config import Settings, load_settings
 from ..templating import templates
-from . import identities, oidc, oidc_claims, provider_login
+from . import identities, oidc, oidc_backchannel, oidc_claims, provider_login
 from . import routes as auth_routes
 from .levels import AuthLevel
 
@@ -317,6 +322,62 @@ async def _finish_login(request: Request, settings: Settings, identity: auth.Pro
 async def _notice_for(request: Request, refusal: provider_login.Refusal, pages: dict):
     title, back = pages[refusal.kind]
     return await _notice(request, title, refusal.message, status=refusal.status, **back)
+
+
+FORM_TYPE = "application/x-www-form-urlencoded"
+
+
+def _logout_answer(status: int) -> Response:
+    """Back-Channel Logout 1.0 §2.8: 200 when received, 400 when not, never
+    cached — and nothing in the body, so a caller learns nothing about why."""
+    return Response(status_code=status, headers={"Cache-Control": "no-store"})
+
+
+async def _logout_token(request: Request) -> str | None:
+    """The one `logout_token` of a form-encoded body no larger than the cap, or
+    None. Read here, not by a form parser, so the cap holds before anything is
+    buffered whole."""
+    content_type = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
+    if content_type != FORM_TYPE:
+        return None
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > oidc_backchannel.MAX_BODY_BYTES:
+            return None
+    try:
+        fields = parse_qs(body.decode("ascii"), strict_parsing=True)
+    except (UnicodeDecodeError, ValueError):
+        return None
+    tokens = fields.get("logout_token") or []
+    return tokens[0] if len(tokens) == 1 and tokens[0] else None
+
+
+@guard.post(oidc.BACKCHANNEL_PATH, AuthLevel.PUBLIC)
+async def oidc_backchannel_logout(request: Request):
+    """The provider ends a session here, server to server
+    (app/auth/oidc_backchannel.py). No session and no shape guard
+    (authz.SHAPE_GUARD_EXEMPT_PATHS says why); a per-address budget, then the
+    token, then the sessions it speaks for."""
+    settings = await load_settings()
+    if not oidc_backchannel.BUDGET.spend(auth.client_ip(request, settings)):
+        logger.warning("Back-channel logout refused: too many from this address")
+        return _logout_answer(400)
+    if not (settings.oidc_backchannel_logout and settings.oidc_login_configured):
+        return _logout_answer(400)
+    token = await _logout_token(request)
+    if token is None:
+        logger.warning("Back-channel logout refused: not one logout_token in a form body")
+        return _logout_answer(400)
+    cfg = oidc.Config.from_settings(settings)
+    try:
+        disco = await oidc.discover(cfg)
+        logout = await oidc_backchannel.validate_logout_token(cfg, disco, token)
+    except oidc.OIDCError as exc:
+        logger.warning("Back-channel logout refused at %s: %s", exc.stage, exc.reason)
+        return _logout_answer(400)
+    await oidc_backchannel.end_sessions(logout)
+    return _logout_answer(200)
 
 
 @guard.get("/auth/oidc/signed-out", AuthLevel.PUBLIC)

@@ -72,6 +72,7 @@ logger = logging.getLogger(__name__)
 PROVIDER = "oidc"
 CALLBACK_PATH = "/auth/oidc/callback"
 SIGNED_OUT_PATH = "/auth/oidc/signed-out"
+BACKCHANNEL_PATH = "/auth/oidc/backchannel-logout"
 
 # Each call to the provider, connect to last byte. Discovery, keys, PAR, the
 # exchange and userinfo all sit on a person's sign-in, which should fail in
@@ -201,6 +202,7 @@ class Config:
     require_par: bool = False
     ca_pem: str = ""
     provider_logout: bool = False
+    backchannel_logout: bool = False
 
     @classmethod
     def from_settings(cls, settings) -> "Config":
@@ -214,6 +216,7 @@ class Config:
             require_par=bool(settings.oidc_require_par),
             ca_pem=settings.oidc_ca_pem or "",
             provider_logout=bool(settings.oidc_provider_logout),
+            backchannel_logout=bool(settings.oidc_backchannel_logout),
         )
 
     @property
@@ -241,6 +244,12 @@ def post_logout_redirect_uri(public_base_url: str) -> str:
     this instance's, registered at the provider exactly: nothing a request
     carries shapes it, so it cannot be turned into an open redirect."""
     return f"{(public_base_url or '').strip().rstrip('/')}{SIGNED_OUT_PATH}"
+
+
+def backchannel_logout_uri(public_base_url: str) -> str:
+    """Where the provider POSTs a logout token (OpenID Connect Back-Channel
+    Logout 1.0 §2.2), registered at the provider exactly like the redirect URI."""
+    return f"{(public_base_url or '').strip().rstrip('/')}{BACKCHANNEL_PATH}"
 
 
 def provider_user_id(issuer: str, sub: str) -> str:
@@ -426,6 +435,11 @@ class Discovery:
     signing_algorithms: tuple[str, ...]
     auth_methods: tuple[str, ...]
     code_challenge_methods: tuple[str, ...] | None = None
+    # Back-Channel Logout 1.0 §2.1: whether the provider says it sends logout
+    # tokens at all, and whether they carry `sid`. Read for the Settings panel's
+    # connection test only; a token that arrives is judged on what it holds.
+    backchannel_logout_supported: bool = False
+    backchannel_logout_session_supported: bool = False
 
 
 def _strings(value) -> tuple[str, ...] | None:
@@ -475,6 +489,8 @@ def parse_discovery(doc: dict, issuer: str, *, dev: bool | None = None) -> Disco
         signing_algorithms=signing,
         auth_methods=methods,
         code_challenge_methods=challenge_methods,
+        backchannel_logout_supported=doc.get("backchannel_logout_supported") is True,
+        backchannel_logout_session_supported=doc.get("backchannel_logout_session_supported") is True,
     )
 
 
@@ -1028,6 +1044,15 @@ async def check_connection(cfg: Config, public_base_url: str) -> Report:
         report.add(None, "The provider doesn't offer PAR; the ordinary redirect will be used.")
     if cfg.provider_logout and not disco.end_session_endpoint:
         report.add(False, "Signing out at the provider is on, but it offers no end-session endpoint.")
+    if cfg.backchannel_logout:
+        if not disco.backchannel_logout_supported:
+            report.add(None, "The provider doesn't say it sends back-channel logouts; "
+                             "a session ended there may not end here.")
+        elif disco.backchannel_logout_session_supported:
+            report.add(True, "Back-channel logout is offered, naming the session it ends.")
+        else:
+            report.add(True, "Back-channel logout is offered; it names the account, so it "
+                             "ends every session the provider started for it.")
     if client_auth_method(disco) is None:
         report.add(False, "The provider offers neither client_secret_basic nor client_secret_post.")
         return report

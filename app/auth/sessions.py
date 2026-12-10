@@ -250,6 +250,16 @@ async def revoke_user_sessions(user_id: int) -> int:
     return result.rowcount
 
 
+async def revoke_sessions_made_by(user_id: int, provider: str) -> int:
+    """End this account's sessions that `provider`'s sign-in made, and no other:
+    a provider saying a person signed out there speaks for the sessions it
+    started, never for one a password, a passkey or another service made
+    (`signed_in_with`). Returns how many were deleted."""
+    result = await db.execute(
+        "DELETE FROM sessions WHERE user_id = ? AND signed_in_with = ?", (user_id, provider))
+    return result.rowcount
+
+
 async def sweep_expired_sessions(now: int | None = None) -> int:
     """Delete rows dead on either clock. Run periodically from the heartbeat loop
     in app/main.py, since nothing else would ever remove them."""

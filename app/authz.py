@@ -81,6 +81,17 @@ LEVEL_ATTR = "tns_auth_level"
 # rules apply to. HEAD and OPTIONS are absent for the same reason GET is.
 MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
+# THE ONE ROUTE THE SHAPE GUARD DOES NOT JUDGE: the identity provider's
+# back-channel logout (app/auth/oidc_backchannel.py). OpenID Connect Back-Channel
+# Logout 1.0 §2.5 has the provider POST application/x-www-form-urlencoded, server
+# to server, with no Origin and no cookie — so the JSON rule and the origin check,
+# which exist to keep a cross-site browser form away from the SESSION, have
+# nothing to protect there: the route reads no cookie and acts only on a token
+# the provider signed, and judges its own body (form-encoded, one field, a size
+# cap). An exact path, never a prefix; tests/auth/test_oidc_backchannel.py holds
+# the list to this one entry and every other POST to the guard.
+SHAPE_GUARD_EXEMPT_PATHS = frozenset({"/auth/oidc/backchannel-logout"})
+
 # Reachable before any account exists. Everything else is refused until the
 # instance has been set up, because until then there is nobody who could be
 # authorized and the operator's only useful destination is the setup form.
@@ -445,7 +456,7 @@ def _matched_route(app: FastAPI, request: Request) -> BaseRoute | None:
 def _install_request_shape_guard(app: FastAPI) -> None:
     @app.middleware("http")
     async def request_shape_guard(request: Request, call_next):
-        if request.method not in MUTATING_METHODS:
+        if request.method not in MUTATING_METHODS or request.url.path in SHAPE_GUARD_EXEMPT_PATHS:
             return await call_next(request)
         content_type = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
         if content_type != "application/json":

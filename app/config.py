@@ -372,6 +372,10 @@ class Settings:
     oidc_admin_group: str = ""
     # Signing out of a session the provider made signs out at the provider too.
     oidc_provider_logout: bool = False
+    # The provider may end sessions here by POSTing a logout token to
+    # /auth/oidc/backchannel-logout (app/auth/oidc_backchannel.py). Off: every
+    # such POST is refused.
+    oidc_backchannel_logout: bool = False
 
     @classmethod
     def from_dict(cls, data: dict) -> "Settings":

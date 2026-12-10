@@ -264,6 +264,8 @@ async def _panel_context(request: Request) -> dict:
         "oidc_redirect_uri": _redirect_uri(oidc_auth, settings),
         "oidc_logout_uri": (oidc_auth.post_logout_redirect_uri(settings.public_base_url)
                             if settings.public_base_url else ""),
+        "oidc_backchannel_uri": (oidc_auth.backchannel_logout_uri(settings.public_base_url)
+                                 if settings.public_base_url else ""),
         # One box per algorithm the instance can accept, ticked where allowed.
         "oidc_algorithms": [(alg, OIDC_ALGORITHM_PREFIX + alg, alg in allowed)
                             for alg in oidc_auth.ALGORITHMS],

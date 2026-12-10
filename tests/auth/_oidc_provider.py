@@ -125,6 +125,19 @@ class FakeProvider:
         base.update(overrides)
         return {k: v for k, v in base.items() if v is not None}
 
+    def logout_token(self, *, kid: str | None = None, header: dict | None = None,
+                     **overrides) -> str:
+        """A back-channel logout token as a provider sends one (Back-Channel
+        Logout 1.0 §2.4): explicitly typed, the logout event, a fresh jti, this
+        provider's sub. An override of None leaves that claim out."""
+        now = int(time.time())
+        claims = {"iss": ISSUER, "aud": CLIENT_ID, "iat": now, "exp": now + 120,
+                  "jti": "made-up-jti-" + secrets.token_urlsafe(8), "sub": self.sub,
+                  "events": {"http://schemas.openid.net/event/backchannel-logout": {}}}
+        claims.update(overrides)
+        claims = {k: v for k, v in claims.items() if v is not None}
+        return self.sign(claims, kid=kid, header={"typ": "logout+jwt", **(header or {})})
+
     # ── endpoints ────────────────────────────────────────────────────────
 
     def client_authenticated(self, request: httpx.Request, form: dict) -> bool:
