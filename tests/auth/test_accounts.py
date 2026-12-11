@@ -233,32 +233,32 @@ class SessionTests(AuthTestCase):
         start = db.now()
         session_id = await auth.create_session(user_id, replacing=None, now=start)
         row = await db.fetch_one("SELECT * FROM sessions WHERE id = ?", (session_id,))
-        self.assertEqual(row["expires_at"], start + 14 * DAY)
-        self.assertEqual(row["absolute_expires_at"], start + 60 * DAY)
+        self.assertEqual(row["expires_at"], start + 10 * DAY)
+        self.assertEqual(row["absolute_expires_at"], start + 30 * DAY)
 
     async def test_expired_session_is_rejected(self):
         user_id = await self.make_user()
         start = db.now()
         session_id = await auth.create_session(user_id, replacing=None, now=start)
-        self.assertIsNone(await auth.validate_session(session_id, now=start + 14 * DAY))
-        self.assertIsNone(await auth.validate_session(session_id, now=start + 15 * DAY))
+        self.assertIsNone(await auth.validate_session(session_id, now=start + 10 * DAY))
+        self.assertIsNone(await auth.validate_session(session_id, now=start + 11 * DAY))
 
     async def test_sliding_refresh_extends_expiry(self):
         user_id = await self.make_user()
         start = db.now()
         session_id = await auth.create_session(user_id, replacing=None, now=start)
 
-        later = start + 10 * DAY
+        later = start + 8 * DAY
         current = await auth.validate_session(session_id, now=later)
-        self.assertEqual(current.expires_at, later + 14 * DAY)
+        self.assertEqual(current.expires_at, later + 10 * DAY)
         # The slide is written once the answer has gone (after_response.write).
         await settled()
         row = await db.fetch_one("SELECT * FROM sessions WHERE id = ?", (session_id,))
-        self.assertEqual(row["expires_at"], later + 14 * DAY)
+        self.assertEqual(row["expires_at"], later + 10 * DAY)
         self.assertEqual(row["last_seen_at"], later)
 
         # ...and it is still alive well past the ORIGINAL expiry.
-        self.assertIsNotNone(await auth.validate_session(session_id, now=start + 20 * DAY))
+        self.assertIsNotNone(await auth.validate_session(session_id, now=start + 16 * DAY))
 
     async def test_sliding_refresh_writes_at_most_once_per_hour(self):
         """An active session must not cause a database write on every request."""
@@ -268,13 +268,13 @@ class SessionTests(AuthTestCase):
 
         soon = start + 59 * 60
         current = await auth.validate_session(session_id, now=soon)
-        self.assertEqual(current.expires_at, start + 14 * DAY, "should not have slid yet")
+        self.assertEqual(current.expires_at, start + 10 * DAY, "should not have slid yet")
         row = await db.fetch_one("SELECT * FROM sessions WHERE id = ?", (session_id,))
         self.assertEqual(row["last_seen_at"], start)
 
         past_the_hour = start + 3600
         current = await auth.validate_session(session_id, now=past_the_hour)
-        self.assertEqual(current.expires_at, past_the_hour + 14 * DAY)
+        self.assertEqual(current.expires_at, past_the_hour + 10 * DAY)
 
     async def test_touch_false_never_writes(self):
         user_id = await self.make_user()
@@ -282,28 +282,28 @@ class SessionTests(AuthTestCase):
         session_id = await auth.create_session(user_id, replacing=None, now=start)
         await auth.validate_session(session_id, now=start + 5 * DAY, touch=False)
         row = await db.fetch_one("SELECT * FROM sessions WHERE id = ?", (session_id,))
-        self.assertEqual(row["expires_at"], start + 14 * DAY)
+        self.assertEqual(row["expires_at"], start + 10 * DAY)
         self.assertEqual(row["last_seen_at"], start)
 
     async def test_absolute_cap_is_never_extended_by_sliding(self):
-        """Walk a session forward in ten-day steps, each of which slides it, and
+        """Walk a session forward in five-day steps, each of which slides it, and
         confirm it still dies at the absolute cap measured from creation."""
         user_id = await self.make_user()
         start = db.now()
         session_id = await auth.create_session(user_id, replacing=None, now=start)
 
-        for step in range(1, 6):  # +10d through +50d: all valid, all sliding
-            now = start + step * 10 * DAY
+        for step in range(1, 6):  # +5d through +25d: all valid, all sliding
+            now = start + step * 5 * DAY
             current = await auth.validate_session(session_id, now=now)
             await settled()
-            self.assertIsNotNone(current, f"should still be valid at +{step * 10}d")
-            self.assertEqual(current.absolute_expires_at, start + 60 * DAY,
+            self.assertIsNotNone(current, f"should still be valid at +{step * 5}d")
+            self.assertEqual(current.absolute_expires_at, start + 30 * DAY,
                              "the absolute cap must never move")
-            self.assertLessEqual(current.expires_at, start + 60 * DAY,
+            self.assertLessEqual(current.expires_at, start + 30 * DAY,
                                  "sliding must clamp to the absolute cap")
 
-        self.assertIsNone(await auth.validate_session(session_id, now=start + 60 * DAY))
-        self.assertIsNone(await auth.validate_session(session_id, now=start + 61 * DAY))
+        self.assertIsNone(await auth.validate_session(session_id, now=start + 30 * DAY))
+        self.assertIsNone(await auth.validate_session(session_id, now=start + 31 * DAY))
 
     async def test_disabled_account_invalidates_the_session(self):
         user_id = await self.make_user()

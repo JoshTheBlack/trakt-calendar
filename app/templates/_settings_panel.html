@@ -279,6 +279,9 @@
                 {{ settings_fields.copyable('s_oidc_backchannel_uri', 'Back-channel logout URI', oidc_backchannel_uri,
                                             "Register exactly this at the provider. Session ID (sid) required: no. A logout naming a session ends only the sessions made in it; one naming only the account ends every session the provider started for it.") }}
                 {% endif %}
+                {{ settings_fields.checkbox('oidc_session_recheck', 'Keep checking that people can still use ' ~ sso_label,
+                                            settings.oidc_session_recheck,
+                                            'Asks the provider about every session ' ~ sso_label ~ ' started: every few minutes while it is in use, hourly otherwise. Somebody disabled there is signed out here, and can then only sign in with ' ~ sso_label ~ ' until that works again (never the owner or the last administrator). A provider that is down signs nobody out. First set up the provider: allow its refresh token grant, then the offline_access scope. Covers sign-ins made after this is turned on.') }}
                 {# THE INCLUDE IS THIS TAB'S PANEL, never #settingsForm: that form is
                    empty — every field joins it by `form=` from outside it — and htmx
                    gathers an included element's own descendants, so naming the form

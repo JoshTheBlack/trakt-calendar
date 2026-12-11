@@ -93,6 +93,8 @@ async def list_users_overview() -> list[dict]:
             "distrakt_approved": bool(u["distrakt_approved"]),
             "ranker_approved": bool(u["ranker_approved"]),
             "is_disabled": bool(u["is_disabled"]),
+            # Held to single sign-on until it signs in there (sso_lock).
+            "sso_locked": u["sso_refused_at"] is not None,
             "created_at": u["created_at"],
             "last_login_at": u["last_login_at"],
             "last_session_at": last_seen.get(uid),
@@ -183,8 +185,9 @@ async def set_admin_from_group(user_id: int, *, member: bool) -> str | None:
       not a member, the group's     REVOKE — unless the account is the instance's
       grant                         owner (`is_bootstrap`) or the last ENABLED
                                     administrator, who is kept and the keeping
-                                    returned. A disabled admin cannot run the
-                                    admin screen, so does not count as another.
+                                    returned. A disabled admin, or one held
+                                    to single sign-on (sso_lock), cannot run
+                                    the admin screen, so is not another.
       not a member, otherwise       nothing.
 
     Whether the group is READABLE is the caller's: a claim that could not be
@@ -206,8 +209,8 @@ async def set_admin_from_group(user_id: int, *, member: bool) -> str | None:
         if row["is_bootstrap"]:
             return GROUP_KEPT_OWNER
         others = conn.execute(
-            "SELECT COUNT(*) FROM users WHERE is_admin = 1 AND is_disabled = 0 AND id != ?",
-            (user_id,)).fetchone()[0]
+            "SELECT COUNT(*) FROM users WHERE is_admin = 1 AND is_disabled = 0 "
+            "AND sso_refused_at IS NULL AND id != ?", (user_id,)).fetchone()[0]
         if not others:
             return GROUP_KEPT_LAST_ADMIN
         conn.execute("UPDATE users SET is_admin = 0, admin_from_oidc = 0, updated_at = ? "

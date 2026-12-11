@@ -42,7 +42,7 @@ from fastapi.responses import Response
 from .. import auth, authz, chrome, clock, db, route_params
 from ..config import load_settings
 from ..templating import templates
-from . import passkeys, revocation
+from . import passkeys, revocation, sso_lock
 from .levels import AuthLevel
 
 router = APIRouter()
@@ -177,6 +177,17 @@ async def admin_set_disabled(user_id: int, request: Request):
     except auth.LastAdmin:
         return await _shell(request, "users", "The last remaining administrator can't be disabled.")
     return await _shell(request, "users")
+
+
+@guard.post("/admin/users/{user_id}/sso-lock/clear", AuthLevel.ADMIN)
+async def admin_clear_sso_lock(user_id: int, request: Request):
+    """Let an account the identity provider refused sign in any way it has again
+    (app/auth/sso_lock.py) — for a refusal that was a mistake and a person who
+    cannot sign in at the provider to show it."""
+    await authz.json_body(request)
+    await sso_lock.lift(user_id)
+    return await _shell(request, "users", "That account can sign in any way it has again.",
+                        ok=True)
 
 
 @guard.post("/admin/users/{user_id}/password", AuthLevel.ADMIN)

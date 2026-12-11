@@ -44,7 +44,7 @@ from .auth import encryption_flow
 from .auth import key_rotation
 from .auth import encryption_routes
 from .auth import oidc as oidc_auth
-from .auth import oidc_routes
+from .auth import oidc_recheck, oidc_routes
 from .auth import plex as plex_auth
 from .auth import plex_routes
 from .auth import routes as auth_routes
@@ -325,6 +325,7 @@ async def lifespan(_app: FastAPI):
     # wait for a process to start.
     read_pool.start(warm=calendar_query.ready)
     task = asyncio.create_task(_heartbeat_loop())
+    sso_checks = asyncio.create_task(oidc_recheck.run_forever())
     # Observes the loop it runs on and is depended on by nothing — see
     # perftrace.watch_event_loop for what its one log line is able to say that
     # no per-request timing can.
@@ -334,6 +335,8 @@ async def lifespan(_app: FastAPI):
     finally:
         watchdog.cancel()
         task.cancel()
+        sso_checks.cancel()
+        await oidc_recheck.stop()
         read_pool.stop()
         # Every pooled client at once, rather than naming each service here — a
         # list in the composition root is one a new provider would silently fall

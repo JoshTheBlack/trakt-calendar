@@ -12,7 +12,8 @@ from typing import NamedTuple
 from .. import db, secrets_box
 from ..config import Settings, load_settings
 from ..media import user_images
-from . import encryption_flow, invites, prefs, revocation, sessions, unlink_consequences, users
+from . import (encryption_flow, invites, oidc, oidc_recheck, prefs, revocation, sessions,
+               unlink_consequences, users)
 
 
 def insert_linked_identity(
@@ -423,6 +424,8 @@ async def unlink_identity(user_id: int, provider: str, *, force: bool = False) -
         if ways_in(conn, user_id).leaves_none(link=provider) and not force:
             raise LastLoginMethod()
         conn.execute("DELETE FROM linked_identities WHERE id = ?", (row["id"],))
+        if provider == oidc.PROVIDER:
+            oidc_recheck.forget_account(conn, user_id)
         return True
 
     removed = await db.transaction(_work)

@@ -454,8 +454,27 @@ account, that account's sessions holding NO sid, never one with another
 (`sessions.revoke_provider_session`); a `sub` alone ends every session the
 provider made for the account (`revoke_sessions_made_by`). It answers 200 or a bare 400, `no-store`, and is the shape guard's
 one exemption (above).
-`tests/auth/test_oidc.py`, `test_oidc_routes.py` and `test_oidc_backchannel.py`
-hold each property, against `tests/auth/_oidc_provider.py`'s made-up provider.
+AND THE PROVIDER IS ASKED WHETHER THE PEOPLE IT SIGNED IN ARE STILL WELCOME
+(`app/auth/oidc_recheck.py`; opt-in, `oidc_session_recheck`, which is also the only
+thing that adds `offline_access` to a sign-in, never to a link): a session keeps the
+provider's refresh token SEALED on its own row (`sessions.refresh_token`) and spending
+it is the question, behind a request where the last yes is five minutes old
+(`on_use`, from `levels.current_user`) and from a loop of its own hourly otherwise.
+ONLY `invalid_grant` ON A 4xx IS A NO (`oidc.GrantRefused`), and only to a token
+accepted once — a provider with the refresh grant off answers the same, so a first
+refusal drops the token and warns. Anything else keeps the session and quiets every
+check for five minutes. `recheck_at` IS THE CLAIM as well as the clock: a check moves
+it before asking and writes its answer only while it holds that value, and an answer
+on its way is waited for at shutdown, because the provider may have replaced the
+token. A NO HOLDS THE ACCOUNT, it never disables it (`app/auth/sso_lock.py`,
+`users.sso_refused_at`): every session ends and only a sign-in through the provider
+is accepted, which lifts it — the refusal does not say why, and a mistake has to undo
+itself. `sessions.create_session` is the one place that refuses (`sso_lock.Locked`)
+and the one that lifts; never the owner nor the last administrator who can sign in;
+in force only while single sign-on could lift it, and switching the check off or
+changing issuer or client forgets every token and hold.
+`tests/auth/test_oidc.py`, `test_oidc_routes.py`, `test_oidc_backchannel.py` and
+`test_oidc_recheck.py` hold each property, against `tests/auth/_oidc_provider.py`'s made-up provider.
 
 **Stored secrets are `enc:v1:`-prefixed ciphertext when encryption is on**, and
 plain otherwise, so sealed and legacy rows coexist in one column and a later

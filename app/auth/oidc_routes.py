@@ -98,6 +98,7 @@ _LOGIN_NOTICES = {
     provider_login.REGISTRATION_REFUSED: ("Invite required", {"invite_via": PROVIDER}),
     provider_login.IDENTITY_IN_USE: ("Already linked", {}),
     provider_login.ACCOUNT_UNAVAILABLE: ("Sign-in failed", {}),
+    provider_login.SSO_REQUIRED: ("Single sign-on needed", {}),
 }
 
 _LINK_NOTICES = {
@@ -285,7 +286,8 @@ async def oidc_callback(request: Request):
         return await _finish_link(request, settings, identity, current)
     return await _finish_login(request, settings, identity, handshake, groups,
                                id_token=tokens.id_token,
-                               provider_sid=oidc.session_of(claims, disco.issuer))
+                               provider_sid=oidc.session_of(claims, disco.issuer),
+                               refresh_token=tokens.refresh_token)
 
 
 async def _finish_link(request: Request, settings: Settings,
@@ -304,12 +306,12 @@ async def _finish_link(request: Request, settings: Settings,
 
 async def _finish_login(request: Request, settings: Settings, identity: auth.ProviderIdentity,
                         handshake, groups: oidc_claims.Groups, *, id_token: str,
-                        provider_sid: str | None):
+                        provider_sid: str | None, refresh_token: str | None):
     outcome = await provider_login.complete_provider_login(
         identity=identity, handshake=handshake, request=request, settings=settings,
         already_linked=_already_linked(settings), service=_label(settings),
         vouched=oidc_claims.registration_vouched(settings, groups),
-        provider_sid=provider_sid,
+        provider_sid=provider_sid, refresh_token=refresh_token,
     )
     if isinstance(outcome, provider_login.Refusal):
         return await _notice_for(request, outcome, _LOGIN_NOTICES)

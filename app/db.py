@@ -5152,6 +5152,40 @@ CREATE INDEX ix_sessions_provider_sid ON sessions(provider_sid)
 """
 
 
+# 55 — single sign-on sessions are checked with the provider, and every session
+# is shorter (app/auth/oidc_recheck.py, app/auth/sso_lock.py, app/auth/sessions.py).
+#
+#   sessions.refresh_token   The provider's refresh token for the sign-in that
+#                            made this session, SEALED (sealed_stores.STORES):
+#                            spending it is how the provider is asked whether the
+#                            person is still welcome. On the session's own row, so
+#                            it goes when the session does. NULL for every session
+#                            that is not checked.
+#   sessions.recheck_at      When the next check is due, and the claim on it: a
+#                            check moves it on before it asks and writes its
+#                            answer only while it still holds that value.
+#   sessions.rechecked_at    When the provider last accepted the token. NULL is
+#                            never, and a refusal then is read as a provider not
+#                            set up for this rather than as a person disabled.
+#   users.sso_refused_at     When the provider refused this account: it may sign
+#                            in only through the provider until it has.
+#
+# THE UPDATE BRINGS SESSIONS ALREADY OPEN UNDER THE NEW LIMITS — 30 days from the
+# sign-in and 10 without use, the values sessions.py held when this was written,
+# spelled out because a migration must go on meaning what it meant. Only ever
+# sooner (MIN), so no session gains a day by it.
+MIGRATION_55 = """
+ALTER TABLE sessions ADD COLUMN refresh_token TEXT;
+ALTER TABLE sessions ADD COLUMN recheck_at INTEGER;
+ALTER TABLE sessions ADD COLUMN rechecked_at INTEGER;
+ALTER TABLE users ADD COLUMN sso_refused_at INTEGER;
+CREATE INDEX ix_sessions_recheck ON sessions(recheck_at) WHERE recheck_at IS NOT NULL;
+UPDATE sessions SET
+  absolute_expires_at = MIN(absolute_expires_at, created_at + 2592000),
+  expires_at = MIN(expires_at, last_seen_at + 864000, created_at + 2592000);
+"""
+
+
 MIGRATIONS: list[tuple[int, str | Callable[[sqlite3.Connection], None]]] = [
     (1, MIGRATION_1),
     (2, MIGRATION_2),
@@ -5207,6 +5241,7 @@ MIGRATIONS: list[tuple[int, str | Callable[[sqlite3.Connection], None]]] = [
     (52, MIGRATION_52),
     (53, MIGRATION_53),
     (54, MIGRATION_54),
+    (55, MIGRATION_55),
 ]
 
 

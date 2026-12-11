@@ -73,6 +73,10 @@ class FakeProvider:
         self.sub = "made-up-subject-1"
         self.access_token = "made-up-access-token"
         self.raw_id_token: str | None = None   # send this exact ID token
+        self.grants_offline = False            # answer offline_access with a refresh token
+        self.rotates = True                    # replace a refresh token as it is spent
+        self.refresh_tokens: list[str] = []    # the ones still good
+        self.refresh_fails: httpx.Response | Exception | None = None  # answer every refresh so
 
     # ── the transport ────────────────────────────────────────────────────
 
@@ -177,6 +181,8 @@ class FakeProvider:
                                              "error_description": "made-up provider text"})
         if self.token_status is not None:
             return httpx.Response(self.token_status, json={"error": self.token_error or "server_error"})
+        if form.get("grant_type") == "refresh_token":
+            return self.refreshed(form)
         asked = self.codes.pop(form.get("code", ""), None)
         if asked is None:
             return httpx.Response(400, json={"error": "invalid_grant",
@@ -187,8 +193,34 @@ class FakeProvider:
         claims = {"nonce": asked.get("nonce"), **self.next_claims}
         id_token = self.raw_id_token or self.sign(self.claims(**claims), header=self.next_header)
         body = {"access_token": self.access_token, "token_type": "Bearer",
-                "expires_in": 300, "id_token": id_token, **self.token_extra}
+                "expires_in": 300, "id_token": id_token}
+        if self.grants_offline and "offline_access" in asked.get("scope", "").split():
+            body["refresh_token"] = self.issue_refresh_token()
+        return httpx.Response(200, json={**body, **self.token_extra})
+
+    def issue_refresh_token(self) -> str:
+        token = "made-up-refresh-" + secrets.token_urlsafe(8)
+        self.refresh_tokens.append(token)
+        return token
+
+    def refreshed(self, form: dict) -> httpx.Response:
+        if isinstance(self.refresh_fails, Exception):
+            raise self.refresh_fails
+        if self.refresh_fails is not None:
+            return self.refresh_fails
+        token = form.get("refresh_token", "")
+        if token not in self.refresh_tokens:
+            return httpx.Response(400, json={"error": "invalid_grant",
+                                             "error_description": "made-up provider text"})
+        body = {"access_token": self.access_token, "token_type": "Bearer", "expires_in": 300}
+        if self.rotates:
+            self.refresh_tokens.remove(token)
+            body["refresh_token"] = self.issue_refresh_token()
         return httpx.Response(200, json=body)
+
+    def disable_everybody(self) -> None:
+        """What a provider does as an account is disabled: its tokens go."""
+        self.refresh_tokens.clear()
 
     def userinfo_answer(self, request: httpx.Request) -> httpx.Response:
         if self.userinfo is None:

@@ -225,6 +225,27 @@ fields:
   a session signed in before this release (which recorded none) is signed out by any logout
   of that person that names a session nothing here holds, but never one recorded under a
   different session. The provider must not encrypt its tokens.
+- **Keep checking that people can still use the provider** — off by default. While it is on,
+  the app asks the provider about every session its sign-in made: every five minutes or so
+  while the session is in use, and hourly when it isn't. Disable somebody at the provider and
+  they are signed out here within that time, and can then sign in only through the provider
+  until it lets them in again: their password, passkeys and other linked services are
+  refused meanwhile. A successful sign-in there lifts that by itself, and an administrator
+  can too, under Admin (**Unlock sign-in**). The owner and the last administrator lose
+  the refused session but are never held this way.
+  - **Set the provider up first**, in this order: allow the **refresh token grant** for this
+    application, then its **`offline_access`** scope. In Authentik both are on the provider;
+    without the grant, Authentik refuses every check, which the app notices at the first one —
+    it logs a warning and leaves that session unchecked. Turning the grant off *later* looks
+    the same as everybody being disabled: they are all signed out and must sign in again.
+  - Authentik replaces the token at every check by default, so an answer lost on the way ends
+    that person's sessions and makes them sign in again. Setting the provider's **refresh
+    token threshold** to `days=1` makes it replace one only near its end.
+  - Only a refusal of the token itself counts. A provider that is down, slow or answering with
+    an error signs nobody out, and is asked again five minutes later.
+  - It covers sign-ins made after it was turned on. It can't notice somebody with no session
+    from the provider — signed in with a password alone, say — nor somebody removed from a
+    group who can still sign in there; disable them under Admin.
 
 An account's link is the provider's own pair of issuer and subject, so changing the Issuer
 URL to a different provider leaves existing links unable to sign in — they link again.
@@ -248,6 +269,11 @@ documentation but was not confirmed in the code.
 
 Tested in Chrome/Edge (Chromium), Firefox and WebKit on Windows against a stand-in provider.
 Safari and iOS are untested.
+
+### How long people stay signed in
+
+Ten days without opening the app, and thirty days at most however often they do; then they
+sign in again. An administrator can end an account's sessions at any time under Admin.
 
 ### `trusted_proxy_ips` — required for correct rate limiting
 

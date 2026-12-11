@@ -52,7 +52,8 @@ from ..media import user_images
 from ..templating import templates
 # Bound as `trakt_auth` because inside app/auth/ a bare `trakt` would read as the
 # Trakt SOURCE (app/providers/trakt/); this is the login flow.
-from . import encryption_flow, identities, oidc, passkeys, provider_avatars, revocation, second_press, unlink_consequences
+from . import (encryption_flow, identities, oidc, passkeys, provider_avatars, revocation,
+               second_press, sso_lock, unlink_consequences)
 from . import trakt as trakt_auth
 from .levels import AuthLevel
 
@@ -102,11 +103,13 @@ async def _signed_in(request: Request, user_id: int, calendar_approved: bool,
     a password and a passkey: the account's last sign-in stamped, a session, and
     the browser sent to the calendar, or to its own account page while it waits
     on approval. Said once, so the four cannot come to differ in what a session
-    is issued with — the sign-in hint included (cookies.set_session_cookie)."""
-    await auth.mark_logged_in(user_id)
+    is issued with — the sign-in hint included (cookies.set_session_cookie).
+
+    sso_lock.Locked is the caller's to draw, in its own form's refusal."""
     session_id = await auth.create_session(
         user_id, replacing=auth.read_session_cookie(request, settings),
         user_agent=request.headers.get("user-agent"), ip_address=ip)
+    await auth.mark_logged_in(user_id)
     response = go_to("/" if calendar_approved else "/me")
     auth.set_session_cookie(response, session_id, settings, request,
                             leads_with_passkey=await passkeys.holds_any(user_id))
@@ -659,8 +662,12 @@ async def login(request: Request):
     # anyone locks out the whole instance.
     await auth.clear_attempts("username", username_key)
     await auth.clear_attempts("ip", ip)
-    return await _signed_in(request, int(user["id"]), bool(user["calendar_approved"]),
-                            settings, ip)
+    try:
+        return await _signed_in(request, int(user["id"]), bool(user["calendar_approved"]),
+                                settings, ip)
+    except sso_lock.Locked:
+        # Told plainly, unlike the refusals above: the password was right.
+        return refused(request, sso_lock.sentence(settings))
 
 
 @guard.post("/logout", AuthLevel.PUBLIC)
@@ -1350,15 +1357,19 @@ async def set_own_password(request: Request):
 
     await auth.clear_attempts("ip", ip)
     await auth.set_password(user.user_id, password)
-    session_id = await auth.create_session(
-        user.user_id,
-        # set_password has already signed out every session of the account,
-        # this one included; named all the same, as every new session names
-        # what it replaces.
-        replacing=user.session_id,
-        user_agent=request.headers.get("user-agent"),
-        ip_address=ip,
-    )
+    try:
+        session_id = await auth.create_session(
+            user.user_id,
+            # set_password has already signed out every session of the account,
+            # this one included; named all the same, as every new session names
+            # what it replaces.
+            replacing=user.session_id,
+            user_agent=request.headers.get("user-agent"),
+            ip_address=ip,
+        )
+    except sso_lock.Locked:
+        # The identity provider refused the account while this was being saved.
+        return go_to("/login")
     holds_passkeys = await passkeys.holds_any(user.user_id)
     saved = "Password saved. Every other session on this account has been signed out."
     if holds_passkeys:
@@ -1487,8 +1498,12 @@ async def sign_in_with_passkey(request: Request):
                                      message=sentence)
     user = await auth.get_user(user_id)
     await auth.clear_attempts("ip", ip)
-    response = await _signed_in(request, user_id, bool(user["calendar_approved"]),
-                                settings, ip)
+    try:
+        response = await _signed_in(request, user_id, bool(user["calendar_approved"]),
+                                    settings, ip)
+    except sso_lock.Locked:
+        return await _passkey_button(request, settings, relying_party, lead=lead,
+                                     message=sso_lock.sentence(settings))
     passkeys.clear_attempt_cookie(response, settings, request)
     return response
 

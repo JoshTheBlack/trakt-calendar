@@ -280,7 +280,8 @@ class BackfillTests(unittest.IsolatedAsyncioTestCase):
         identity_id = await self._seed_plaintext()
         with _KeyEnv(KEY):
             counts = await secrets_backfill.seal_plaintext_in_place()
-            self.assertEqual(counts, {"app_secrets": 1, "linked_identities": 1, "auth_handshakes": 0})
+            self.assertEqual(counts, {"app_secrets": 1, "linked_identities": 1, "sessions": 0,
+                                      "auth_handshakes": 0})
             self.assertTrue(_sealed(await self._raw_secret("sonarr_api_key")))
             self.assertTrue(_sealed(await self._raw_token(identity_id, "access_token")))
             self.assertTrue(_sealed(await self._raw_token(identity_id, "refresh_token")))
@@ -295,7 +296,8 @@ class BackfillTests(unittest.IsolatedAsyncioTestCase):
             sealed_secret = await self._raw_secret("sonarr_api_key")
             sealed_access = await self._raw_token(identity_id, "access_token")
             counts = await secrets_backfill.seal_plaintext_in_place()
-            self.assertEqual(counts, {"app_secrets": 0, "linked_identities": 0, "auth_handshakes": 0})
+            self.assertEqual(counts, {"app_secrets": 0, "linked_identities": 0, "sessions": 0,
+                                      "auth_handshakes": 0})
             # Already-sealed rows are left byte-for-byte alone.
             self.assertEqual(await self._raw_secret("sonarr_api_key"), sealed_secret)
             self.assertEqual(await self._raw_token(identity_id, "access_token"), sealed_access)
@@ -304,7 +306,8 @@ class BackfillTests(unittest.IsolatedAsyncioTestCase):
         identity_id = await self._seed_plaintext()
         with _KeyEnv(None):
             counts = await secrets_backfill.seal_plaintext_in_place()
-            self.assertEqual(counts, {"app_secrets": 0, "linked_identities": 0, "auth_handshakes": 0})
+            self.assertEqual(counts, {"app_secrets": 0, "linked_identities": 0, "sessions": 0,
+                                      "auth_handshakes": 0})
             self.assertEqual(await self._raw_secret("sonarr_api_key"), "plain-sonarr")
             self.assertEqual(await self._raw_token(identity_id, "access_token"), "plain-access")
 

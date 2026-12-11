@@ -44,7 +44,7 @@ from fastapi.responses import Response
 
 from . import auth, authz, cache, config, db, route_params, secrets_box
 from .auth import encryption_flow, encryption_routes
-from .auth import identities, oidc as oidc_auth
+from .auth import identities, oidc as oidc_auth, oidc_recheck
 from .auth import routes as auth_routes, simkl as simkl_auth, trakt as trakt_auth, trakt_routes
 from .auth import AuthLevel
 from .calendar import resolve as calendar_resolve, vocab
@@ -379,6 +379,12 @@ async def save_settings_form(request: Request):
     oidc_auth.forget_cached()
     if current.oidc_provider_logout and not settings.oidc_provider_logout:
         await identities.drop_id_tokens(oidc_auth.PROVIDER)
+    # A kept refresh token answers only to the provider and client it was issued
+    # to, and an account held to single sign-on could not be let go once the
+    # check is off.
+    if (current.oidc_session_recheck and not settings.oidc_session_recheck) or any(
+            getattr(settings, f) != getattr(current, f) for f in ("oidc_issuer", "oidc_client_id")):
+        await oidc_recheck.forget_all()
     # Re-check Sonarr/Radarr/Seerr immediately so buttons reflect the new config
     # right away, and invalidate the library cache so the next fetch re-pulls with
     # the new credentials rather than serving the stale cache until it expires.

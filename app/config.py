@@ -381,6 +381,10 @@ class Settings:
     # /auth/oidc/backchannel-logout (app/auth/oidc_backchannel.py). Off: every
     # such POST is refused.
     oidc_backchannel_logout: bool = False
+    # Keep asking the provider whether the people it signed in are still welcome
+    # (app/auth/oidc_recheck.py). Needs the provider to allow offline_access and
+    # the refresh token grant, so it is off until somebody has set that up.
+    oidc_session_recheck: bool = False
 
     @classmethod
     def from_dict(cls, data: dict) -> "Settings":

@@ -11,7 +11,7 @@ from enum import Enum
 from fastapi import HTTPException, Request
 
 from ..config import load_settings
-from . import cookies, sessions
+from . import cookies, oidc_recheck, sessions
 from .sessions import CurrentUser
 
 
@@ -59,6 +59,8 @@ async def current_user(request: Request) -> CurrentUser | None:
     settings = await load_settings(open_secrets=False)
     user = await sessions.validate_session(cookies.read_session_cookie(request, settings))
     request.state.auth_user = user
+    if user is not None:
+        oidc_recheck.on_use(user)
     return user
 
 

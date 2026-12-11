@@ -35,11 +35,15 @@ class Migration54Tests(unittest.TestCase):
         self.conn.close()
         (TMP / self.NAME).unlink(missing_ok=True)
 
+    def to_54(self) -> int:
+        with patch.object(db, "MIGRATIONS", [m for m in db.MIGRATIONS if m[0] <= 54]):
+            return db.migrate_sync(self.conn)
+
     def columns(self, table):
         return {row[1] for row in self.conn.execute(f"PRAGMA table_info({table})")}
 
     def test_the_columns_arrive_with_nothing_set(self):
-        self.assertEqual(db.migrate_sync(self.conn), 54)
+        self.assertEqual(self.to_54(), 54)
         self.assertIn("admin_from_oidc", self.columns("users"))
         self.assertIn("id_token", self.columns("linked_identities"))
         self.assertIn("signed_in_with", self.columns("sessions"))
@@ -48,8 +52,8 @@ class Migration54Tests(unittest.TestCase):
         self.assertIsNone(self.conn.execute("SELECT signed_in_with FROM sessions").fetchone()[0])
 
     def test_running_again_changes_nothing(self):
-        db.migrate_sync(self.conn)
-        self.assertEqual(db.migrate_sync(self.conn), 54)
+        self.to_54()
+        self.assertEqual(self.to_54(), 54)
 
 
 if __name__ == "__main__":
