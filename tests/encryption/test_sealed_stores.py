@@ -23,7 +23,7 @@ from pathlib import Path
 from cryptography.fernet import Fernet
 
 from app import config, db, secrets_box, settings_routes
-from app.auth import encryption_flow, handshakes, identities, sealed_stores
+from app.auth import encryption_flow, handshakes, identities, sealed_stores, sessions
 from app.config import Settings
 from tests.support import migrated_db, save_settings
 
@@ -34,6 +34,8 @@ APP = Path(__file__).resolve().parents[2] / "app"
 SEALERS = {
     "auth/identities.py": "linked_identities' tokens, single sign-on's id_token included",
     "auth/handshakes.py": "auth_handshakes.pkce_verifier",
+    "auth/sessions.py": "sessions.refresh_token, as a sign-in hands it over",
+    "auth/oidc_recheck.py": "sessions.refresh_token, as the provider replaces it",
     "config.py": "app_secrets.value",
     "auth/secrets_backfill.py": "whatever STORES declares, from plaintext",
     # Outside STORES on purpose, as sealed_stores' docstring says why: the
@@ -94,6 +96,8 @@ class EverySealedColumnIsDeclaredTests(unittest.TestCase):
             identity_id, access_token="a2", refresh_token="r2", token_expires_at=None))
         # The sign-out hint single sign-on keeps (made-up text, not a real token).
         asyncio.run(identities.store_id_token("trakt", "u-1", "made-up.id.token"))
+        asyncio.run(sessions.create_session(
+            user_id, replacing=None, signed_in_with="oidc", refresh_token="made-up-refresh"))
         state = asyncio.run(handshakes.create_handshake(
             provider="tmdb", purpose="login", pkce_verifier="v"))
         asyncio.run(handshakes.hold_on_handshake(state, "request-token"))

@@ -97,6 +97,7 @@ _LOGIN_NOTICES = {
     provider_login.REGISTRATION_REFUSED: ("Invite required", {"invite_via": PROVIDER}),
     provider_login.IDENTITY_IN_USE: ("Already linked", {}),
     provider_login.ACCOUNT_UNAVAILABLE: ("Sign-in failed", {}),
+    provider_login.SSO_REQUIRED: ("Single sign-on needed", {}),
 }
 
 _LINK_NOTICES = {

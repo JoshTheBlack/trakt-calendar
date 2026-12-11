@@ -268,6 +268,21 @@ class SigningInTests(PasskeyTestCase):
         asyncio.run(db.execute("DELETE FROM passkeys WHERE user_id = ?", (self.user_id,)))
         self.assertIn(passkeys.REFUSED, unescape(self.sign_in(device).text))
 
+    def test_an_account_held_to_single_sign_on_is_told_so(self):
+        """The passkey proved whose account it is, so this names the reason
+        (app/auth/sso_lock.py), and counts as no failure."""
+        device = self.holding()
+        save_settings(Settings(
+            simkl_public_calendar_enabled=False, public_base_url=ORIGIN,
+            oidc_issuer="https://idp.example.test/", oidc_client_id="made-up-client",
+            oidc_client_secret="made-up-secret", oidc_session_recheck=True))
+        asyncio.run(db.execute("UPDATE users SET sso_refused_at = 1 WHERE id = ?",
+                               (self.user_id,)))
+        resp = self.sign_in(device)
+        self.assertIn("needs to sign in with Single sign-on", resp.text)
+        self.assertNotIn(auth.COOKIE_NAME_SECURE, resp.cookies)
+        self.assertEqual(self.failures(), 0)
+
     def test_a_bad_signature_is_refused(self):
         device = self.holding()
         _resp, options = self.offer()

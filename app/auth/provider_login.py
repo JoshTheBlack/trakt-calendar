@@ -16,10 +16,10 @@ THE SEQUENCE, and why each step is where it is:
        one with a password, and throttling those would lock out a household
        behind a single address.
     -> auth.login_with_provider_identity
-    -> the four refusals, in this order, with these meanings
+    -> the refusals, in this order, with these meanings
     -> record the registration attempt, success or failure, so the throttle above
        counts what actually happened
-    -> auth.create_session
+    -> auth.create_session, which can refuse too (SSO_REQUIRED)
     -> redirect by outcome.calendar_approved
 
 EVERY REFUSAL ENDS THE GRANT IT WAS HANDED (`end_unkept_grant`). The service
@@ -29,7 +29,7 @@ under the person's connected apps, for as long as the service keeps it. TMDB's
 callback used to do this for itself alone; Trakt's and Simkl's refusals left
 theirs standing.
 
-THE FOUR REFUSALS ARE NOT INTERCHANGEABLE and the order they are caught in is
+THE REFUSALS ARE NOT INTERCHANGEABLE and the order they are caught in is
 part of the policy:
 
     THROTTLED             too many registrations from this address lately. 429.
@@ -56,6 +56,12 @@ part of the policy:
                           account exists but is disabled" would be an oracle for
                           account state to anyone who can authorize at that
                           provider, which is anyone. 403.
+    SSO_REQUIRED          the identity provider has refused this account, which
+                          may sign in only through it until it has
+                          (app/auth/sso_lock.py). Said plainly: whoever reads it
+                          has just proved the account is theirs. The service's
+                          token was stored on the link by then, so there is no
+                          unkept grant to end. 403.
 
 WHAT STAYS IN THE ROUTE MODULES, and why it is not a failure to abstract it:
 
@@ -84,7 +90,7 @@ from fastapi.responses import Response
 from .. import auth, chrome, config, db, secrets_box
 from ..config import Settings
 from ..media import user_images
-from . import passkeys, provider_avatars, revocation
+from . import passkeys, provider_avatars, revocation, sso_lock
 from .routes import INVALID_CREDENTIALS, INVALID_INVITE
 
 logger = logging.getLogger(__name__)
@@ -98,6 +104,7 @@ REGISTRATION_REFUSED = "registration_refused"
 IDENTITY_IN_USE = "identity_in_use"
 ANOTHER_ACCOUNT_HELD = "another_account_held"
 ACCOUNT_UNAVAILABLE = "account_unavailable"
+SSO_REQUIRED = "sso_required"
 NO_SESSION = "no_session"
 KEY_UNHEALTHY = "key_unhealthy"
 
@@ -172,6 +179,7 @@ async def complete_provider_login(
     service: str,
     vouched: bool = False,
     provider_sid: str | None = None,
+    refresh_token: str | None = None,
 ) -> LoginResult | Refusal:
     """Sign in (or register) with a provider identity a completed handshake
     produced. See this module's docstring for the sequence and the refusals.
@@ -185,11 +193,14 @@ async def complete_provider_login(
     when); only the OIDC callback ever passes True. `provider_sid` is the
     provider session the sign-in happened in (`oidc.session_of`), written on
     the session row so a back-channel logout naming it ends this session alone;
-    only the OIDC callback passes one.
+    only the OIDC callback passes one. `refresh_token` is the provider's, kept on
+    the session row to ask about the person later (oidc_recheck); again the OIDC
+    callback's alone — every other service's tokens belong to the identity.
     """
     outcome = await _sign_in(identity=identity, handshake=handshake, request=request,
                              settings=settings, already_linked=already_linked,
-                             service=service, vouched=vouched, provider_sid=provider_sid)
+                             service=service, vouched=vouched, provider_sid=provider_sid,
+                             refresh_token=refresh_token)
     if isinstance(outcome, Refusal):
         await end_unkept_grant(identity)
     return outcome
@@ -197,7 +208,8 @@ async def complete_provider_login(
 
 async def _sign_in(*, identity: auth.ProviderIdentity, handshake, request: Request,
                    settings: Settings, already_linked: str, service: str,
-                   vouched: bool, provider_sid: str | None) -> LoginResult | Refusal:
+                   vouched: bool, provider_sid: str | None,
+                   refresh_token: str | None) -> LoginResult | Refusal:
     ip = auth.client_ip(request, settings)
     token = handshake["invite_token"]
     # Only a REGISTRATION is throttled — see the module docstring. `find_identity`
@@ -236,11 +248,15 @@ async def _sign_in(*, identity: auth.ProviderIdentity, handshake, request: Reque
         # button. Signing in does neither.
         await seed_provider_avatar(outcome.user_id, identity)
 
-    session_id = await auth.create_session(
-        outcome.user_id, replacing=auth.read_session_cookie(request, settings),
-        user_agent=request.headers.get("user-agent"), ip_address=ip,
-        signed_in_with=identity.provider, provider_sid=provider_sid,
-    )
+    try:
+        session_id = await auth.create_session(
+            outcome.user_id, replacing=auth.read_session_cookie(request, settings),
+            user_agent=request.headers.get("user-agent"), ip_address=ip,
+            signed_in_with=identity.provider, provider_sid=provider_sid,
+            refresh_token=refresh_token,
+        )
+    except sso_lock.Locked:
+        return Refusal(SSO_REQUIRED, sso_lock.sentence(settings), 403)
     return LoginResult(
         user_id=outcome.user_id,
         session_id=session_id,

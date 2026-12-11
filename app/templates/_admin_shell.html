@@ -94,7 +94,8 @@
             <td><span class="auth-badge {{ 'ok' if u.distrakt_approved else 'off' }}">{{ 'Yes' if u.distrakt_approved else 'No' }}</span></td>
             <td><span class="auth-badge {{ 'ok' if u.ranker_approved else 'off' }}">{{ 'Yes' if u.ranker_approved else 'No' }}</span></td>
             <td><span class="auth-badge {{ 'ok' if u.is_admin else 'off' }}">{{ 'Yes' if u.is_admin else 'No' }}</span></td>
-            <td><span class="auth-badge {{ 'off' if u.is_disabled else 'ok' }}">{{ 'Disabled' if u.is_disabled else 'Active' }}</span></td>
+            <td><span class="auth-badge {{ 'off' if u.is_disabled else 'ok' }}">{{ 'Disabled' if u.is_disabled else 'Active' }}</span>
+              {%- if u.sso_locked %} <span class="auth-badge pending" title="The sign-in provider refused this account. It can only sign in through single sign-on until that works again.">SSO only</span>{% endif %}</td>
             {{ ts(u.created_at) }}
             {{ ts(u.last_login_at) }}
             {{ ts(u.last_session_at) }}
@@ -126,6 +127,17 @@
                                       'Disable this account? It will be signed out everywhere and unable to sign back in until re-enabled.',
                                       'Disable', danger=true, face='btn-ghost tiny') %}
               {{ post(base ~ '/disabled', 'Disable', {"value": "1"}, face='btn-primary small') }}
+              {% endcall %}
+              {% endif %}
+
+              {# The provider refused the account (app/auth/sso_lock.py). Its next
+                 single sign-on lifts this by itself, so letting it in without one
+                 says what that gives up. #}
+              {% if u.sso_locked %}
+              {% call confirm_box.ask('sso-lock-' ~ u.id,
+                                      'Let this account sign in without single sign-on? The sign-in provider refused it, which usually means it was disabled there. If it still works there, signing in that way lifts this by itself.',
+                                      'Unlock sign-in', face='btn-ghost tiny') %}
+              {{ post(base ~ '/sso-lock/clear', 'Unlock', face='btn-primary small') }}
               {% endcall %}
               {% endif %}
 

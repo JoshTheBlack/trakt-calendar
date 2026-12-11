@@ -15,11 +15,21 @@ from __future__ import annotations
 import secrets
 from dataclasses import dataclass
 
-from .. import after_response, db, providers
+from .. import after_response, db, providers, secrets_box
+from . import encryption_flow, sso_lock
 
-SESSION_SLIDING_SECONDS = 14 * 24 * 3600
-SESSION_ABSOLUTE_SECONDS = 60 * 24 * 3600
+# TEN DAYS WITHOUT USE, so somebody who opens the app once a week, a little later
+# each time, stays signed in; seven would sign them out for being an hour late.
+SESSION_SLIDING_SECONDS = 10 * 24 * 3600
+# THIRTY AT MOST, and no longer than an identity provider's refresh token commonly
+# lives: a session that outlived its own could no longer be checked
+# (app/auth/oidc_recheck.py).
+SESSION_ABSOLUTE_SECONDS = 30 * 24 * 3600
 SESSION_REFRESH_INTERVAL = 3600
+# How long after a sign-in the identity provider is first asked about it. Soon,
+# because a refusal counts only once a token has worked (oidc_recheck): until
+# then nobody disabled there can be noticed.
+FIRST_RECHECK_SECONDS = 60
 
 
 def holds_tracker_identity(linked_providers) -> bool:
@@ -71,6 +81,11 @@ class CurrentUser:
     # the column. Read by sign-out alone: only a session the identity provider
     # made is one whose sign-out may also end the provider's (routes.logout).
     signed_in_with: str | None = None
+    # When the identity provider is next asked about this session and when it
+    # last said yes (app/auth/oidc_recheck.py, the only reader); None for every
+    # session that is not checked.
+    recheck_at: int | None = None
+    rechecked_at: int | None = None
 
     @property
     def has_trakt_identity(self) -> bool:
@@ -106,6 +121,7 @@ async def create_session(
     now: int | None = None,
     signed_in_with: str | None = None,
     provider_sid: str | None = None,
+    refresh_token: str | None = None,
 ) -> str:
     """Create a session row and return its opaque id, which is the cookie value.
 
@@ -114,6 +130,15 @@ async def create_session(
     `provider_sid` names the identity provider's own session that made it
     (`oidc.session_of`, from the validated ID token), which is what lets a
     back-channel logout end this session alone (`revoke_provider_session`).
+    `refresh_token` is the provider's, kept sealed on the row so the provider can
+    be asked later whether the person is still welcome (oidc_recheck). Not kept
+    while the at-rest key is unhealthy: a token is never written in the clear
+    beside sealed ones, and the session is then simply not checked.
+
+    RAISES sso_lock.Locked for an account the identity provider has refused,
+    unless this is a sign-in through that provider, which lifts the hold. Asked
+    in the write that makes the session, so every way of signing in is held to
+    it and none can slip in between the question and the row.
 
     `replacing` IS REQUIRED: the session id the browser ARRIVED with (its
     session cookie, `cookies.read_session_cookie`), or None. That row is deleted
@@ -130,16 +155,25 @@ async def create_session(
     session_id = secrets.token_urlsafe(32)
     absolute = ts + SESSION_ABSOLUTE_SECONDS
     expires = min(ts + SESSION_SLIDING_SECONDS, absolute)
+    by_provider = signed_in_with == sso_lock.PROVIDER
+    holds_apply = not by_provider and await sso_lock.in_force()
+    kept = (secrets_box.seal(refresh_token)
+            if refresh_token and not encryption_flow.secret_writes_blocked() else None)
+    recheck_at = ts + FIRST_RECHECK_SECONDS if kept else None
 
     def _write(conn: db.Connection) -> None:
+        if holds_apply and sso_lock.is_marked(conn, user_id):
+            raise sso_lock.Locked()
+        if by_provider:
+            sso_lock.clear(conn, user_id)
         if replacing:
             conn.execute("DELETE FROM sessions WHERE id = ?", (replacing,))
         conn.execute(
             "INSERT INTO sessions (id, user_id, created_at, expires_at, absolute_expires_at, "
-            "last_seen_at, user_agent, ip_address, signed_in_with, provider_sid) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "last_seen_at, user_agent, ip_address, signed_in_with, provider_sid, "
+            "refresh_token, recheck_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (session_id, user_id, ts, expires, absolute, ts, (user_agent or "")[:400],
-             ip_address, signed_in_with, provider_sid),
+             ip_address, signed_in_with, provider_sid, kept, recheck_at),
         )
 
     await db.transaction(_write)
@@ -153,6 +187,8 @@ SELECT s.id                AS session_id,
        s.absolute_expires_at AS absolute_expires_at,
        s.last_seen_at      AS last_seen_at,
        s.signed_in_with    AS signed_in_with,
+       s.recheck_at        AS recheck_at,
+       s.rechecked_at      AS rechecked_at,
        u.username          AS username,
        u.display_name      AS display_name,
        u.is_admin          AS is_admin,
@@ -225,6 +261,8 @@ async def validate_session(
             expires_at=expires_at,
             absolute_expires_at=absolute,
             signed_in_with=row["signed_in_with"],
+            recheck_at=row["recheck_at"],
+            rechecked_at=row["rechecked_at"],
         ), slides
 
     user, slides = await db.run(_work)

@@ -67,6 +67,10 @@ STORES: tuple[Store, ...] = (
     # (migration 54, app/auth/oidc_routes.py).
     Store("linked_identities", "id",
           ("access_token", "refresh_token", "session_token", "id_token"), Clear.NULL),
+    # The identity provider's refresh token for the sign-in that made a session
+    # (migration 55, app/auth/oidc_recheck.py). Cleared, the session is simply
+    # not checked any more.
+    Store("sessions", "id", ("refresh_token",), Clear.NULL),
     # A sign-in in flight: its PKCE verifier, or TMDB's request token
     # (handshakes.hold_on_handshake). Lives ten minutes, but a start that
     # rotates the key while a sign-in is out would otherwise strand it under a

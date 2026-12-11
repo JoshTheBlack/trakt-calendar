@@ -73,6 +73,8 @@ PROVIDER = "oidc"
 CALLBACK_PATH = "/auth/oidc/callback"
 SIGNED_OUT_PATH = "/auth/oidc/signed-out"
 BACKCHANNEL_PATH = "/auth/oidc/backchannel-logout"
+# OpenID Connect Core §11: the scope that asks for a refresh token.
+OFFLINE_ACCESS = "offline_access"
 
 # Each call to the provider, connect to last byte. Discovery, keys, PAR, the
 # exchange and userinfo all sit on a person's sign-in, which should fail in
@@ -203,6 +205,7 @@ class Config:
     ca_pem: str = ""
     provider_logout: bool = False
     backchannel_logout: bool = False
+    session_recheck: bool = False
 
     @classmethod
     def from_settings(cls, settings) -> "Config":
@@ -217,6 +220,7 @@ class Config:
             ca_pem=settings.oidc_ca_pem or "",
             provider_logout=bool(settings.oidc_provider_logout),
             backchannel_logout=bool(settings.oidc_backchannel_logout),
+            session_recheck=bool(settings.oidc_session_recheck),
         )
 
     @property
@@ -226,6 +230,16 @@ class Config:
         no ID token."""
         named = [s for s in self.scopes.split() if s != "openid"]
         return " ".join(["openid", *dict.fromkeys(named)])
+
+    @property
+    def sign_in_scope(self) -> str:
+        """`scope`, and the one that asks for a refresh token where sessions are
+        checked with the provider (app/auth/oidc_recheck.py). ASKED FOR ONLY
+        THEN: a provider that has not allowed the scope may refuse the whole
+        sign-in over it. A link asks for `scope` alone — it makes no session."""
+        if not self.session_recheck or OFFLINE_ACCESS in self.scope.split():
+            return self.scope
+        return f"{self.scope} {OFFLINE_ACCESS}"
 
     @property
     def ca_digest(self) -> str:
@@ -506,6 +520,10 @@ class Discovery:
     # connection test only; a token that arrives is judged on what it holds.
     backchannel_logout_supported: bool = False
     backchannel_logout_session_supported: bool = False
+    # What the provider says it offers, or None where it does not say. For the
+    # connection test only, like the two above: a provider may leave either out.
+    scopes: tuple[str, ...] | None = None
+    grant_types: tuple[str, ...] | None = None
 
 
 def _strings(value) -> tuple[str, ...] | None:
@@ -557,6 +575,8 @@ def parse_discovery(doc: dict, issuer: str, *, dev: bool | None = None) -> Disco
         code_challenge_methods=challenge_methods,
         backchannel_logout_supported=doc.get("backchannel_logout_supported") is True,
         backchannel_logout_session_supported=doc.get("backchannel_logout_session_supported") is True,
+        scopes=_strings(doc.get("scopes_supported")),
+        grant_types=_strings(doc.get("grant_types_supported")),
     )
 
 
@@ -871,7 +891,7 @@ async def authorization_url(cfg: Config, disco: Discovery, *, redirect_to: str, 
         "response_type": "code",
         "client_id": cfg.client_id,
         "redirect_uri": redirect_to,
-        "scope": cfg.scope,
+        "scope": cfg.scope if prompt_login else cfg.sign_in_scope,
         "state": state,
         "nonce": nonce_for(verifier),
         "code_challenge": challenge,
@@ -912,13 +932,15 @@ async def authorization_url(cfg: Config, disco: Discovery, *, redirect_to: str, 
 class Tokens:
     id_token: str
     access_token: str | None
+    # Only where one was asked for and granted — see `_granted_offline`.
+    refresh_token: str | None = None
 
 
 async def exchange_code(cfg: Config, disco: Discovery, *, code: str, redirect_to: str,
                         verifier: str) -> Tokens:
-    """Trade the authorization code for the provider's tokens. Only the ID token
-    and the access token are read from the answer — nothing else in it (a
-    `groups` field included) is believed."""
+    """Trade the authorization code for the provider's tokens. Only the tokens,
+    and the scope a refresh token was granted under, are read from the answer —
+    nothing else in it (a `groups` field included) is believed."""
     headers, body = _client_auth(cfg, disco, {
         "grant_type": "authorization_code",
         "code": code,
@@ -940,8 +962,58 @@ async def exchange_code(cfg: Config, disco: Discovery, *, code: str, redirect_to
     id_token = tokens.get("id_token")
     if not isinstance(id_token, str) or not id_token:
         raise OIDCError("token", "the provider's answer carries no ID token")
-    access_token = tokens.get("access_token")
-    return Tokens(id_token, access_token if isinstance(access_token, str) and access_token else None)
+    return Tokens(id_token, _text(tokens.get("access_token")),
+                  _text(tokens.get("refresh_token")) if _granted_offline(cfg, tokens) else None)
+
+
+def _text(value) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _granted_offline(cfg: Config, tokens: dict) -> bool:
+    """Whether a refresh token in this answer is one that outlives the browser's
+    session at the provider. Some providers hand out a refresh token nobody asked
+    for, tied to that session, and such a token is refused as soon as the person
+    signs out there — which is no word on whether they are still welcome. So one
+    is kept only where `offline_access` was asked for and, where the answer says
+    what was granted (RFC 6749 §5.1), granted."""
+    granted = tokens.get("scope")
+    return cfg.session_recheck and (
+        not isinstance(granted, str) or OFFLINE_ACCESS in granted.split())
+
+
+class GrantRefused(OIDCError):
+    """The provider refused a refresh token itself (`invalid_grant`, RFC 6749
+    §5.2): expired, revoked, already replaced, or its account gone or disabled.
+    The one answer to a refresh that is a decision and not a failure."""
+
+
+async def refresh(cfg: Config, disco: Discovery, refresh_token: str) -> str | None:
+    """Spend a refresh token; the one replacing it, or None where the provider
+    keeps the same one in use.
+
+    Raises GrantRefused for `invalid_grant` on a 4xx and OIDCError for EVERYTHING
+    else — a timeout, a 5xx whatever its body says, `invalid_client`, an answer
+    that is no token — so a caller cannot read trouble at the provider as a word
+    about the person. No `scope` is sent: the answer then covers what was granted
+    (RFC 6749 §6), and a scope since withdrawn would fail the whole request."""
+    headers, body = _client_auth(cfg, disco, {
+        "grant_type": "refresh_token", "refresh_token": refresh_token})
+    answer = await _call(cfg, "refresh", "POST", disco.token_endpoint, headers=headers, data=body)
+    if answer.status != 200:
+        error = None
+        try:
+            error = answer.json_object("refresh").get("error")
+        except OIDCError:
+            pass
+        if error == "invalid_grant" and 400 <= answer.status < 500:
+            raise GrantRefused("refresh", "the provider refused the refresh token")
+        raise OIDCError("refresh", f"the provider refused the request ({known_error(error)}, "
+                                   f"HTTP {answer.status})")
+    tokens = answer.json_object("refresh")
+    if _text(tokens.get("access_token")) is None:
+        raise OIDCError("refresh", "the provider's answer carries no access token")
+    return _text(tokens.get("refresh_token"))
 
 
 class UserinfoMismatch(OIDCError):
@@ -1119,6 +1191,16 @@ async def check_connection(cfg: Config, public_base_url: str) -> Report:
         else:
             report.add(True, "Back-channel logout is offered; it names the account, so it "
                              "ends every session the provider started for it.")
+    if cfg.session_recheck:
+        if disco.scopes is not None and OFFLINE_ACCESS not in disco.scopes:
+            report.add(False, "Checking sessions is on, but the provider doesn't list the "
+                              "offline_access scope, so sign-ins may fail or go unchecked.")
+        elif disco.grant_types is not None and "refresh_token" not in disco.grant_types:
+            report.add(False, "Checking sessions is on, but the provider doesn't offer the "
+                              "refresh token grant.")
+        else:
+            report.add(None, "Only a sign-in can show whether sessions can be checked: a minute "
+                             "after one, the log warns if the provider refuses.")
     if client_auth_method(disco) is None:
         report.add(False, "The provider offers neither client_secret_basic nor client_secret_post.")
         return report

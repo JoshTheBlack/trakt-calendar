@@ -24,7 +24,7 @@ from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
 from app import config, db, main, secrets_box, signed_tokens
-from app.auth import encryption_flow, handshakes, identities, key_rotation, sealed_stores
+from app.auth import encryption_flow, handshakes, identities, key_rotation, sealed_stores, sessions
 from app.config import Settings
 from tests.support import ORIGIN, load_settings, migrated_db, save_settings
 
@@ -108,6 +108,9 @@ class RotationTestCase(unittest.TestCase):
             identity_id = run(db.transaction(link))
             # Single sign-on's kept sign-out hint, as its callback stores one.
             run(identities.store_id_token("trakt", "u-1", "made-up.id.token"))
+            # And the refresh token on the session it made (oidc_recheck).
+            run(sessions.create_session(user_id, replacing=None, signed_in_with="oidc",
+                                        refresh_token="made-up-refresh"))
             # Nothing writes TMDB's v3 session yet; the column is declared sealed,
             # so it is sealed here as such a writer would.
             run(db.execute("UPDATE linked_identities SET session_token = ? WHERE id = ?",
