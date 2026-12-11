@@ -24,6 +24,7 @@
    never blocks, and the poll does not care which window approved the PIN. The
    script aims the popup at this same address (`data-plex-popup-url`), so the two
    cannot disagree. #}
+{% import '_invite_entry.html' as invite_entry %}
 {% if waiting %}
 <p class="auth-sub plex-waiting" role="status">
   {%- if popup_blocked %}
@@ -40,4 +41,7 @@
 </form>
 {% else %}
 <p class="auth-error" role="alert">{{ message }}</p>
+{# No `via`: an invite typed here goes on to the registration page, whose own Plex
+   button is the press Plex's window needs. #}
+{% if invite_wanted %}{{ invite_entry.form() }}{% endif %}
 {% endif %}

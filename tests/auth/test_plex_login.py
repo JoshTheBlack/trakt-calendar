@@ -504,6 +504,10 @@ class SignInOutcomeTests(PlexAuthTestCase):
         resp = self.poll(self.start())
         self.assertStopped(resp, provider_login.no_account("Plex"))
         self.assertNotIn("invite link is not valid", resp.text)
+        # The field for an invite, naming no sign-in to carry on with: Plex's
+        # window opens only inside a press of its own button, on /register.
+        self.assertIn('hx-post="/register/invite"', resp.text)
+        self.assertIn('name="via" value=""', resp.text)
         self.assertEqual(self.user_count(), before)
         self.assertEqual(self.identities(), [])
 

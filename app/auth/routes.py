@@ -342,6 +342,7 @@ async def register_page(request: Request):
         if not auth.invite_is_usable(invite):
             return templates.TemplateResponse(request, "auth_invite_invalid.html", {
                 "request": request,
+                "invite_presented": bool(token),
                 **_og_context(settings, "/register"),
             })
     return templates.TemplateResponse(request, "auth_register.html", {
@@ -356,6 +357,43 @@ async def register_page(request: Request):
         "oidc_label": settings.oidc_label,
         **_og_context(settings, f"/register?invite={quote(token)}" if token else "/register"),
     })
+
+
+# WHERE A TYPED INVITE CARRIES ON, by the sign-in that asked for it: the service's
+# own start, which puts the invite on the handshake row as it does for an invite
+# link. Plex has no entry because its start needs a window, and a browser opens one
+# only inside a press of the Plex button — an invite typed there goes on to the
+# registration page, which draws that button. The page names a KEY of this table,
+# never an address, so nothing posted can send a browser anywhere else.
+INVITED_STARTS = {"oidc": "/auth/oidc/start", "trakt": "/auth/trakt/start",
+                  "simkl": "/auth/simkl/start"}
+
+
+@guard.post("/register/invite", AuthLevel.PUBLIC)
+async def enter_invite(request: Request):
+    """Carry on registering with an invite typed where one was asked for
+    (templates/_invite_entry.html).
+
+    THE SIGN-IN IS MADE AGAIN rather than finished from the refused one: nothing
+    of a refused sign-in is kept (provider_login ends the grant it was handed), so
+    there is no stranger's identity waiting in the database, and who may register
+    stays decided in the one place it always is. This only checks the invite
+    first, so a mistyped one is answered here and not after a trip to the service.
+
+    Held to registration's own budget: a bad invite counts as a failed attempt,
+    and a good one is counted by the registration it goes on to.
+    """
+    settings = await load_settings()
+    ip = auth.client_ip(request, settings)
+    data = await authz.json_body(request)
+    token = auth.typed_token(str(data.get("invite") or ""))
+    if await auth.registration_rate_limited(ip, token):
+        return refused(request, "Too many attempts from this address. Try again later.")
+    if not auth.invite_is_usable(await auth.find_invite_by_token(token) if token else None):
+        await auth.record_registration_attempt(ip, token, False)
+        return refused(request, INVALID_INVITE)
+    start = INVITED_STARTS.get(str(data.get("via") or ""), "/register")
+    return go_to(f"{start}?invite={quote(token, safe='')}")
 
 
 @guard.post("/register", AuthLevel.PUBLIC)

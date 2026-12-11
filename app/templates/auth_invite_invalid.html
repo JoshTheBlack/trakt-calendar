@@ -1,5 +1,6 @@
 {% extends '_base.html' %}
 {% import '_head.html' as page with context %}
+{% import '_invite_entry.html' as invite_entry %}
 {% set body_class = 'auth-page' %}
 {% set nav_head = false %}
 {% set public = true %}
@@ -11,11 +12,19 @@
 <div class="auth-shell">
   <img class="auth-logo" src="/static/images/distrakkl-wordmark.svg" alt="{{ product }}">
   <div class="auth-card">
+    {% if invite_presented %}
     <h1>This invite link is not valid</h1>
     <p class="auth-sub">
       It may have expired, been revoked, already reached its limit of uses, or
-      never existed. Ask your admin for a new invite link.
+      never existed. Ask your admin for a new invite link, or enter another one.
     </p>
+    {% else %}
+    {# Reached by the sign-in page's "Register": no link was used, so a sentence
+       about a bad one would be wrong. #}
+    <h1>You need an invite</h1>
+    <p class="auth-sub">Enter the invite your admin gave you, or ask them for one.</p>
+    {% endif %}
+    {{ invite_entry.form() }}
     <div class="auth-links">
       <span>Already have an account? <a href="/login">Sign in</a></span>
     </div>

@@ -1,4 +1,5 @@
 {% extends '_base.html' %}
+{% import '_invite_entry.html' as invite_entry %}
 {% set body_class = 'auth-page' %}
 {% set nav_head = false %}
 {% block title %}{{ title }}{% endblock %}
@@ -8,6 +9,7 @@
   <div class="auth-card">
     <h1>{{ title }}</h1>
     <p class="auth-notice">{{ message }}</p>
+    {% if invite_via %}{{ invite_entry.form(invite_via) }}{% endif %}
     <div class="auth-actions">
       <a class="btn-ghost" href="{{ back }}">{{ back_label }}</a>
     </div>

@@ -40,11 +40,13 @@ part of the policy:
                           gets to learn. Where NONE was, the person never used an
                           invite link and is told what is true instead
                           (`no_account`): this sign-in has no account here yet,
-                          how to connect it to one they have, or to ask for an
-                          invite. It tells them nothing about anybody else — only
+                          how to connect it to one they have, and to enter an
+                          invite or ask for one. It tells them nothing about anybody else — only
                           that the provider account they just proved is theirs is
                           linked to nobody, which a link attempt would tell them
-                          anyway. 403 either way.
+                          anyway. 403 either way, and either way the page draws
+                          a field for an invite (templates/_invite_entry.html),
+                          which starts the sign-in again carrying it.
     IDENTITY_IN_USE       the provider account belongs to somebody else here.
                           Refused, never moved: silently reassigning it would
                           mean whoever authorizes last owns the identity. 409.
@@ -108,7 +110,8 @@ def no_account(service: str) -> str:
     worded once; `service` is the name the sign-in button showed."""
     return (f"There's no {chrome.PRODUCT_NAME} account for this {service} sign-in yet. "
             f"If you already have one, sign in the usual way and connect {service} "
-            "from your account page. Otherwise, ask the admin for an invite.")
+            "from your account page. If you have an invite, enter it below; otherwise, "
+            "ask the admin for one.")
 
 
 # THE STATUS OF A SIGN-IN OR LINK PAGE THAT FAILED ON THE SERVER'S SIDE — the

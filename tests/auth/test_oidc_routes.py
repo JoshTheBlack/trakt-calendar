@@ -353,6 +353,16 @@ class RegistrationTests(OidcTestCase):
         self.assertIn(auth_routes.INVALID_INVITE, said)
         self.assertNotIn("account for this", said)
 
+    def test_a_refused_stranger_can_enter_an_invite_and_finish(self):
+        page = self.sign_in().text
+        self.assertIn('hx-post="/register/invite"', page)
+        self.assertIn('name="via" value="oidc"', page)
+        token = asyncio.run(auth.create_invite(created_by=self.owner))["token"]
+        resp = self.client.post("/register/invite", json={"via": "oidc", "invite": token})
+        self.assertEqual(resp.headers["HX-Redirect"], f"/auth/oidc/start?invite={token}")
+        self.assertEqual(self.sign_in(invite=token).status_code, 303)
+        self.assertEqual(len(self.identities()), 1)
+
     def test_an_invite_registers_as_with_every_way_in(self):
         token = asyncio.run(auth.create_invite(created_by=self.owner))["token"]
         self.assertEqual(self.sign_in(invite=token).status_code, 303)

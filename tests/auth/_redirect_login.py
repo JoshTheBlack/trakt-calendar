@@ -280,6 +280,32 @@ class SharedRedirectSignInTests(_RedirectProvider):
         self.assertIn(auth_routes.INVALID_INVITE, said)
         self.assertNotIn("account for this", said)
 
+    def test_a_refused_stranger_can_enter_an_invite_and_finish(self):
+        """The page they are told on takes the invite, and the sign-in it starts
+        again is the ordinary invited one, all the way to an account."""
+        self.sign_out()
+        token = self.mint_invite()
+        for invite in ({}, {"invite": "never-existed"}):
+            with self.subTest(invite=invite):
+                page = self.callback(self.start(**invite)).text
+                self.assertIn('hx-post="/register/invite"', page)
+                self.assertIn(f'name="via" value="{self.PROVIDER}"', page)
+        self.assertEqual(self.identities(), [])
+
+        resp = self.client.post("/register/invite",
+                                json={"via": self.PROVIDER, "invite": token})
+        self.assertEqual(resp.status_code, 204, resp.text)
+        self.assertEqual(resp.headers["HX-Redirect"],
+                         f"{self.path('start')}?invite={token}")
+        self.assertEqual(self.callback(self.start(invite=token)).status_code, 303)
+        self.assertIsNotNone(self.user_by_identity())
+
+    def test_a_cancelled_sign_in_asks_for_no_invite(self):
+        """Only the refusal an invite would answer draws the field."""
+        self.sign_out()
+        page = self.client.get(self.path("callback"), params={"error": "access_denied"}).text
+        self.assertNotIn("/register/invite", page)
+
     def test_a_valid_invite_registers_and_grants_calendar(self):
         self.sign_out()
         token = self.mint_invite()

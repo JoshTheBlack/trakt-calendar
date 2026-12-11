@@ -132,7 +132,7 @@ _BACK_TO_ACCOUNT = {"back": "/me?tab=sign-in", "back_label": "Back to your accou
 # page to return them to.
 _LOGIN_NOTICES = {
     provider_login.THROTTLED: ("Too many attempts", {}),
-    provider_login.REGISTRATION_REFUSED: ("Invite required", {}),
+    provider_login.REGISTRATION_REFUSED: ("Invite required", {"invite_via": PROVIDER}),
     provider_login.IDENTITY_IN_USE: ("Already linked", {}),
     provider_login.ACCOUNT_UNAVAILABLE: ("Sign-in failed", {}),
 }
@@ -147,7 +147,8 @@ _LINK_NOTICES = {
 
 
 async def _notice(request: Request, title: str, message: str, *, status: int = 400,
-            back: str = "/login", back_label: str = "Back to sign in"):
+            back: str = "/login", back_label: str = "Back to sign in",
+            invite_via: str = ""):
     """A dead-end page for a navigation that cannot continue.
 
     A navigation gets a page rather than a JSON body — the visitor is a person
@@ -163,6 +164,8 @@ async def _notice(request: Request, title: str, message: str, *, status: int = 4
         "message": message,
         "back": back,
         "back_label": back_label,
+        # A refusal an invite would answer draws the field for one.
+        "invite_via": invite_via,
     }, status_code=status)
     auth.clear_handshake_cookie(response, await load_settings(), request)
     return response

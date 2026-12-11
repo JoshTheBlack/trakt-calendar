@@ -9,6 +9,7 @@ All notable changes to this project are documented here. Format loosely follows 
 - 🔑 **`ENCRYPTION_KEY` can be rotated.** Put the new key in `ENCRYPTION_KEY` and the old one in the new `ENCRYPTION_KEY_PREVIOUS`, then restart. Every stored secret is re-sealed under the new key as the app starts, and Settings says when the old key can be removed. Settings can generate the new key. A stray secret that no configured key opens reads as unset, and Settings counts it, instead of breaking every page. See "Rotating `ENCRYPTION_KEY`" in the README.
 
 ### Changed
+- 🎟️ **An invite can be entered where you're told you need one.** Signing in with a service that has no account here used to say the invite link was not valid, even with no invite used. It now says there is no account yet and takes an invite link or code on the spot. So does the Register page when opened without one.
 - ⛔ **A malformed `ENCRYPTION_KEY` now stops the app at start**, rather than at the first secret it reads or writes.
 - 🔐 **The recovery screen for a wrong key first suggests the likely slip** — a key changed without the old one kept as `ENCRYPTION_KEY_PREVIOUS` — before offering the reset.
 

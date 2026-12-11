@@ -57,7 +57,8 @@ from .identities import (REFRESH_LEASE_SECONDS, AccountUnavailable, AnotherAccou
                          store_identity_tokens, unlink_identity, WaysIn, account_ways_in,
                          ways_in)
 from .invites import (create_invite, find_invite_by_token, invite_is_usable,
-                      list_invite_redemptions, list_invites, redeem_invite, revoke_invite)
+                      list_invite_redemptions, list_invites, redeem_invite, revoke_invite,
+                      typed_token)
 from .levels import (DEPENDENCY_FOR_LEVEL, AuthError, AuthLevel, current_user, require_admin,
                      require_calendar, require_distrakt, require_ranker, require_session)
 from .lockout import (ATTEMPT_RETENTION_SECONDS, HANDSHAKE_MAX_ATTEMPTS, HANDSHAKE_WINDOW_SECONDS,
@@ -124,6 +125,6 @@ __all__ = [
     "set_sign_in_hint",
     "set_user_timezone", "store_identity_tokens", "sweep_expired_sessions", "tracker_access",
     "sweep_login_attempts", "unlink_identity", "update_password_hash", "update_user_prefs",
-    "user_count", "username_availability_error", "validate_session", "verify_password",
+    "typed_token", "user_count", "username_availability_error", "validate_session", "verify_password",
     "ways_in", "wipe_user_data",
 ]
