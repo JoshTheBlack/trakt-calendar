@@ -2244,6 +2244,10 @@ body.auth-page.has-nav .auth-shell { max-width: 680px; }
     border-radius: 8px; font-size: 0.85rem;
 }
 .auth-list .row .label { color: var(--text-dim); }
+/* A linked service's row: its buttons drop under the name where a phone has no
+   room beside it, and a sentence about the row takes a line of its own. */
+.auth-list .row.linked-row { flex-wrap: wrap; }
+.auth-list .row.linked-row .auth-sub { margin: 0; flex: 1 1 100%; }
 .auth-badge { font-size: 0.7rem; font-weight: 700; padding: 3px 9px; border-radius: 999px; white-space: nowrap; }
 .auth-badge.ok { color: #0a0c10; background: var(--green); }
 .auth-badge.pending { color: #0a0c10; background: var(--gold-soft); }

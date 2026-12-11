@@ -23,8 +23,9 @@
 <a class="btn-ghost tiny" href="{{ link_path }}" hx-boost="false">{{ label }}</a>{% endif %}
 {%- endmacro %}
 {% macro service_row(provider, label, login_configured, link_path,
-                     needs='client ID, client secret, and public base URL', posts=false) %}
-<div class="row">
+                     needs='client ID, client secret, and public base URL', posts=false,
+                     manage_url='', unlink_note='') %}
+<div class="row linked-row">
   <span class="label">{{ label }}</span>
   {% if provider in linked %}
   {% if provider in needs_reconnect %}
@@ -52,9 +53,15 @@
             hx-target="#accountAvatar" hx-swap="outerHTML"
             title="Use this account's picture">Get picture</button>
     {% endif %}
+    {% if manage_url %}
+    {# The same tab, as Connect is: the provider's page is somewhere to go and
+       come back from, and on a phone Back does that. Leaves the app. #}
+    <a class="btn-ghost tiny" href="{{ manage_url }}" hx-boost="false"
+       title="Manage how you sign in, at {{ label }}">Sign-in options</a>
+    {% endif %}
     {% if provider in can_unlink %}
     {% set offers = unlink_offers.get(provider) or [] %}
-    {% call confirm_box.ask('unlink-' ~ provider, 'Unlink your ' ~ label ~ ' account from this login?',
+    {% call confirm_box.ask('unlink-' ~ provider, 'Unlink your ' ~ label ~ ' account from this login?' ~ (' ' ~ unlink_note if unlink_note),
                             'Unlink', danger=true, face='btn-ghost tiny') %}
     {% if offers %}
     {#- WHAT THE SERVICE LEFT HERE IS KEPT UNLESS A BOX IS TICKED. Ticked, this
@@ -88,6 +95,10 @@
     {% endif %}
     {% endif %}
   </span>
+  {% if provider not in can_unlink %}
+  {# Why there is no Unlink, since a missing button explains nothing. #}
+  <span class="auth-sub">This is your only way to sign in here, so it can't be unlinked.</span>
+  {% endif %}
   {% endif %}
   {% elif link_path is none %}
   {{ plex.button('Connect', '/auth/plex/link', face='btn-ghost tiny') }}
@@ -106,7 +117,9 @@
      shows nothing about it. #}
   {% if oidc_login_configured or 'oidc' in linked %}
   {{ service_row('oidc', oidc_label, oidc_login_configured, '/auth/oidc/link',
-                needs='issuer, client ID, client secret and public base URL', posts=true) }}
+                needs='issuer, client ID, client secret and public base URL', posts=true,
+                manage_url=oidc_account_page,
+                unlink_note=('Signing in with ' ~ oidc_label ~ ' afterwards starts a new, empty account, so come back to this one another way.') if oidc_makes_accounts else '') }}
   {% endif %}
   {{ service_row('trakt', 'Trakt', trakt_login_configured, '/auth/trakt/link', posts=true) }}
   {{ service_row('simkl', 'Simkl', simkl_login_configured, '/auth/simkl/link', posts=true) }}

@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
+import re
 from html.parser import HTMLParser
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
@@ -648,6 +649,20 @@ class SettingsTests(OidcTestCase):
         resp = self.save(oidc_issuer="http://idp.example.test/")
         self.assertIn("https://", resp.text)
 
+    def test_the_account_page_url_is_checked_and_may_be_blank(self):
+        """No discovery read for it: it decides no sign-in."""
+        self.assertEqual(self.save(oidc_account_url=" https://idp.example.test/ ").status_code, 204)
+        self.assertEqual(load_settings().oidc_account_url, "https://idp.example.test/")
+        self.assertEqual(self.idp.calls_to(oidc.discovery_url(ISSUER)), 0)
+        for bad in ("javascript:alert(1)", "http://idp.example.test/"):
+            with self.subTest(bad=bad):
+                self.assertIn("account page URL", self.save(oidc_account_url=bad).text)
+                self.assertEqual(load_settings().oidc_account_url, "https://idp.example.test/")
+        self.assertIn('name="oidc_account_url"',
+                      self.client.get("/settings/fragments/panel").text)
+        self.assertEqual(self.save(oidc_account_url="").status_code, 204)
+        self.assertEqual(load_settings().oidc_account_url, "")
+
     def test_algorithms_the_provider_does_not_sign_with_are_refused(self):
         resp = self.save(**{"oidc_alg:ES256": "0", "oidc_alg:RS256": "0", "oidc_alg:EdDSA": "0",
                             "oidc_alg:PS256": "1"})
@@ -842,6 +857,71 @@ class PageTests(OidcTestCase):
         self.sign_in_as(self.owner)
         page = self.client.get("/me?tab=sign-in").text
         self.assertIn('hx-post="/auth/oidc/link"', page)
+
+    # -- the provider's own account page ------------------------------------
+
+    ACCOUNT_URL = "https://idp.example.test:9443/me/?tab=keys&x=1#/sign-in"
+    ONLY_WAY_IN = "This is your only way to sign in here"
+
+    def account_page(self) -> str:
+        return html.unescape(self.client.get("/me?tab=sign-in").text)
+
+    def test_a_linked_account_is_offered_the_providers_page_beside_unlink(self):
+        """The address as it was set — never worked out from the issuer — and in
+        the same tab, with Unlink still there."""
+        self.link_existing(self.owner)
+        self.sign_in_as(self.owner)
+        for url in (self.ACCOUNT_URL, "https://idp.example.test", "https://idp.example.test/"):
+            with self.subTest(url=url):
+                self.configure(oidc_account_url=url)
+                page = self.account_page()
+                link = re.search(r'<a [^>]*>Sign-in options</a>', page).group(0)
+                self.assertIn(f'href="{url}"', link)
+                self.assertIn('hx-boost="false"', link)
+                self.assertNotIn("target=", link)
+                self.assertIn('id="confirm-unlink-oidc"', page)
+
+    def test_nobody_else_is_offered_it(self):
+        self.configure(oidc_account_url=self.ACCOUNT_URL)
+        self.sign_in_as(self.owner)
+        page = self.account_page()
+        self.assertNotIn("Sign-in options", page)
+        self.assertIn('hx-post="/auth/oidc/link"', page)
+
+        self.link_existing(self.owner)
+        self.assertIn("Sign-in options", self.account_page())
+        for why, settings in (
+                ("blank", {"oidc_account_url": ""}),
+                ("stored unsafe", {"oidc_account_url": "javascript:alert(1)"}),
+                ("another provider now", {"oidc_account_url": self.ACCOUNT_URL,
+                                          "oidc_issuer": "https://other.example.test/"}),
+                ("an issuer this one only begins with", {
+                    "oidc_account_url": self.ACCOUNT_URL, "oidc_issuer": ISSUER.rstrip("/")}),
+                ("single sign-on off", {"oidc_account_url": self.ACCOUNT_URL, "oidc_issuer": ""})):
+            with self.subTest(why=why):
+                self.configure(**settings)
+                page = self.account_page()
+                self.assertNotIn("Sign-in options", page)
+                self.assertNotIn("javascript:", page)
+                self.assertIn('id="confirm-unlink-oidc"', page)
+
+    def test_a_row_says_why_it_has_no_unlink(self):
+        self.configure(oidc_open_registration=True)
+        self.sign_in()
+        page = self.account_page()
+        self.assertIn(self.ONLY_WAY_IN, page)
+        self.assertNotIn('id="confirm-unlink-oidc"', page)
+        self.link_existing(self.owner, sub="made-up-owner")
+        self.sign_in_as(self.owner)
+        self.assertNotIn(self.ONLY_WAY_IN, self.account_page())
+
+    def test_unlinking_warns_where_signing_in_again_would_make_an_account(self):
+        self.link_existing(self.owner)
+        self.sign_in_as(self.owner)
+        warning = "afterwards starts a new, empty account"
+        self.assertNotIn(warning, self.account_page())
+        self.configure(oidc_open_registration=True)
+        self.assertIn(warning, self.account_page())
 
     def test_an_account_with_a_password_may_unlink_it(self):
         self.link_existing(self.owner)

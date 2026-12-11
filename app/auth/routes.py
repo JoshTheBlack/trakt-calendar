@@ -844,6 +844,15 @@ async def _account_context(request: Request, session_id: str, **notes) -> dict:
         "simkl_login_configured": settings.simkl_login_configured,
         "oidc_login_configured": settings.oidc_login_configured,
         "oidc_label": settings.oidc_label,
+        # The provider's own page for adding a passkey or another way to sign in
+        # there, drawn beside Unlink; "" where there is none to offer.
+        "oidc_account_page": oidc.account_page(settings, next(
+            (row["provider_user_id"] for row in identities
+             if row["provider"] == oidc.PROVIDER), None)),
+        # Whether a person nobody here knows gets an account by signing in with
+        # it. Then unlinking has a trap the question has to name: the next such
+        # sign-in is a stranger's, and makes a second, empty account.
+        "oidc_makes_accounts": settings.oidc_open_registration or settings.allow_open_registration,
         "tmdb_link_configured": settings.tmdb_link_configured,
         # WHICH LINKS AN UNLINK IS OFFERED FOR. Without a password an account's
         # links it can sign in with are its only way in, so the last of those may
