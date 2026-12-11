@@ -136,6 +136,22 @@ class IssuerAndConfigurationTests(unittest.TestCase):
             with self.subTest(bad=bad):
                 self.assertIsNotNone(oidc.issuer_error(bad, dev=False))
 
+    def test_the_account_page_is_any_https_address_and_nothing_else(self):
+        for good in ("", "  ", "https://idp.example.test", "https://idp.example.test/",
+                     "https://idp.example.test:9443/", "https://idp.example.test/realms/x/account",
+                     "https://idp.example.test/if/user/#/settings", "https://idp.example.test/?tab=me"):
+            with self.subTest(good=good):
+                self.assertIsNone(oidc.account_url_error(good, dev=False))
+        for bad in ("http://idp.example.test/", "javascript:alert(1)", "data:text/html,x",
+                    "//idp.example.test/", "/account", "idp.example.test", "https://",
+                    "https://u:p@idp.example.test/", "https://u@idp.example.test/",
+                    "https://idp.example.test/a b", "https://idp.example\n.test/",
+                    "java\tscript:alert(1)", "https://idp.example.test\\@evil.example.com/",
+                    "https://[bad/", "https://idp.example.test:port/", "http://localhost:9000/"):
+            with self.subTest(bad=bad):
+                self.assertIsNotNone(oidc.account_url_error(bad, dev=False))
+        self.assertIsNone(oidc.account_url_error("http://localhost:9000/", dev=True))
+
     def test_the_development_override_admits_http_on_loopback_only(self):
         self.assertIsNone(oidc.issuer_error("http://localhost:9000/", dev=True))
         self.assertIsNone(oidc.issuer_error("http://127.0.0.1:9000/", dev=True))

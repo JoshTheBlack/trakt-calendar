@@ -188,12 +188,18 @@ fields:
   advertises are used.
 - **Trusted extra audiences** — client IDs that may appear in an ID token's audience beside
   this one. Leave empty unless your provider adds them.
+- **Account page URL** — optional: the provider's own page where people manage how they sign in
+  there (adding a passkey, linking another service). Anybody connected to the provider gets a
+  **Sign-in options** button to it on their account page; blank draws none. It isn't worked
+  out from the issuer because providers keep it in different places — Authentik at its root
+  (`https://auth.example.com/`), Keycloak at `https://auth.example.com/realms/<realm>/account`.
+  `https://` only.
 - **Require pushed authorization requests (PAR)** — PAR is used whenever the provider offers
   it; tick this to refuse sign-in when it does not.
 - **Provider CA certificate** — only for a provider whose certificate a private CA signed.
   It is trusted for calls to that provider and nothing else.
 - **Accounts for people the provider signs in** — off, a new person needs an invite, as with
-  every other way in. On, anybody the provider lets into this application gets an account
+  every other way in (signing in without one, they can enter it on the page that says so). On, anybody the provider lets into this application gets an account
   (still waiting for calendar approval as usual) — so restrict the application at the provider,
   or set an **Allowed group**: then only its members get an account without an invite. The
   group is read from the **Group claim** (default `groups`) of the signed ID token, or from the

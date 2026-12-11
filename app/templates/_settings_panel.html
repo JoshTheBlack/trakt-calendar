@@ -247,6 +247,9 @@
                                         hint='Leave empty unless your provider adds another audience to every token (Zitadel adds its project id). Space-separated. A token naming any other audience is refused.') }}
                 {{ settings_fields.text('oidc_button_label', 'Button label', settings.oidc_button_label,
                                         hint='Drawn as "Continue with …" on the sign-in page.') }}
+                {{ settings_fields.text('oidc_account_url', 'Account page URL', settings.oidc_account_url,
+                                        placeholder='https://auth.example.com/',
+                                        hint="Optional. The provider's own page where people manage how they sign in there — add a passkey, link another service. Anybody connected gets a \"Sign-in options\" button to it on their account page. Blank: no button.") }}
                 {{ settings_fields.checkbox('oidc_require_par', 'Require pushed authorization requests (PAR)',
                                             settings.oidc_require_par,
                                             'PAR is used whenever the provider offers it. Tick this to refuse to sign in without it.') }}
@@ -276,9 +279,17 @@
                 {{ settings_fields.copyable('s_oidc_backchannel_uri', 'Back-channel logout URI', oidc_backchannel_uri,
                                             "Register exactly this at the provider. Session ID (sid) required: no. A logout naming a session ends only the sessions made in it; one naming only the account ends every session the provider started for it.") }}
                 {% endif %}
+                {# THE INCLUDE IS THIS TAB'S PANEL, never #settingsForm: that form is
+                   empty — every field joins it by `form=` from outside it — and htmx
+                   gathers an included element's own descendants, so naming the form
+                   sent nothing and the test fell back on what was saved (MEASURED in
+                   Chromium; this include sends the tab's fields in Chromium, Firefox
+                   and WebKit). The panel holds exactly this tab's
+                   fields; the whole page's would be judged too, and an unrelated
+                   tab's half-typed value would refuse the test. #}
                 <div class="field">
                     <button type="button" class="btn-ghost small" hx-post="/settings/oidc/test" hx-json-enc
-                            hx-include="#settingsForm" hx-target="#oidcTestResult" hx-swap="innerHTML">Test connection</button>
+                            hx-include="closest .stab-panel" hx-target="#oidcTestResult" hx-swap="innerHTML">Test connection</button>
                     <span class="hint">Tries what is typed above without saving it.</span>
                     <div id="oidcTestResult" aria-live="polite"></div>
                 </div>

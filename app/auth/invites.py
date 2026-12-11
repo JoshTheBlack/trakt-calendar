@@ -8,6 +8,7 @@ approval queue forever. An invite is that gate.
 from __future__ import annotations
 
 import secrets
+from urllib.parse import parse_qs, urlsplit
 
 from .. import db
 
@@ -43,6 +44,21 @@ async def create_invite(
     )
     invite_id = await db.fetch_value("SELECT id FROM invites WHERE token = ?", (token,))
     return {"id": int(invite_id), "token": token}
+
+
+def typed_token(text: str) -> str:
+    """The token in what somebody typed or pasted as their invite: the token
+    itself, or the whole invite link an administrator copied to them — the admin
+    screen hands out links, so a link is what most people hold. Only the link's
+    `invite` is read; where it points is never followed or believed."""
+    typed = text.strip()
+    if "?" not in typed:
+        return typed
+    try:
+        query = urlsplit(typed).query
+    except ValueError:
+        return ""
+    return (parse_qs(query).get("invite") or [""])[0].strip()
 
 
 async def find_invite_by_token(token: str):

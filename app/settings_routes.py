@@ -416,6 +416,8 @@ def _oidc_field_error(settings: Settings) -> str | None:
     """What is wrong with the single sign-on fields on their own."""
     if error := oidc_auth.issuer_error(settings.oidc_issuer):
         return error
+    if error := oidc_auth.account_url_error(settings.oidc_account_url):
+        return error
     if error := oidc_auth.ca_pem_error(settings.oidc_ca_pem):
         return error
     if settings.oidc_issuer and not oidc_auth.parse_algorithms(settings.oidc_algorithms):

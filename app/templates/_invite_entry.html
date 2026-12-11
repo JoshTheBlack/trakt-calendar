@@ -1,0 +1,24 @@
+{# AN INVITE, TYPED WHERE SOMEBODY IS TOLD THEY NEED ONE: the page a service's
+   sign-in ends on when it has no account here, the same refusal inside the Plex
+   block, and /register without a usable invite. Each of those used to be a dead
+   end for a person holding an invite who had pressed the sign-in button first.
+
+   `via` is the sign-in to carry on with (a key of routes.INVITED_STARTS): the
+   service is asked again with the invite in hand, and a browser still signed in
+   there mostly comes straight back with the account made. Without one — Plex's
+   window opens only inside a press of its own button, and /register was asked by
+   nobody in particular — the answer is the registration page for that invite.
+
+   THE FORM IS THE SIGNED-OUT PAGES' OWN SHAPE (_sign_in_form.html): a refusal is
+   a sentence in its error line, a success navigates the window. #}
+{% import '_sign_in_form.html' as sign_in %}
+{% macro form(via='') %}
+{% call sign_in.form('/register/invite', 'Create account' if via else 'Continue') %}
+  <input type="hidden" name="via" value="{{ via }}">
+  <div class="field">
+    <label for="inviteEntry">Invite link or code</label>
+    <input id="inviteEntry" name="invite" type="text" required autocomplete="off"
+           autocapitalize="none" spellcheck="false">
+  </div>
+{% endcall %}
+{% endmacro %}

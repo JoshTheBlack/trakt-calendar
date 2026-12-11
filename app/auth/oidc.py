@@ -325,6 +325,50 @@ def issuer_error(issuer: str, *, dev: bool | None = None) -> str | None:
     return None
 
 
+def account_url_error(url: str, *, dev: bool | None = None) -> str | None:
+    """A sentence saying what is wrong with the provider's account page address,
+    or None — blank is allowed, and means no link.
+
+    The issuer's own rule for the scheme, host and user name (`_url_allowed`),
+    since this ends up as a link people press. Unlike an issuer it may carry a
+    query or a fragment: some providers keep the page behind one. Whitespace and
+    control characters are refused BEFORE it is parsed, because urlsplit drops
+    tabs and newlines and would judge a different address from the one drawn;
+    so is a backslash, which a browser reads as a slash and urlsplit does not."""
+    dev = development_http_allowed() if dev is None else dev
+    value = (url or "").strip()
+    if not value:
+        return None
+    if any(ch.isspace() or not ch.isprintable() or ch == "\\" for ch in value):
+        return "The account page URL can't contain spaces, backslashes or control characters."
+    try:
+        allowed = _url_allowed(value, dev=dev)
+        urlsplit(value).port  # noqa: B018 — raises for a port that is no port
+    except ValueError:
+        allowed = False
+    if not allowed:
+        return ("The account page URL must start with https:// and name a host, "
+                "with no user name or password in it.")
+    return None
+
+
+def account_page(settings, linked_as: str | None) -> str:
+    """Where somebody linked as `linked_as` (a row's provider_user_id) manages
+    their sign-in at the provider, or "" when there is nowhere to send them:
+    single sign-on is off, no page is set, or the link is to a provider this
+    instance no longer uses, whose account that page does not hold.
+
+    JUDGED AGAIN HERE and not only on save, so a stored value that rule would
+    refuse — written by hand, or allowed only under the development override —
+    is never drawn as a link."""
+    url = (settings.oidc_account_url or "").strip()
+    if not (url and linked_as and settings.oidc_login_configured):
+        return ""
+    if not linked_as.startswith(provider_user_id(settings.oidc_issuer.strip(), "")):
+        return ""
+    return "" if account_url_error(url) else url
+
+
 def ca_pem_error(pem: str) -> str | None:
     """A sentence saying what is wrong with a CA field, or None. Empty is fine.
 

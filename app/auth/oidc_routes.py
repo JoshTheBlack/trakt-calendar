@@ -95,7 +95,7 @@ _BACK_TO_ACCOUNT = {"back": "/me?tab=sign-in", "back_label": "Back to your accou
 
 _LOGIN_NOTICES = {
     provider_login.THROTTLED: ("Too many attempts", {}),
-    provider_login.REGISTRATION_REFUSED: ("Invite required", {}),
+    provider_login.REGISTRATION_REFUSED: ("Invite required", {"invite_via": PROVIDER}),
     provider_login.IDENTITY_IN_USE: ("Already linked", {}),
     provider_login.ACCOUNT_UNAVAILABLE: ("Sign-in failed", {}),
 }
@@ -110,11 +110,12 @@ _LINK_NOTICES = {
 
 
 async def _notice(request: Request, title: str, message: str, *, status: int = 400,
-                  back: str = "/login", back_label: str = "Back to sign in"):
+                  back: str = "/login", back_label: str = "Back to sign in",
+                  invite_via: str = ""):
     """A dead-end page; every one ends the flow, so the handshake cookie goes."""
     response = templates.TemplateResponse(request, "auth_notice.html", {
         "request": request, "title": title, "message": message,
-        "back": back, "back_label": back_label,
+        "back": back, "back_label": back_label, "invite_via": invite_via,
     }, status_code=status)
     auth.clear_handshake_cookie(response, await load_settings(), request)
     return response
@@ -306,7 +307,7 @@ async def _finish_login(request: Request, settings: Settings, identity: auth.Pro
                         provider_sid: str | None):
     outcome = await provider_login.complete_provider_login(
         identity=identity, handshake=handshake, request=request, settings=settings,
-        already_linked=_already_linked(settings),
+        already_linked=_already_linked(settings), service=_label(settings),
         vouched=oidc_claims.registration_vouched(settings, groups),
         provider_sid=provider_sid,
     )

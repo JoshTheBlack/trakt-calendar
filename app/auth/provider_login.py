@@ -34,9 +34,19 @@ part of the policy:
 
     THROTTLED             too many registrations from this address lately. 429.
     REGISTRATION_REFUSED  an unknown provider account with no usable invite. NO
-                          account is created, and every unusable-invite cause
-                          renders one message — which one it was is not something
-                          an anonymous caller gets to learn. 403.
+                          account is created. Where an invite WAS presented, every
+                          unusable-invite cause renders one message (INVALID_INVITE)
+                          — which one it was is not something an anonymous caller
+                          gets to learn. Where NONE was, the person never used an
+                          invite link and is told what is true instead
+                          (`no_account`): this sign-in has no account here yet,
+                          how to connect it to one they have, and to enter an
+                          invite or ask for one. It tells them nothing about anybody else — only
+                          that the provider account they just proved is theirs is
+                          linked to nobody, which a link attempt would tell them
+                          anyway. 403 either way, and either way the page draws
+                          a field for an invite (templates/_invite_entry.html),
+                          which starts the sign-in again carrying it.
     IDENTITY_IN_USE       the provider account belongs to somebody else here.
                           Refused, never moved: silently reassigning it would
                           mean whoever authorizes last owns the identity. 409.
@@ -71,7 +81,7 @@ from dataclasses import dataclass
 from fastapi import Request
 from fastapi.responses import Response
 
-from .. import auth, config, db, secrets_box
+from .. import auth, chrome, config, db, secrets_box
 from ..config import Settings
 from ..media import user_images
 from . import passkeys, provider_avatars, revocation
@@ -92,6 +102,16 @@ NO_SESSION = "no_session"
 KEY_UNHEALTHY = "key_unhealthy"
 
 TOO_MANY_REGISTRATIONS = "Too many sign-up attempts from this address. Try again later."
+
+
+def no_account(service: str) -> str:
+    """The refusal for an unknown provider account that came with NO invite
+    (the module's REGISTRATION_REFUSED). One sentence for every way in, so it is
+    worded once; `service` is the name the sign-in button showed."""
+    return (f"There's no {chrome.PRODUCT_NAME} account for this {service} sign-in yet. "
+            f"If you already have one, sign in the usual way and connect {service} "
+            "from your account page. If you have an invite, enter it below; otherwise, "
+            "ask the admin for one.")
 
 
 # THE STATUS OF A SIGN-IN OR LINK PAGE THAT FAILED ON THE SERVER'S SIDE — the
@@ -149,6 +169,7 @@ async def complete_provider_login(
     request: Request,
     settings: Settings,
     already_linked: str,
+    service: str,
     vouched: bool = False,
     provider_sid: str | None = None,
 ) -> LoginResult | Refusal:
@@ -157,7 +178,9 @@ async def complete_provider_login(
 
     `already_linked` is the message for an identity that belongs to another
     account here; it names the provider, which is the one thing this function
-    cannot say for itself. `vouched` is the operator's own identity provider
+    cannot say for itself; `service` is the provider's name as the sign-in
+    button showed it, for the no-invite refusal (`no_account`) — required, so a
+    way in cannot be written that forgets it. `vouched` is the operator's own identity provider
     standing in for an invite (identities.login_with_provider_identity says
     when); only the OIDC callback ever passes True. `provider_sid` is the
     provider session the sign-in happened in (`oidc.session_of`), written on
@@ -166,14 +189,14 @@ async def complete_provider_login(
     """
     outcome = await _sign_in(identity=identity, handshake=handshake, request=request,
                              settings=settings, already_linked=already_linked,
-                             vouched=vouched, provider_sid=provider_sid)
+                             service=service, vouched=vouched, provider_sid=provider_sid)
     if isinstance(outcome, Refusal):
         await end_unkept_grant(identity)
     return outcome
 
 
 async def _sign_in(*, identity: auth.ProviderIdentity, handshake, request: Request,
-                   settings: Settings, already_linked: str,
+                   settings: Settings, already_linked: str, service: str,
                    vouched: bool, provider_sid: str | None) -> LoginResult | Refusal:
     ip = auth.client_ip(request, settings)
     token = handshake["invite_token"]
@@ -192,7 +215,7 @@ async def _sign_in(*, identity: auth.ProviderIdentity, handshake, request: Reque
         # An unknown provider account with no usable invite. The failed attempt
         # is recorded so the throttle above sees it.
         await auth.record_registration_attempt(ip, token, False)
-        return Refusal(REGISTRATION_REFUSED, INVALID_INVITE, 403)
+        return Refusal(REGISTRATION_REFUSED, INVALID_INVITE if token else no_account(service), 403)
     except auth.IdentityInUse:  # pragma: no cover — needs a concurrent registration
         return Refusal(IDENTITY_IN_USE, already_linked, 409)
     except auth.AccountUnavailable:

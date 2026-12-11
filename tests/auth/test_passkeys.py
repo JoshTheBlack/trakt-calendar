@@ -550,7 +550,7 @@ class TheSignInHintTests(PasskeyTestCase):
                 from fastapi import Response
                 outcome = asyncio.run(provider_login.complete_provider_login(
                     identity=identity, handshake={"invite_token": None},
-                    request=_FakeRequest(), settings=self.make_settings(), already_linked="x"))
+                    request=_FakeRequest(), settings=self.make_settings(), already_linked="x", service="Trakt"))
                 self.assertEqual(outcome.leads_with_passkey, holds)
                 response = Response()
                 provider_login.attach_session(response, outcome, self.make_settings(),

@@ -14,12 +14,15 @@ No network.
 from __future__ import annotations
 
 import asyncio
+import html
 import logging
+import re
+from html.parser import HTMLParser
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 from app import auth, db
-from app.auth import admin, oidc
+from app.auth import admin, oidc, provider_login, routes as auth_routes
 from app.config import Settings
 from tests.auth import _oidc_provider as fake
 from tests.auth._oidc_provider import CLIENT_ID, CLIENT_SECRET, ISSUER, FakeProvider
@@ -337,6 +340,30 @@ class RegistrationTests(OidcTestCase):
         self.assertEqual(self.sign_in().status_code, 403)
         self.assertEqual(self.identities(), [])
 
+    def test_no_invite_is_told_there_is_no_account_rather_than_a_bad_invite(self):
+        resp = self.sign_in()
+        self.assertEqual(resp.status_code, 403)
+        said = html.unescape(resp.text)
+        self.assertIn(provider_login.no_account(load_settings().oidc_label), said)
+        self.assertNotIn(auth_routes.INVALID_INVITE, said)
+
+    def test_an_unusable_invite_still_says_the_invite_is_not_valid(self):
+        resp = self.sign_in(invite="made-up-never-existed")
+        self.assertEqual(resp.status_code, 403)
+        said = html.unescape(resp.text)
+        self.assertIn(auth_routes.INVALID_INVITE, said)
+        self.assertNotIn("account for this", said)
+
+    def test_a_refused_stranger_can_enter_an_invite_and_finish(self):
+        page = self.sign_in().text
+        self.assertIn('hx-post="/register/invite"', page)
+        self.assertIn('name="via" value="oidc"', page)
+        token = asyncio.run(auth.create_invite(created_by=self.owner))["token"]
+        resp = self.client.post("/register/invite", json={"via": "oidc", "invite": token})
+        self.assertEqual(resp.headers["HX-Redirect"], f"/auth/oidc/start?invite={token}")
+        self.assertEqual(self.sign_in(invite=token).status_code, 303)
+        self.assertEqual(len(self.identities()), 1)
+
     def test_an_invite_registers_as_with_every_way_in(self):
         token = asyncio.run(auth.create_invite(created_by=self.owner))["token"]
         self.assertEqual(self.sign_in(invite=token).status_code, 303)
@@ -622,6 +649,20 @@ class SettingsTests(OidcTestCase):
         resp = self.save(oidc_issuer="http://idp.example.test/")
         self.assertIn("https://", resp.text)
 
+    def test_the_account_page_url_is_checked_and_may_be_blank(self):
+        """No discovery read for it: it decides no sign-in."""
+        self.assertEqual(self.save(oidc_account_url=" https://idp.example.test/ ").status_code, 204)
+        self.assertEqual(load_settings().oidc_account_url, "https://idp.example.test/")
+        self.assertEqual(self.idp.calls_to(oidc.discovery_url(ISSUER)), 0)
+        for bad in ("javascript:alert(1)", "http://idp.example.test/"):
+            with self.subTest(bad=bad):
+                self.assertIn("account page URL", self.save(oidc_account_url=bad).text)
+                self.assertEqual(load_settings().oidc_account_url, "https://idp.example.test/")
+        self.assertIn('name="oidc_account_url"',
+                      self.client.get("/settings/fragments/panel").text)
+        self.assertEqual(self.save(oidc_account_url="").status_code, 204)
+        self.assertEqual(load_settings().oidc_account_url, "")
+
     def test_algorithms_the_provider_does_not_sign_with_are_refused(self):
         resp = self.save(**{"oidc_alg:ES256": "0", "oidc_alg:RS256": "0", "oidc_alg:EdDSA": "0",
                             "oidc_alg:PS256": "1"})
@@ -673,6 +714,130 @@ class SettingsTests(OidcTestCase):
         self.assertIn(self.client.post("/settings/oidc/test", json={}).status_code, (403, 404))
 
 
+class _Node:
+    def __init__(self, tag, attrs, parent):
+        self.tag, self.attrs, self.parent = tag, dict(attrs), parent
+        self.children: list[_Node] = []
+        self.text = ""
+
+    def walk(self):
+        yield self
+        for child in self.children:
+            yield from child.walk()
+
+    def closest(self, cls):
+        node = self
+        while node is not None:
+            if cls in (node.attrs.get("class") or "").split():
+                return node
+            node = node.parent
+        return None
+
+
+class _Tree(HTMLParser):
+    VOID = {"input", "br", "hr", "img", "meta", "link", "source", "col", "area", "wbr"}
+
+    def __init__(self, page):
+        super().__init__(convert_charrefs=True)
+        self.root = self.at = _Node("#root", {}, None)
+        self.feed(page)
+
+    def handle_starttag(self, tag, attrs):
+        node = _Node(tag, attrs, self.at)
+        self.at.children.append(node)
+        if tag not in self.VOID:
+            self.at = node
+
+    def handle_endtag(self, tag):
+        node = self.at
+        while node is not None and node.tag != tag:
+            node = node.parent
+        if node is not None and node.parent is not None:
+            self.at = node.parent
+
+    def handle_data(self, data):
+        self.at.text += data
+
+
+def what_the_test_button_sends(page: str, typed: dict) -> dict:
+    """The JSON the panel's Test connection button posts, worked out from the
+    markup the way htmx does: its `hx-include` names the element whose named
+    controls are sent (`#id`, or `closest .class` — an ancestor), a checkbox only
+    when ticked, the last of two controls of one name winning as json-enc's
+    object does; `typed` stands in for what the administrator typed into a field.
+    No browser in the suite, so this is the button's request read off the page —
+    which is where the bug lived: the include named the empty <form> the panel's
+    fields join by `form=` rather than contain, and the button sent nothing."""
+    tree = _Tree(page)
+    button = next(n for n in tree.root.walk()
+                  if n.attrs.get("hx-post") == "/settings/oidc/test")
+    include = button.attrs.get("hx-include") or ""
+    if include.startswith("closest ."):
+        scope = button.closest(include[len("closest ."):])
+    elif include.startswith("#"):
+        scope = next((n for n in tree.root.walk() if n.attrs.get("id") == include[1:]), None)
+    else:
+        raise AssertionError(f"an include this helper does not read: {include!r}")
+    assert scope is not None, include
+    sent: dict = {}
+    for node in scope.walk():
+        name = node.attrs.get("name")
+        if not name or node.tag not in ("input", "textarea", "select"):
+            continue
+        kind = node.attrs.get("type", "text")
+        if kind == "checkbox" and "checked" not in node.attrs:
+            continue
+        value = node.text if node.tag == "textarea" else node.attrs.get("value", "")
+        sent[name] = typed.get(name, value)
+    return sent
+
+
+class _PressesTestConnection(OidcTestCase):
+    """Test connection tries what the PAGE holds, saved or not — through the
+    request the button really makes, not a JSON body a test made up."""
+
+    def setUp(self):
+        super().setUp()
+        self.sign_in_as(self.owner)
+
+    def press(self, **typed):
+        page = self.client.get("/settings/fragments/panel").text
+        body = what_the_test_button_sends(page, typed)
+        return body, self.client.post("/settings/oidc/test", json=body)
+
+
+class ConnectionTestFromThePageTests(_PressesTestConnection):
+
+    def test_one_value_changed_with_the_secret_left_blank_uses_the_stored_secret(self):
+        body, resp = self.press(oidc_client_id="made-up-other-client")
+        self.assertEqual(body.get("oidc_client_secret", ""), "", "the page drew the stored secret")
+        self.assertIn("oidc_client_id", body)
+        # The provider is asked with the TYPED client id and the STORED secret:
+        # the made-up provider accepts only its own client id, so it refuses.
+        self.assertIn("refused", resp.text)
+        self.assertNotIn(CLIENT_SECRET, resp.text)
+        self.assertEqual(load_settings().oidc_client_id, CLIENT_ID, "the test saved what it tried")
+        _, resp = self.press()
+        self.assertIn("The client secret is accepted.", resp.text)
+
+
+class ConnectionTestOfAFreshSetupTests(_PressesTestConnection):
+    """Nothing about single sign-on saved at all: the first visit to the tab."""
+
+    def make_settings(self):
+        return Settings(simkl_public_calendar_enabled=False, public_base_url=ORIGIN)
+
+    def test_a_fresh_setup_is_tried_as_typed_before_anything_is_saved(self):
+        body, resp = self.press(oidc_issuer=ISSUER, oidc_client_id=CLIENT_ID,
+                                oidc_client_secret=CLIENT_SECRET)
+        self.assertEqual(resp.status_code, 200)
+        self.assertNotIn("Fill in", resp.text)
+        self.assertIn("The client secret is accepted.", resp.text)
+        self.assertNotIn(CLIENT_SECRET, resp.text)
+        self.assertEqual(load_settings().oidc_issuer, "", "the test saved what it tried")
+        self.assertFalse(load_settings().oidc_client_secret, "the test saved the secret")
+
+
 # ── the pages ────────────────────────────────────────────────────────────────
 
 
@@ -692,6 +857,71 @@ class PageTests(OidcTestCase):
         self.sign_in_as(self.owner)
         page = self.client.get("/me?tab=sign-in").text
         self.assertIn('hx-post="/auth/oidc/link"', page)
+
+    # -- the provider's own account page ------------------------------------
+
+    ACCOUNT_URL = "https://idp.example.test:9443/me/?tab=keys&x=1#/sign-in"
+    ONLY_WAY_IN = "This is your only way to sign in here"
+
+    def account_page(self) -> str:
+        return html.unescape(self.client.get("/me?tab=sign-in").text)
+
+    def test_a_linked_account_is_offered_the_providers_page_beside_unlink(self):
+        """The address as it was set — never worked out from the issuer — and in
+        the same tab, with Unlink still there."""
+        self.link_existing(self.owner)
+        self.sign_in_as(self.owner)
+        for url in (self.ACCOUNT_URL, "https://idp.example.test", "https://idp.example.test/"):
+            with self.subTest(url=url):
+                self.configure(oidc_account_url=url)
+                page = self.account_page()
+                link = re.search(r'<a [^>]*>Sign-in options</a>', page).group(0)
+                self.assertIn(f'href="{url}"', link)
+                self.assertIn('hx-boost="false"', link)
+                self.assertNotIn("target=", link)
+                self.assertIn('id="confirm-unlink-oidc"', page)
+
+    def test_nobody_else_is_offered_it(self):
+        self.configure(oidc_account_url=self.ACCOUNT_URL)
+        self.sign_in_as(self.owner)
+        page = self.account_page()
+        self.assertNotIn("Sign-in options", page)
+        self.assertIn('hx-post="/auth/oidc/link"', page)
+
+        self.link_existing(self.owner)
+        self.assertIn("Sign-in options", self.account_page())
+        for why, settings in (
+                ("blank", {"oidc_account_url": ""}),
+                ("stored unsafe", {"oidc_account_url": "javascript:alert(1)"}),
+                ("another provider now", {"oidc_account_url": self.ACCOUNT_URL,
+                                          "oidc_issuer": "https://other.example.test/"}),
+                ("an issuer this one only begins with", {
+                    "oidc_account_url": self.ACCOUNT_URL, "oidc_issuer": ISSUER.rstrip("/")}),
+                ("single sign-on off", {"oidc_account_url": self.ACCOUNT_URL, "oidc_issuer": ""})):
+            with self.subTest(why=why):
+                self.configure(**settings)
+                page = self.account_page()
+                self.assertNotIn("Sign-in options", page)
+                self.assertNotIn("javascript:", page)
+                self.assertIn('id="confirm-unlink-oidc"', page)
+
+    def test_a_row_says_why_it_has_no_unlink(self):
+        self.configure(oidc_open_registration=True)
+        self.sign_in()
+        page = self.account_page()
+        self.assertIn(self.ONLY_WAY_IN, page)
+        self.assertNotIn('id="confirm-unlink-oidc"', page)
+        self.link_existing(self.owner, sub="made-up-owner")
+        self.sign_in_as(self.owner)
+        self.assertNotIn(self.ONLY_WAY_IN, self.account_page())
+
+    def test_unlinking_warns_where_signing_in_again_would_make_an_account(self):
+        self.link_existing(self.owner)
+        self.sign_in_as(self.owner)
+        warning = "afterwards starts a new, empty account"
+        self.assertNotIn(warning, self.account_page())
+        self.configure(oidc_open_registration=True)
+        self.assertIn(warning, self.account_page())
 
     def test_an_account_with_a_password_may_unlink_it(self):
         self.link_existing(self.owner)

@@ -25,7 +25,7 @@ from markupsafe import escape
 
 from app import auth, config, db
 from app.sources import prefs as source_prefs
-from app.auth import routes as auth_routes
+from app.auth import lockout, routes as auth_routes
 from app.config import Settings
 from tests.support import load_settings, save_settings, settling
 from app.main import app
@@ -508,10 +508,52 @@ class RegistrationTests(RouteTestCase):
         self.assertFalse(user["calendar_approved"])
 
     def test_invite_page_shows_the_invalid_page_for_every_bad_reason(self):
-        for token in ("not-a-real-token", ""):
-            resp = self.client.get(f"/register?invite={token}" if token else "/register")
+        revoked = self._make_invite()
+        asyncio.run(auth.revoke_invite(revoked["id"]))
+        for token in ("not-a-real-token", revoked["token"]):
+            resp = self.client.get(f"/register?invite={token}")
             self.assertEqual(resp.status_code, 200)
             self.assertIn("not valid", resp.text)
+
+    def test_a_page_reached_without_an_invite_blames_none_and_takes_one(self):
+        page = self.client.get("/register").text
+        self.assertNotIn("not valid", page)
+        self.assertIn('hx-post="/register/invite"', page)
+        self.assertIn('hx-post="/register/invite"',
+                      self.client.get("/register?invite=never-existed").text)
+
+    def _enter(self, invite, **extra):
+        return self.client.post("/register/invite", json={"invite": invite, **extra})
+
+    def test_an_entered_invite_goes_on_to_registration(self):
+        """The token, or the whole link the admin screen copies — of which only
+        the invite is read, never where it points."""
+        token = self._make_invite()["token"]
+        for typed in (token, f"  {token}\n", f"https://app.example.com/register?invite={token}",
+                      f"https://elsewhere.example.net/x?a=1&invite={token}#y"):
+            with self.subTest(typed=typed):
+                self.assertGoesTo(self._enter(typed), f"/register?invite={token}")
+
+    def test_an_entered_invite_can_only_send_a_browser_to_a_known_sign_in(self):
+        token = self._make_invite()["token"]
+        for via in ("plex", "//evil.example.com", "https://evil.example.com/", "nonsense"):
+            with self.subTest(via=via):
+                self.assertGoesTo(self._enter(token, via=via), f"/register?invite={token}")
+
+    def test_an_unusable_entered_invite_is_refused_in_one_sentence(self):
+        revoked = self._make_invite()
+        asyncio.run(auth.revoke_invite(revoked["id"]))
+        for typed in ("", "never-existed", revoked["token"], "https://[bad?invite=x",
+                      "https://app.example.com/register?other=1"):
+            with self.subTest(typed=typed):
+                self.assertRefused(self._enter(typed), auth_routes.INVALID_INVITE)
+
+    def test_entering_invites_spends_the_registration_budget(self):
+        token = self._make_invite()["token"]
+        for _ in range(lockout.REGISTER_MAX_ATTEMPTS):
+            self._enter("never-existed")
+        self.assertRefused(self._enter(token),
+                           "Too many attempts from this address. Try again later.")
 
     def test_invite_page_shows_the_form_for_a_usable_invite(self):
         invite = self._make_invite()

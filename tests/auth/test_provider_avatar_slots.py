@@ -287,7 +287,7 @@ class SigningInDoesNotReseedTests(AppTestCase):
              patch.object(provider_avatars, "fetch", AsyncMock(return_value=RED)) as fetch:
             asyncio.run(provider_login.complete_provider_login(
                 identity=self._identity(), handshake={"invite_token": None},
-                request=request, settings=SimpleNamespace(), already_linked="x"))
+                request=request, settings=SimpleNamespace(), already_linked="x", service="Trakt"))
         return fetch
 
     def test_an_ordinary_sign_in_fetches_nothing(self):

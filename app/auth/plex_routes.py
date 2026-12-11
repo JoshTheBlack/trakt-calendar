@@ -103,9 +103,10 @@ def _drawn(request: Request, **context) -> Response:
         "request": request, "waiting": False, **context})
 
 
-def _stopped(request: Request, message: str) -> Response:
-    """An answer that ends the flow: the reason, drawn where the poll was."""
-    return _drawn(request, message=message)
+def _stopped(request: Request, message: str, *, invite_wanted: bool = False) -> Response:
+    """An answer that ends the flow: the reason, drawn where the poll was — with a
+    field for an invite under it where an invite is what was missing."""
+    return _drawn(request, message=message, invite_wanted=invite_wanted)
 
 
 async def _begin(request: Request, *, purpose: str, session_id: str | None = None,
@@ -275,10 +276,11 @@ async def _finish_login(request: Request, settings, identity: auth.ProviderIdent
     """
     outcome = await provider_login.complete_provider_login(
         identity=identity, handshake=handshake, request=request, settings=settings,
-        already_linked=ALREADY_LINKED,
+        already_linked=ALREADY_LINKED, service="Plex",
     )
     if isinstance(outcome, provider_login.Refusal):
-        return _stopped(request, outcome.message)
+        return _stopped(request, outcome.message, invite_wanted=(
+            outcome.kind == provider_login.REGISTRATION_REFUSED))
     response = auth_routes.go_to(outcome.redirect_target)
     provider_login.attach_session(response, outcome, settings, request)
     return response

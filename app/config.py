@@ -360,6 +360,11 @@ class Settings:
     # project id). Empty: any other audience refuses the token.
     oidc_extra_audiences: str = ""
     oidc_button_label: str = "Single sign-on"
+    # The provider's own page where a person manages how they sign in there, for
+    # the account page to link to. Stated, never worked out from the issuer:
+    # OpenID Connect has no field for it and every provider keeps it somewhere
+    # else. Blank: no link (oidc.account_page).
+    oidc_account_url: str = ""
     oidc_require_par: bool = False
     # A PEM CA certificate (or a few) trusted for calls to the provider only.
     oidc_ca_pem: str = ""
